@@ -218,7 +218,12 @@ const maskOf = (doc: Doc, res: Dict | null, m: Soft): Stream | null => { const f
 export const plan = async (doc: Doc, c: Content, res: Dict | null, areas: Area[], paint: Paint, depth = 0): Promise<Plan> => {
   if (c.blind) throw new Error(`has text in a font ${c.blind === 'gone' ? 'that’s missing from the file' : 'whose letters can’t be told apart'}, which can’t be removed safely`);
   // Letters that cut out what follows them are repeated wherever that is written again, so they go before anything else.
-  const cut = [...c.cuts.map((o) => ({ s: o.s, e: o.e, t: `${o.pre ?? ''}${without(o, lettersUnder(o, areas))}`, on: lettersUnder(o, areas).some(Boolean) })), ...c.clips.map((k) => ({ s: k.s, e: k.e, ...outline(k, areas) }))].filter((x) => x.on).sort((a, b) => a.s - b.s);
+  const under = c.cuts.map((o) => ({ o, gone: lettersUnder(o, areas) })), kept = new Set<number>(), none = new Set<number>();
+  for (const { o, gone } of under) if (o.run!.glyphs.some((g, i) => !gone[i] && g.u.trim())) kept.add(o.et!); else if (gone.some(Boolean)) none.add(o.et!);
+  const cut = [...under.map(({ o, gone }) => ({ s: o.s, e: o.e, t: `${o.pre ?? ''}${without(o, gone)}`, on: gone.some(Boolean) })),
+    // Without any letter left nothing is cut out anymore, and all of what follows would be seen.
+    ...[...none].filter((at) => at !== undefined && !kept.has(at)).map((at) => ({ s: at, e: at, t: '0 0 0 0 re W n', on: true })),
+    ...c.clips.map((k) => ({ s: k.s, e: k.e, ...outline(k, areas) }))].filter((x) => x.on).sort((a, b) => a.s - b.s);
   if (cut.length) {
     const parts: Uint8Array[] = [];
     let at = 0;

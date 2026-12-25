@@ -38,7 +38,7 @@ export type PObj = {
 export type Tag = { W: number; L: number; A: number; B: number[]; I: number; raw: boolean };
 /** `mk` is the marked content around the range, not counting its own. */
 export type Range = { s: number; e: number; o0: number; o1: number; kind: 'q' | 'tag' | 'oc'; mk: Mark | null };
-export type Content = { data: Uint8Array; objs: PObj[]; clean: boolean; units: Range[]; badQ: number[]; open: number; end: Snap; fonts: Map<string, PdfFont>; /** Text that cuts out what follows, whether or not it's seen itself. */ cuts: PObj[]; /** Where patterns and soft masks are chosen, and the paths that things are cut out by. */ pats: { p: Pat; s: number; e: number }[]; softs: { m: Soft; s: number; e: number }[]; clips: { s: number; e: number; segs: number[]; ctm: Mat; src: string; op: string; paint: string }[]; /** Marks with words for other programs to read around nothing at all, and what to write instead. */ hollow: { s: number; e: number; t: string }[]; /** Whether there is text in a font that isn't there, or whose letters can't be told apart. */ blind: '' | 'gone' | 'odd' };
+export type Content = { data: Uint8Array; objs: PObj[]; clean: boolean; units: Range[]; badQ: number[]; open: number; end: Snap; fonts: Map<string, PdfFont>; /** Text that cuts out what follows, whether or not it's seen itself, and where its text object ends. */ cuts: (PObj & { et?: number })[]; /** Where patterns and soft masks are chosen, and the paths that things are cut out by. */ pats: { p: Pat; s: number; e: number }[]; softs: { m: Soft; s: number; e: number }[]; clips: { s: number; e: number; segs: number[]; ctm: Mat; src: string; op: string; paint: string }[]; /** Marks with words for other programs to read around nothing at all, and what to write instead. */ hollow: { s: number; e: number; t: string }[]; /** Whether there is text in a font that isn't there, or whose letters can't be told apart. */ blind: '' | 'gone' | 'odd' };
 
 const g2 = (v: number): RGB => { const x = Math.max(0, Math.min(1, v)); return [x, x, x]; };
 const cmyk = (c: number, m: number, y: number, k: number): RGB => [(1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k)];
@@ -76,7 +76,7 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
   };
   const stack: { st: GState; s: number; o0: number; mc: number; mcMin: number }[] = [];
   const mcs: { mk: Mark; pe: Tag | null; depth: number; kind: Range['kind'] | '' }[] = [];
-  const badQ: number[] = [], cuts: PObj[] = [], pats: Content['pats'] = [], softs: Content['softs'] = [], clips: Content['clips'] = [], hollow: Content['hollow'] = [];
+  const badQ: number[] = [], cuts: Content['cuts'] = [], pats: Content['pats'] = [], softs: Content['softs'] = [], clips: Content['clips'] = [], hollow: Content['hollow'] = [];
   let blind: Content['blind'] = '';
   let clean = true, args: Obj[] = [], argStart = -1;
   let tlm: Mat | null = null, tm: Mat = IDENT, adv = 0;
@@ -251,6 +251,7 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
       case 'ET': {
         tlm = null;
         if (!clipText) break;
+        for (const x of cuts) if (x.s >= btAt) x.et ??= lx.p;
         // Text drawn in modes 4 to 7 becomes the clip for whatever follows. Mode 7 replays it without painting it again;
         // text in other modes only moves the pen.
         const b = btState;
