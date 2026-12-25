@@ -79,7 +79,7 @@ const open = async () => {
   for (const f of await pickFiles('.pdf,application/pdf', true)) await openFile(f);
 };
 /** Finishes what is still being typed. False if that didn't work, such as when a font can't be fetched: what was typed is still there then, and mustn't get lost. */
-const done = async () => { await endText(); await busy(); return !boxOpen() && !typing(); };
+const done = async () => { await finishText(); await busy(); return !boxOpen() && !typing(); };
 const save = async (as = false) => {
   const t = app.cur;
   if (!t) return;

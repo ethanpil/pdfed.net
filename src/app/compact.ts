@@ -2,14 +2,14 @@
 // reach of the thumb, a bar for whatever is selected in their place, and the
 // panels of larger windows as sheets that come up from below, one at a time.
 import type { Align } from '../core/engine';
-import { app, cached, emit, noSel, on, type Tab, type Tool } from './app';
+import { app, busy, cached, emit, noSel, on, type Tab, type Tool } from './app';
 import { $, btn, h, hex, icon, redraw, showMenu, toast, unhex, type MenuItem } from './dom';
 import { cmd } from './commands';
 import { organize, organizing } from './files';
 import { markPicked, pickAll, picked, unpickText } from './pick';
 import { panelTab } from './panels';
 import { statsText } from './stats';
-import { crop, endText, fingers, finishText, fit, formatText, keyboard, onNote, pickedText, reveal, selBox, selectAllText, setTool, text, textSend, textStyleNow, toText, wholeWidth } from './view';
+import { crop, endText, fingers, finishText, formatText, keyboard, onNote, pickedText, reveal, selBox, selectAllText, setTool, setZoom, text, textSend, textStyleNow, toText, wholeWidth } from './view';
 
 type Deps = { menus: Record<string, () => MenuItem[]>; objectMenu: () => MenuItem[]; clip: (away: boolean) => void; paste: () => void; copyText: () => void; open: () => void; save: () => void; show: (t: Tab) => void; close: (t: Tab) => void; undo: () => void; redo: () => void; find: () => void };
 let d: Deps;
@@ -117,7 +117,7 @@ const forText = (): Node[] => {
 };
 const forObjects = (t: Tab): Node[] => {
   const { items, annots } = t.sel, c = cached(t, t.sel.page), one = items.length + annots.length === 1, o = one && items.length ? c?.items[items[0]] : undefined, a = one && annots.length ? c?.annots.find((x) => x.id === annots[0]) : undefined;
-  return context({ ic: 'close', label: 'Deselect', run: () => { app.more = false; setSheet(null); t.sel = noSel(t.page); emit('sel'); } },
+  return context({ ic: 'close', label: 'Deselect', run: () => { app.more = false; setSheet(null); void Promise.resolve(busy()).then(() => { t.sel = noSel(t.page); emit('sel'); }); } },
     o?.kind === 'text' && { ic: 'text', label: 'Edit', run: () => cmd('editText') }, o?.kind === 'image' && { ic: 'crop', label: 'Crop', run: () => cmd('cropImage') }, o?.kind === 'image' && { ic: 'image', label: 'Replace', run: () => cmd('replaceImage') }, o?.kind === 'form' && { ic: 'group', label: 'Split', run: () => cmd('ungroup') },
     a?.free && { ic: 'text', label: 'Edit', run: () => cmd('editBox') }, a && !a.free ? options('Comment') : options('Style'), { ic: 'trash', label: 'Delete', run: () => cmd('delete') }, items.length > 0 && { ic: 'copy', label: 'Duplicate', run: () => cmd('duplicate') },
     items.length + annots.length > 1 && !annots.length && { ic: 'group', label: 'Group', run: () => cmd('group') },
@@ -144,7 +144,7 @@ const draw = () => {
 };
 export const startPhone = (deps: Deps) => {
   d = deps;
-  let wide = 0;
+  let wide = 0, writing = false;
   const set = () => {
     const v = small.matches;
     if (v !== phone()) { if (!v) setSheet(null); body.classList.toggle('phone', v); }
@@ -155,10 +155,14 @@ export const startPhone = (deps: Deps) => {
   const scroll = $('#scroll');
   new ResizeObserver(() => {
     const t = app.cur, w = scroll.clientWidth, whole = (n: number) => wholeWidth(t!, t!.page, n);
-    if (t && wide && w !== wide && fingers() && Math.abs(t.zoom / whole(wide) - 1) < 0.02) { const p = t.page; wide = w; requestAnimationFrame(() => { fit('width'); t.page = p; }); }
+    if (t && wide && w !== wide && fingers() && Math.abs(t.zoom / whole(wide) - 1) < 0.02) requestAnimationFrame(() => { if (app.cur === t) setZoom(whole(w), undefined, scroll.getBoundingClientRect().top); }); // what is at the top stays there
     wide = w;
   }).observe(scroll);
   on(['doc', 'tabs', 'sel', 'tool', 'text', 'page', 'content'], () => {
+    const was = writing;
+    writing = !!text || !!document.querySelector('.boxed');
+    // The keyboard comes up now, and there is no room for both.
+    if (writing && !was && sheet) { setSheet(null); return; }
     // What a sheet was about can be gone.
     if (sheet === 'props' && !text && app.cur && !app.cur.sel.items.length && !app.cur.sel.annots.length && (app.tool === 'select' || app.tool === 'hand') && !document.querySelector('.boxed')) { setSheet(null); return; }
     if (!app.cur && sheet) { setSheet(null); return; }

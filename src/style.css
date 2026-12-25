@@ -283,6 +283,8 @@ input.ff::selection,textarea.ff::selection{background:#2f8cff55}
 .phone .pname .ic{width:16px;height:16px;color:var(--dim)}
 .phone .pfoot{display:block;flex:none;background:var(--chrome);border-top:1px solid var(--line);padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 .phone .pfoot:empty{display:none}
+/* The way back has to be in sight. */
+.phone .otool .pri{position:sticky;right:0;flex:none}
 .pbar,.prow,.ptrow{display:flex;min-width:0}
 .ptrow .prow{flex:1}
 .pout.side{display:none}

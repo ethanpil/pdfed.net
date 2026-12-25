@@ -62,8 +62,10 @@ const finish = () => {
   const text = tidy(o.ta.value), { t, pid, id } = o;
   // Such as when its font can't be fetched. What was typed mustn't be lost.
   const again = (r: unknown) => { if (r || !text || open || app.cur !== t || pageNo(t, pid) < 0) return; if (id === null) setTool(o.free.tip ? 'callout' : 'freetext'); start(t, pid, id, o.free, o.was, o.look); open!.ta.value = o.ta.value; place(); };
-  const high = o.ta.offsetHeight / k();
-  o.ta.remove(); overlay(); stepBack(); emit('tool');
+  const high = o.ta.offsetHeight / k(), r = o.ta.getBoundingClientRect();
+  // While the box is still there, as its place is what the view goes back to. Not if it was scrolled away, though.
+  if (app.cur === t && r.bottom > 0 && r.top < innerHeight) stepBack();
+  o.ta.remove(); overlay(); emit('tool');
   if (id === null) {
     if (!text) return;
     // What would hang off the end of the page is moved up onto it.

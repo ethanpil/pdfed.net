@@ -635,7 +635,7 @@ const drawDown = (ev: PointerEvent) => {
   });
 };
 // ---- cropping
-export const endCrop = () => { crop = null; float.querySelector('.cropbar')?.remove(); overlay(); };
+export const endCrop = () => { const was = crop; crop = null; float.querySelector('.cropbar')?.remove(); overlay(); if (was) emit('tool'); };
 const applyCrop = (all: boolean) => {
   const c = crop, t = app.cur;
   if (!c || !t) return;
@@ -655,7 +655,7 @@ export const startCrop = (page: number, item: number | null, full: Box, box = fu
     h('button', { class: 'b', type: 'button', onclick: () => { endCrop(); setTool('select'); } }, 'Cancel'),
     item === null && app.cur!.info.pages.length > 1 ? h('button', { class: 'b', type: 'button', onclick: () => applyCrop(true) }, 'Crop all pages') : null,
     h('button', { class: 'b pri', type: 'button', onclick: () => applyCrop(false) }, 'Crop')));
-  overlay();
+  emit('tool'); overlay();
 };
 export const confirmCrop = () => applyCrop(false);
 export const cropSelected = async () => {
@@ -902,7 +902,7 @@ const makeTa = () => {
     else if (ctl && e.key.toLowerCase() === 'b') formatText({ bold: !st?.bold });
     else if (ctl && e.key.toLowerCase() === 'i') formatText({ italic: !st?.italic });
     else if (ctl && e.key.toLowerCase() === 'u') formatText({ under: !st?.under });
-    else if (ctl && e.key === 'Enter') void endText();
+    else if (ctl && e.key === 'Enter') void finishText();
     else { if (!ctl) e.stopPropagation(); return; }
     e.preventDefault(); e.stopPropagation();
   });
@@ -916,7 +916,10 @@ let nearer: { t: Tab; from: number; to: number; left: number; top: number; at: (
 /** Words too small to read are no good to type in. `high` is how high a line is on the screen, and `at` where it is, in the window. */
 export const closeUp = (high: number, at: () => [number, number]) => {
   const t = app.cur, to = t ? Math.min(6, (t.zoom * 19) / Math.max(1, high)) : 0;
-  if (!t || !document.body.classList.contains('phone') || high > 15) return;
+  if (!t || !document.body.classList.contains('phone')) return;
+  // Going back is about what was typed last, even if it needed no closer look.
+  if (nearer?.t === t && nearer.to === t.zoom) nearer.at = at;
+  if (high > 15) return;
   nearer = { ...(nearer?.t === t && nearer.to === t.zoom ? nearer : { t, from: t.zoom, left: scroll.scrollLeft, top: scroll.scrollTop }), to, at };
   setZoom(to, ...at());
 };
@@ -1076,7 +1079,7 @@ const hitText = (c: PageContent, p: Pt) => { for (let i = c.items.length - 1; i 
 
 // ---- dispatch
 export const setTool = (n: typeof app.tool) => {
-  if (n !== app.tool) { if (crop && n !== 'crop') endCrop(); if (n !== 'text') void endText(); }
+  if (n !== app.tool) { if (crop && n !== 'crop') endCrop(); if (n !== 'text') void (text ? finishText() : endText()); }
   app.tool = n; hover = null;
   const t = app.cur, wait = busy(), clear = () => { if (t) { t.sel = noSel(t.page); emit('sel'); } };
   if (/^(rect|ellipse|line|arrow|ink|highlight|underline|strike|note|freetext|callout|stamp|text|read|sign|redact)$/.test(n)) { if (wait) void wait.then(clear); else clear(); }

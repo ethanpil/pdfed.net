@@ -1,7 +1,7 @@
 // Fingers. One scrolls the page, taps on things and drags what is selected, or
 // works the tool in hand. Holding still brings up the menu. Two zoom and move
 // the view, whatever the tool. A pen works like a mouse.
-import { app } from './app';
+import { app, emit } from './app';
 import { $ } from './dom';
 import { crop, fingers, grab, keepCaret, keysUp, openAt, overlay, setZoom, text, twice } from './view';
 
@@ -31,7 +31,7 @@ const stop = (e: Event) => { if (e.cancelable) e.preventDefault(); };
 
 // This comes before anything else hears of the finger, as handles are larger for one.
 window.addEventListener('pointerdown', (e) => { if (e.isTrusted) { dead.delete(e.pointerId); by = e.pointerType; } }, true);
-const kind = (v: boolean) => { if (v === fingers()) return; document.body.classList.toggle('touch', v); overlay(); };
+const kind = (v: boolean) => { if (v === fingers()) return; document.body.classList.toggle('touch', v); overlay(); emit('content'); }; // rows in the lists have another height
 if (matchMedia('(pointer:coarse)').matches) document.body.classList.add('touch');
 window.addEventListener('pointermove', (e) => { if (e.pointerType !== 'touch' && !e.buttons) kind(false); }, true);
 window.addEventListener('pointerup', (e) => { if (e.pointerType === 'touch') setTimeout(() => kind(true)); }, true);
