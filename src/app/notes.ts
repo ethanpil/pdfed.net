@@ -10,7 +10,7 @@ import { btn, dateText, h, hex, pickFiles, s, toast, unhex } from './dom';
 import { IMG, readImage } from './images';
 import { boxControls, color, h4, number, opacity, row } from './panels';
 import { api } from './rpc';
-import { fingers, drag, enders, extras, k, live, overlay, pageAt, pageLayers, pageSize, ptIn, setDraft, setTool, toolDown, toolPanels, viewToPage, type PageEl } from './view';
+import { fingers, drag, handleTo, enders, extras, k, live, overlay, pageAt, pageLayers, pageSize, ptIn, setDraft, setTool, toolDown, toolPanels, viewToPage, type PageEl } from './view';
 
 type Pt = [number, number];
 /** The box being typed in: a new one, or the comment `id`. */
@@ -145,7 +145,8 @@ document.querySelector('#scroll')!.addEventListener('pointerdown', (x) => {
   const e = [...live.values()].find((l) => l.div.contains(ev.target as Element)), a = e && selected(t, e);
   if (!e || !a?.free) return;
   ev.preventDefault(); ev.stopPropagation();
-  drag(ev, e, (m) => { tip = { id: a.id, at: ptIn(e, m) }; overlay(); }, (_, cancelled) => {
+  const to = handleTo(ev, e, a.free.tip ?? undefined);
+  drag(ev, e, (m) => { if (!tip && Math.hypot(m.clientX - ev.clientX, m.clientY - ev.clientY) < 4) return; tip = { id: a.id, at: to(m) }; overlay(); }, (_, cancelled) => {
     const to = tip;
     if (!to || cancelled) { tip = null; overlay(); return; }
     void edit(async () => { const p = pageNo(t, e.id); return p < 0 ? null : api.updateAnnots(t.info.id, p, [a.id], { free: { tip: to.at } }); }, true).then(() => { tip = null; overlay(); });

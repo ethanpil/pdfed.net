@@ -216,7 +216,7 @@ export const fingers = () => document.body.classList.contains('touch');
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const;
 /** Handle positions in user space, named as they look on screen. The one for turning sits above the box, or where the page ends there, below or inside it. */
 const handlePts = (t: Tab, page: number, b: Box, F: Mat = IDENT): Record<string, Pt> => {
-  const d = 22 / k(), onPage = (...ps: Pt[]) => ps.find((p) => inBox(t.info.pages[page].box, p, 0)) ?? ps[0];
+  const d = (fingers() ? 46 : 22) / k(), onPage = (...ps: Pt[]) => ps.find((p) => inBox(t.info.pages[page].box, p, 0)) ?? ps[0];
   if (F !== IDENT) {
     const at: Record<string, Pt> = {}, cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2;
     for (const n of HANDLES) at[n] = apply(F, n.includes('w') ? b[0] : n.includes('e') ? b[2] : cx, n.includes('n') ? b[3] : n.includes('s') ? b[1] : cy);
@@ -246,6 +246,8 @@ const drawHandles = (t: Tab, page: number, b: Box, names: readonly string[], F: 
       out.push(s('circle', { cx: x + ((x - mx) / d) * o, cy: y + ((y - my) / d) * o, r: 22 / k(), class: 'ht', 'data-h': n }));
     }
     if (moves) { const w = b[2] - b[0], q = b[3] - b[1], ix = Math.min(12 / k(), w / 5), iy = q * k() < 24 ? (q - 24 / k()) / 2 : Math.min(12 / k(), q / 5); out.push(poly(boxPts([b[0] + ix, b[1] + iy, b[2] - ix, b[3] - iy], F), 'ht')); out[out.length - 1].setAttribute('data-mv', ''); }
+    // Without room outside, the handle for turning is inside the box, and has to be above what moves it.
+    if (names.includes('rot') && inBox(b, apply(inv(F), ...p.rot), 0)) out.push(...out.filter((x) => x.getAttribute('data-h') === 'rot'));
   }
   for (const n of names) {
     const [x, y] = p[n];
@@ -479,11 +481,21 @@ const moveSel = (ev: PointerEvent, t: Tab, e: PageEl, c: PageContent, p0: Pt, pa
   }, past);
 };
 /** Drags what is selected, wherever in it that starts. */
-export const grab = (ev: PointerEvent) => { const t = app.cur, a = pageAt(ev), c = a && t && !busy() ? cached(t, a.e.i) : null; if (a && t && c && t.sel.page === a.e.i && selBox(t, c)) moveSel(ev, t, a.e, c, a.p, null); };
+export const grab = async (ev: PointerEvent) => {
+  const t = app.cur, a = pageAt(ev);
+  if (!t || !a) return;
+  // The finger can be lifted, or called off, while an edit before this is still being stored.
+  let up: PointerEvent | null = null, off = false;
+  const early = (u: PointerEvent) => { up = u; }, stop = () => { off = true; };
+  addEventListener('pointerup', early, { once: true }); addEventListener('pointercancel', stop);
+  const c = (!busy() && cached(t, a.e.i)) || (await settled(t, () => pageNo(t, a.e.id)));
+  removeEventListener('pointerup', early); removeEventListener('pointercancel', stop);
+  if (!off && c && app.cur === t && !gone(a.e) && t.sel.page === a.e.i && selBox(t, c)) moveSel(ev, t, a.e, c, a.p, up);
+};
 const anchorOf: Record<string, string> = { nw: 'se', n: 's', ne: 'sw', e: 'w', se: 'nw', s: 'n', sw: 'ne', w: 'e' };
-/** Where a handle goes as the pointer that has it moves. A finger can start some way off it, and keeps that distance. */
-const handleTo = (ev: PointerEvent, e: PageEl, h: Pt | undefined) => {
-  const p = ptIn(e, ev), d: Pt = h && ev.pointerType === 'touch' ? [h[0] - p[0], h[1] - p[1]] : [0, 0];
+/** Where a handle goes as the pointer that has it moves. A finger or pen can start some way off it, and keeps that distance. */
+export const handleTo = (ev: PointerEvent, e: PageEl, h: Pt | undefined) => {
+  const p = ptIn(e, ev), d: Pt = h && ev.pointerType !== 'mouse' ? [h[0] - p[0], h[1] - p[1]] : [0, 0];
   return (m: PointerEvent): Pt => { const q = ptIn(e, m); return [q[0] + d[0], q[1] + d[1]]; };
 };
 const resizeSel = (ev: PointerEvent, t: Tab, e: PageEl, c: PageContent, name: string, past: PointerEvent | null, again: boolean) => {
@@ -507,7 +519,7 @@ const resizeSel = (ev: PointerEvent, t: Tab, e: PageEl, c: PageContent, name: st
       const wx = g[0] - a[0], wy = g[1] - a[1];
       let sx = Math.abs(wx) > 0.01 && Math.abs(g[0] - mid[0]) > 0.01 ? (p[0] - a[0]) / wx : 1, sy = Math.abs(wy) > 0.01 && Math.abs(g[1] - mid[1]) > 0.01 ? (p[1] - a[1]) / wy : 1;
       const corner = name.length === 2, keep = corner && ((o ? o.kind !== 'path' : t.sel.items.some((i) => c.items[i].kind !== 'path') || c.annots.some((x) => x.type === 'Stamp' && t.sel.annots.includes(x.id))) !== m.shiftKey);
-      if (keep) { const f = ev.pointerType === 'touch' ? ((p[0] - a[0]) * wx + (p[1] - a[1]) * wy) / (wx * wx + wy * wy) : Math.abs(sx) > Math.abs(sy) ? sx : sy; sx = sy = Math.max(0.01, f); }
+      if (keep) { const f = ev.pointerType !== 'mouse' ? ((p[0] - a[0]) * wx + (p[1] - a[1]) * wy) / (wx * wx + wy * wy) : Math.abs(sx) > Math.abs(sy) ? sx : sy; sx = sy = Math.max(0.01, f); }
       if (Math.abs(sx) < 0.01) sx = 0.01;
       if (Math.abs(sy) < 0.01) sy = 0.01;
       L = [sx, 0, 0, sy, a[0] - sx * a[0], a[1] - sy * a[1]];
@@ -535,11 +547,12 @@ const selectDown = async (ev: PointerEvent) => {
   if (!at0) return;
   const { e, p } = at0, name = (ev.target as Element).getAttribute?.('data-h');
   let up: PointerEvent | null = null;
-  const early = (u: PointerEvent) => { up = u; };
-  addEventListener('pointerup', early, { once: true });
+  let off = false;
+  const early = (u: PointerEvent) => { up = u; }, stop = () => { off = true; };
+  addEventListener('pointerup', early, { once: true }); addEventListener('pointercancel', stop);
   const c = (!busy() && cached(t, e.i)) || (await settled(t, () => pageNo(t, e.id)));
-  removeEventListener('pointerup', early);
-  if (!c || app.cur !== t || gone(e)) return;
+  removeEventListener('pointerup', early); removeEventListener('pointercancel', stop);
+  if (off || !c || app.cur !== t || gone(e)) return;
   if (name) { if (t.sel.page === e.i && selFrame(t, c)) resizeSel(ev, t, e, c, name, up, again); return; }
   if (c.error) toast(c.error, 'error');
   const { an, i } = under(t, e.i, c, p), same = t.sel.page === e.i, add = ev.shiftKey;
@@ -664,7 +677,7 @@ const cropDown = (ev: PointerEvent) => {
     } else if (whole || !inBox(b0, p, 0)) c.box = [cl(Math.min(p[0], q[0]), 0), cl(Math.min(p[1], q[1]), 1), cl(Math.max(p[0], q[0]), 0), cl(Math.max(p[1], q[1]), 1)];
     else { const dx = Math.max(f[0] - b0[0], Math.min(f[2] - b0[2], q[0] - p[0])), dy = Math.max(f[1] - b0[1], Math.min(f[3] - b0[3], q[1] - p[1])); c.box = [b0[0] + dx, b0[1] + dy, b0[2] + dx, b0[3] + dy]; }
     overlay();
-  }, () => { if (c.box[2] - c.box[0] < 4 || c.box[3] - c.box[1] < 4) { c.box = b0; overlay(); } });
+  }, (_, cancelled) => { if (cancelled || c.box[2] - c.box[0] < 4 || c.box[3] - c.box[1] < 4) { c.box = b0; overlay(); } });
 };
 
 // ---- text editing

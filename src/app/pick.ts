@@ -86,7 +86,7 @@ const around = (chars: string[], c: number, unit: 'word' | 'block'): [number, nu
 toolDown.read = (ev) => {
   const t = app.cur!, at0 = pageAt(ev);
   if (!at0) return;
-  const unit = clicks >= 3 ? 'block' : clicks === 2 ? 'word' : null, old = ev.shiftKey && picked?.t === t ? picked : null;
+  const unit = clicks >= 3 ? 'block' : clicks === 2 ? 'word' : null, was = picked, old = ev.shiftKey && was?.t === t ? was : null;
   /** Both ends of what the pointer started on. They stay in the selection. */
   let from: [Pos, Pos] | null = null, over = true, tick = 0, last: { clientX: number; clientY: number } = ev;
   const find = async (e: { clientX: number; clientY: number }): Promise<[Pos, Pos] | null> => {
@@ -114,7 +114,7 @@ toolDown.read = (ev) => {
     if (d) { sc.scrollTop += Math.max(-40, Math.min(40, d / 2)); follow(); }
     tick = requestAnimationFrame(roll);
   };
-  drag(ev, null, (m) => { if (!tick) tick = requestAnimationFrame(roll); last = m; follow(); }, () => { over = false; cancelAnimationFrame(tick); void step.then(settlePick); });
+  drag(ev, null, (m) => { if (!tick) tick = requestAnimationFrame(roll); last = m; follow(); }, (_, cancelled) => { over = false; cancelAnimationFrame(tick); void step.then(() => { if (cancelled && app.cur === t && app.tool === 'read') { picked = was; overlay(); } settlePick(); }); });
 };
 export const pickAll = async () => {
   const t = app.cur;

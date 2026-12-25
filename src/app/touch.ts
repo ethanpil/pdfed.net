@@ -15,6 +15,12 @@ let one: One | null = null;
 let two: { d: number; /** The middle now. */ m: [number, number]; /** What was under it, in pixels of the content. */ at: [number, number]; s: number } | null = null;
 /** Fingers whose action was called off. */
 const dead = new Set<number>();
+/** Whether a pen is on the page. It works like a mouse, so the browser mustn't scroll with it, and the hand resting next to it doesn't count. */
+let pen = false;
+/** What last touched the window. */
+let by = '';
+/** Fingers on the page. Others can rest on the toolbar meanwhile. */
+const down = new Set<number>();
 
 /** Fields and buttons over the page take care of themselves. */
 const control = (t: Element) => !!t.closest('input,select,textarea,button');
@@ -24,15 +30,17 @@ const fire = (type: string, id: number, on: Element, t: At) => on.dispatchEvent(
 const stop = (e: Event) => { if (e.cancelable) e.preventDefault(); };
 
 // This comes before anything else hears of the finger, as handles are larger for one.
-window.addEventListener('pointerdown', (e) => { if (e.isTrusted) dead.delete(e.pointerId); }, true);
+window.addEventListener('pointerdown', (e) => { if (e.isTrusted) { dead.delete(e.pointerId); by = e.pointerType; } }, true);
 const kind = (v: boolean) => { if (v === fingers()) return; document.body.classList.toggle('touch', v); overlay(); };
 if (matchMedia('(pointer:coarse)').matches) document.body.classList.add('touch');
 window.addEventListener('pointermove', (e) => { if (e.pointerType !== 'touch' && !e.buttons) kind(false); }, true);
 window.addEventListener('pointerup', (e) => { if (e.pointerType === 'touch') setTimeout(() => kind(true)); }, true);
 
 scroll.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'pen' && !control(e.target as Element)) pen = true;
   if (e.pointerType !== 'touch' || !e.isTrusted) return;
-  if (!e.isPrimary) { e.stopPropagation(); return; }
+  down.add(e.pointerId);
+  if (down.size > 1 || pen) { e.stopPropagation(); return; }
   const t = e.target as Element;
   drop();
   if (control(t) || !app.cur) return;
@@ -47,6 +55,7 @@ scroll.addEventListener('pointerdown', (e) => {
     (t.isConnected ? t : scroll).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: me.x, clientY: me.y }));
   }, HOLD);
 }, true);
+for (const n of ['pointerup', 'pointercancel'] as const) window.addEventListener(n, (e) => { if (!e.isTrusted) return; down.delete(e.pointerId); if (e.pointerType === 'pen') pen = false; }, true);
 /** Nothing more comes of a finger that has been called off, except that it's gone. */
 for (const n of ['pointermove', 'pointerup'] as const) window.addEventListener(n, (e) => {
   if (!e.isTrusted || !dead.has(e.pointerId)) return;
@@ -54,9 +63,11 @@ for (const n of ['pointermove', 'pointerup'] as const) window.addEventListener(n
   if (n === 'pointerup') { dead.delete(e.pointerId); fire('pointercancel', e.pointerId, scroll, e); }
 }, true);
 /** The browser brings up its own menu in some places when a finger is held. */
-scroll.addEventListener('contextmenu', (e) => { if (e.isTrusted && fingers() && !control(e.target as Element)) { e.preventDefault(); e.stopPropagation(); } }, true);
+scroll.addEventListener('contextmenu', (e) => { if (e.isTrusted && by === 'touch' && !control(e.target as Element)) { e.preventDefault(); e.stopPropagation(); } }, true);
 
-const spread = (l: TouchList) => { const [a, b] = [l[0], l[1]]; return { d: Math.max(10, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)), m: [(a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2] as [number, number] }; };
+/** The touches that are on the page. What one began on can have been drawn again since. */
+const ours = (e: TouchEvent) => [...e.touches].filter((x) => { const t = x.target as Element; return !t.isConnected || scroll.contains(t); });
+const spread = (l: Touch[]) => { const [a, b] = [l[0], l[1]]; return { d: Math.max(10, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)), m: [(a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2] as [number, number] }; };
 /** Shows how it will be until the pages are drawn at the new size. */
 const place = () => {
   if (!two) return;
@@ -78,40 +89,43 @@ const start = (e: TouchEvent) => {
   // What is touched can be drawn again meanwhile, and the events go on arriving at the old one.
   const t = e.target as HTMLElement;
   if (t !== scroll) { t.addEventListener('touchmove', move, { passive: false }); t.addEventListener('touchend', end, { passive: false }); t.addEventListener('touchcancel', cancel); }
-  if (!app.cur) return;
-  if (e.touches.length === 1) { if (one && (one.is === 'tool' || ['data-mv', 'data-h'].some((a) => one!.target.hasAttribute(a)))) stop(e); return; }
+  const l = ours(e);
+  if (!app.cur || pen) return;
+  if (l.length === 1) { if (one && (one.is === 'tool' || ['data-mv', 'data-h'].some((a) => one!.target.hasAttribute(a)))) stop(e); return; }
   stop(e);
-  if (e.touches.length > 2 || two) return;
+  if (l.length !== 2 || two) return;
   // Whatever the first finger had begun wasn't meant.
-  if (one && (one.is === 'tool' || one.is === 'move')) { dead.add(one.id); fire('pointercancel', one.id, scroll, e.touches[0]); }
+  if (one && (one.is === 'tool' || one.is === 'move')) { dead.add(one.id); fire('pointercancel', one.id, scroll, l[0]); }
   drop();
-  const { d, m } = spread(e.touches), r = scroll.getBoundingClientRect();
+  const { d, m } = spread(l), r = scroll.getBoundingClientRect();
   two = { d, m, at: [m[0] - r.left + scroll.scrollLeft, m[1] - r.top + scroll.scrollTop], s: 1 };
 };
 const seen = new WeakSet<Event>();
 const move = (e: TouchEvent) => {
   if (seen.has(e)) return;
   seen.add(e);
+  if (pen) { stop(e); return; }
+  const l = ours(e);
   if (two) {
     stop(e);
-    if (e.touches.length < 2) return;
-    const { d, m } = spread(e.touches), z = app.cur?.zoom ?? 1;
-    two.s = Math.max(0.1 / z, Math.min(16 / z, d / two.d)); two.m = m;
+    if (l.length < 2) return;
+    const { d, m } = spread(l), z = app.cur?.zoom ?? 1;
+    two.s = Math.max(Math.min(1, 0.1 / z), Math.min(Math.max(1, 16 / z), d / two.d)); two.m = m; // it can be beyond these already
     place();
     return;
   }
-  const t = e.touches[0], o = one;
-  if (!o) return;
+  const t = l[0], o = one;
+  if (!o || !t) return;
   if (o.is !== 'new') { stop(e); return; }
   if (Math.hypot(t.clientX - o.x, t.clientY - o.y) < SLOP) return;
   clearTimeout(o.timer);
   if (o.target.hasAttribute('data-mv') && app.tool === 'select') { o.is = 'move'; stop(e); grab(o.down); }
-  else if (o.target.hasAttribute('data-h') && o.target.isConnected) { o.is = 'move'; stop(e); fire('pointerdown', o.id, o.target, { clientX: o.x, clientY: o.y }); } else drop();
+  else if ((o.target.hasAttribute('data-h') || (o.target.hasAttribute('data-mv') && app.tool === 'hand')) && o.target.isConnected) { o.is = 'move'; stop(e); fire('pointerdown', o.id, o.target, { clientX: o.x, clientY: o.y }); } else drop();
 };
 const end = (e: TouchEvent) => {
   if (seen.has(e)) return;
   seen.add(e);
-  if (two) { stop(e); if (e.touches.length < 2) pinched(); return; }
+  if (two) { stop(e); if (ours(e).length < 2) pinched(); return; }
   const o = one, t = e.changedTouches[0];
   drop();
   if (!o) return;
@@ -129,5 +143,7 @@ scroll.addEventListener('touchstart', start, { passive: false });
 scroll.addEventListener('touchmove', move, { passive: false });
 scroll.addEventListener('touchend', end, { passive: false });
 scroll.addEventListener('touchcancel', cancel);
+// Safari reports two fingers in this way as well, which would zoom twice.
+scroll.addEventListener('gesturechange', (e) => { if (two) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
 // Safari zooms the whole window otherwise.
 document.addEventListener('gesturestart', (e) => e.preventDefault());
