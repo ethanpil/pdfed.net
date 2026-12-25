@@ -503,7 +503,7 @@ export const layout = (b: Block, limit: number) => {
           if (k > s && chars[k - 1].over !== undefined && !goesOn(k, x)) { brk = k; break; }
           if (c.u === '\n') { k++; brk = -2; break; }
           const w = cw(c);
-          if (c.u !== ' ' && x + Math.min(w, own(c)) > W + 0.01 && k > s) { if (brk < 0) brk = k; break; }
+          if (c.u !== ' ' && x + Math.min(w, own(c)) > W * 1.002 + 0.01 && k > s) { if (brk < 0) brk = k; break; }
           x += w;
           if (canEnd(chars, k)) brk = k + 1;
         }
