@@ -404,6 +404,12 @@ ok('the eye shows it again, by keyboard', Math.abs((await ink()) - ink0) < 20 &&
 await page.locator('#panel .ob').nth(at).click(); await idle(); await page.keyboard.press('Control+3'); await idle(900);
 ok('the shortcut hides what is selected', (await ink()) < ink0 * 0.7 && (await page.locator('#panel .ob.on').count()) === 0, await ink());
 await page.locator('#panel').getByRole('button', { name: 'Show all' }).click(); await idle(900); ok('show all brings everything back', Math.abs((await ink()) - ink0) < 20, await ink());
+// Showing everything first stores the text that is being edited
+await open(words('Hide me', 500) + ' 0 0 1 rg 100 300 80 40 re f 300 300 80 40 re f 100 200 80 40 re f'); await eye(0).click(); await idle(700);
+await page.mouse.dblclick(...(await spot(130, 285))); await idle(700); await page.keyboard.press('End'); await page.keyboard.type(' not'); await page.locator('#panel').getByRole('button', { name: 'Show all' }).click(); await idle(1000);
+ok('showing everything keeps what was being typed', (await listed()).includes('Hide me not') && (await page.locator('#panel .ey[aria-pressed=false]').count()) === 0, await listed());
+await page.locator('#panel .ob').nth(1).focus(); await page.keyboard.press('Shift+Tab'); await page.keyboard.press('Tab'); await page.evaluate(() => document.querySelector('#panel').dispatchEvent(new Event('scroll'))); await idle();
+ok('scrolling the list keeps the keyboard on its row', await page.locator('#panel .ob').nth(1).evaluate((e) => e === document.activeElement));
 await page.locator('[data-m="View"]').click(); await menu('Toolbar'); ok('the toolbar can be hidden', !(await page.locator('#actions').isVisible())); await page.locator('[data-m="View"]').click(); await menu('Toolbar');
 await page.setViewportSize({ width: 760, height: 700 }); await idle(400); await snap('18-narrow'); ok('the page doesn’t scroll sideways in a small window', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 // A browser that keeps its clipboard to itself, as Safari can

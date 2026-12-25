@@ -85,7 +85,7 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
     if (!lv.depth) clean = false;
     if (st.clip) o.box = intersect(o.box, st.clip);
     const mk = mark();
-    objs.push({ ...o, i: objs.length, st, oc: layersAt(mk).pop() ?? '', mk, tag: pe() });
+    objs.push({ ...o, i: objs.length, st, oc: layersAt(mk).join('\n'), mk, tag: pe() });
   };
   const pt = (x: number, y: number) => { const c = st.ctm; segs.push(c[0] * x + c[2] * y + c[4], c[1] * x + c[3] * y + c[5]); cx = x; cy = y; };
   const segBox = (): Box => {

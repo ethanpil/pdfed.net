@@ -895,6 +895,16 @@ test('single objects can be hidden and shown, also after saving', async () => {
   expect(diff(e.render(id, 0, REG).data, shown)).toBe(0);
 });
 
+test('lines on different layers stay apart while they are hidden', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ res: `${HELV}/Properties<</A 5 0 R/B 6 0 R>>`, cat: '/OCProperties<</OCGs[5 0 R 6 0 R]/D<<>>>>', content: '/OC /A BDC BT /F 12 Tf 100 700 Td (First line of the text) Tj ET EMC /OC /B BDC BT /F 12 Tf 100 686 Td (second line of the text) Tj ET EMC', more: ['<</Type/OCG/Name(A)>>', '<</Type/OCG/Name(B)>>'] }));
+  const state = () => items(e, id, 0).map((i) => [i.chars!.join('').slice(0, 6), i.oc]), was = state();
+  expect(was).toEqual([['First ', 5], ['second', 6]]);
+  e.setHidden(id, 0, [0, 1], true, []);
+  expect(state()).toEqual(was);
+  e.setHidden(id, 0, [0, 1], false, []);
+  expect(state()).toEqual(was);
+});
+
 test('hidden objects stay hidden in another document', async () => {
   const e = await makeEngine(), a = e.create(612, 792).id, b = e.create(612, 792).id;
   e.addShape(a, 0, shape(100)); e.addShape(a, 0, shape(300));

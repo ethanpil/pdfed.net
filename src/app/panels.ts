@@ -184,9 +184,11 @@ const drawObjects = (t: Tab) => {
   const names = new Map(t.info.layers.map((l) => [l.id, l.name]));
   /** Finish open text and running edits first, since they can change what each row refers to. */
   const ready = async () => { await endText(); return (await settled(t, () => page))?.items.length === n; };
-  const draw = () => {
+  /** The row and side the keyboard is on. Names won't do, as several objects can have the same one. */
+  const held = () => { const f = document.activeElement as HTMLElement | null; return f?.matches('.vlist button:focus-visible') ? { top: f.style.top, eye: f.matches('.ey') } : null; };
+  const draw = (at = held()) => {
     const a = Math.max(0, Math.floor((panel.scrollTop - 34) / RH) - 4), z = Math.min(n, a + Math.ceil(panel.clientHeight / RH) + 10);
-    redraw(list, ...Array.from({ length: Math.max(0, z - a) }, (_, r) => {
+    list.replaceChildren(...Array.from({ length: Math.max(0, z - a) }, (_, r) => {
       const i = n - 1 - (a + r), o = c.items[i]; // front-most object first
       const eye = btn(o.off ? 'eyeoff' : 'eye', `Show ${label(o)}, object ${i + 1}`, async () => {
         if (!(await ready())) return;
@@ -221,14 +223,14 @@ const drawObjects = (t: Tab) => {
         ondragend: () => { dragFrom = []; },
       }, icon(({ text: 'text', path: 'path', image: 'image', form: 'group', shading: 'shading' } as Record<string, string>)[o.kind]), h('span', null, label(o)))];
     }).flat());
+    if (at) [...list.querySelectorAll<HTMLElement>(at.eye ? '.ey' : '.ob')].find((x) => x.style.top === at.top)?.focus({ preventScroll: true });
   };
-  const top = panel.scrollTop, f = document.activeElement, eye = f?.matches('.ey:focus-visible') ? f.getAttribute('aria-label') : null;
+  const top = panel.scrollTop, at = held();
   redraw(panel, h('div', { class: 'ptool' }, btn('front', 'Bring to front', () => cmd('front'), { disabled: !S.size }), btn('up', 'Bring forward', () => cmd('forward'), { disabled: !S.size }), btn('down', 'Send backward', () => cmd('backward'), { disabled: !S.size }), btn('back', 'Send to back', () => cmd('back'), { disabled: !S.size }), h('span', { class: 'grow' }), c.items.some((o) => o.off) ? h('button', { type: 'button', class: 'b', onclick: () => cmd('showAll') }, 'Show all') : null, btn('eyeoff', 'Hide', () => cmd('hide'), { disabled: ![...S].some((i) => !c.items[i]?.off) }), btn('trash', 'Delete', () => cmd('delete'), { disabled: !S.size })), list);
   panel.scrollTop = top;
   if (S.size === 1) { const y = (n - 1 - [...S][0]) * RH; if (y < panel.scrollTop || y > panel.scrollTop + panel.clientHeight - 60) panel.scrollTop = y - 60; }
-  draw();
-  if (eye) [...list.querySelectorAll<HTMLElement>('.ey')].find((x) => x.getAttribute('aria-label') === eye)?.focus({ preventScroll: true });
-  panel.onscroll = draw;
+  draw(at);
+  panel.onscroll = () => draw();
 };
 const drawLayers = (t: Tab) => {
   const ls = t.info.layers, has = t.sel.items.length > 0, id = t.info.id;

@@ -187,11 +187,11 @@ const setShown = (show: boolean) => {
     if (r && !show && !told) { told = true; toast('Hidden, but still in the file when you save. Click the eye in the Objects list to show it again.'); }
   });
 };
-const showAll = () => void edit(async (d) => {
+const showAll = async () => { await endText(); void edit(async (d) => {
   const page = d.sel.items.length ? d.sel.page : d.page, off = (await getContent(d, page))?.items.flatMap((o, i) => (o.off ? [i] : [])) ?? [];
   if (!off.length) { toast('No hidden objects on this page.'); return null; }
   return api.setHidden(d.info.id, page, off, false, off);
-});
+}); };
 const allOff = () => { const t = app.cur, c = t && cached(t, t.sel.page); return !!t?.sel.items.length && !!c && t.sel.items.every((i) => c.items[i]?.off); };
 const selectAll = async () => { const t = app.cur; if (!t) return; await endText(); if (app.tool !== 'select') setTool('select'); const c = await settled(t, () => t.page); if (c) { t.sel = { page: t.page, items: c.items.flatMap((o, i) => (o.hidden ? [] : [i])), annots: c.annots.map((a) => a.id) }; emit('sel'); } };
 const oneItem = (kind?: string) => { const t = app.cur; if (!t || t.sel.items.length !== 1 || t.sel.annots.length) return null; const o = cached(t, t.sel.page)?.items[t.sel.items[0]]; return o && (!kind || o.kind === kind) ? o : null; };
