@@ -1,0 +1,744 @@
+// Document engine: PDFium renders, the COS layer edits. Runs inside a worker
+// in the app and directly in Node for tests.
+import type { WrappedPdfiumModule } from '@embedpdf/pdfium';
+import { dict, Doc, latin1, N, PStr, Ref, Stream, strText, textStr, type Dict, type Obj } from './cos';
+import { addAnnot, listAnnots, removeAnnots, shapeOps, updateAnnot, type AnnotInfo, type AnnotSpec, type AnnotStyle, type ShapeSpec } from './annots';
+import { parseContent, type Content, type RGB } from './content';
+import { cleaned, emitItem, importer, inherited, inlineContent, itemBox, itemsOf, pageBoxOf, pageData, PageEdit, rewrite, type Item, type Over, type Place } from './edit';
+import { FAMILIES, faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
+import { fromView, graphemes, IDENT, quads, toView, union, type Box, type Mat } from './geom';
+import { addLayer, importPages, layers, newPage, pageRefs, rotationOf, setLayers, setPages, type LayerInfo } from './pages';
+import { addStyle, fallbackFace, layout, loosen, loosenAll, makeChar, plain, writeBlock, type Align, type Block, type Ch, type Style } from './text';
+
+export type PageInfo = { id: number; rev: number; box: Box; rot: number };
+export type DocInfo = { id: number; pages: PageInfo[]; canUndo: boolean; canRedo: boolean; layers: LayerInfo[]; dirty: boolean; signed: boolean; wasEncrypted: boolean };
+export type TextStyle = { family: string; bold: boolean; italic: boolean; under: boolean; size: number; rgb: RGB; label: string };
+export type LineInfo = { s: number; e: number; v: number; xs: number[]; asc: number; desc: number };
+export type ItemInfo = {
+  kind: 'text' | 'path' | 'image' | 'form' | 'shading'; box: Box; hidden: boolean; oc: number;
+  d?: string; fill?: RGB | null; stroke?: RGB | null; lw?: number; alpha: number;
+  m?: Mat; chars?: string[]; lines?: LineInfo[]; style?: TextStyle; align?: Align; leading?: number; width?: number;
+};
+export type PageContent = { rev: number; items: ItemInfo[]; annots: AnnotInfo[]; fonts: { res: string; name: string }[]; error?: string };
+export type Bitmap = { data: Uint8ClampedArray; w: number; h: number };
+export type Region = { scale: number; x: number; y: number; w: number; h: number };
+export type EditResult = { info: DocInfo; sel?: { page: number; items: number[] }; annot?: number };
+export type TextState = { chars: string[]; cs: number[]; lines: LineInfo[]; m: Mat; styles: TextStyle[]; pending: TextStyle | null; align: Align; leading: number; width: number; box: Box; subs: number; img?: Bitmap; region?: Region };
+export type TextOp =
+  | { t: 'ins'; at: number; del: number; text: string }
+  | { t: 'fmt'; a: number; b: number; patch: Partial<TextStyle> }
+  | { t: 'para'; align?: Align; leading?: number; width?: number }
+  | { t: 'undo' } | { t: 'redo' } | { t: 'none' };
+export type ImageData2 = { w: number; h: number; jpeg?: Uint8Array; gray?: boolean; rgb?: Uint8Array; alpha?: Uint8Array };
+
+type Parsed = { rev: number; c: Content; items: Item[]; res: Dict | null };
+class DocState {
+  pages: Ref[] = [];
+  rev = new Map<number, number>();
+  embeds = new Map<string, Embedded>();
+  ptr = 0; cap = 0; pd = 0;
+  open = new Map<number, number>();
+  parsed = new Map<number, Parsed>();
+  single = false;
+  savedVi = 0;
+  signed = false; wasEncrypted = false;
+  constructor(readonly id: number, public doc: Doc) { this.pages = pageRefs(doc); }
+}
+type Session = { ds: DocState; page: number; item: Item | null; b: Block; limit: number; pending: number | null; dirty: boolean; hist: Snap[]; hi: number; mini: DocState; scale: number };
+type Snap = { chars: Ch[]; width: number; align: Align; leading: number };
+
+const MINI = '%PDF-1.7\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<<>>>>\nendobj\n';
+const blank = () => {
+  const off = [...MINI.matchAll(/\d 0 obj/g)].map((m) => m.index!);
+  return latin1(`${MINI}xref\n0 4\n0000000000 65535 f \n${off.map((o) => String(o).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<</Size 4/Root 1 0 R>>\nstartxref\n${MINI.length}\n%%EOF\n`);
+};
+export class NeedPassword extends Error { constructor(readonly kind: 'user' | 'owner', readonly wrong: boolean) { super('password'); } }
+
+export class Engine {
+  private docs = new Map<number, DocState>();
+  private nextId = 1;
+  private faces = new Map<string, TTF>();
+  private userFonts = new Map<string, string>();
+  private session: Session | null = null;
+  private clip: { doc: Doc; res: Dict | null; ops: string; count: number; box: Box; page: number } | null = null;
+  private dragMini: { key: string; ds: DocState } | null = null;
+  constructor(private p: WrappedPdfiumModule, private fetchFace: (key: string) => Promise<Uint8Array>) { p.PDFiumExt_Init(); }
+
+  private ds(id: number) { const d = this.docs.get(id); if (!d) throw new Error('This document is closed.'); return d; }
+  private get heap() { return (this.p.pdfium as unknown as { HEAPU8: Uint8Array }).HEAPU8; }
+  private malloc(n: number) { const r = this.p.pdfium.wasmExports.malloc(n); if (!r) throw new Error('Out of memory. Try closing other documents.'); return r; }
+  private free(n: number) { if (n) this.p.pdfium.wasmExports.free(n); }
+
+  // ---- opening and closing
+  private normalise(bytes: Uint8Array, password: string): { bytes: Uint8Array; encrypted: boolean } {
+    const { p } = this, ptr = this.malloc(bytes.length);
+    this.heap.set(bytes, ptr);
+    const d = p.FPDF_LoadMemDocument(ptr, bytes.length, password);
+    if (!d) {
+      const e = p.FPDF_GetLastError();
+      this.free(ptr);
+      if (e === 4) throw new NeedPassword('user', !!password);
+      throw new Error('This file is damaged or isn’t a PDF.');
+    }
+    try {
+      const encrypted = p.EPDF_IsEncrypted(d);
+      if (encrypted && !p.EPDF_IsOwnerUnlocked(d) && !(p.FPDF_GetDocPermissions(d) & 8)) throw new NeedPassword('owner', !!password);
+      const w = p.PDFiumExt_OpenFileWriter();
+      try {
+        // 2 = rewrite completely, 3 = rewrite without encryption
+        if (!p.FPDF_SaveAsCopy(d, w, encrypted ? 3 : 2)) throw new Error('This PDF couldn’t be repaired.');
+        const n = p.PDFiumExt_GetFileWriterSize(w), q = this.malloc(n);
+        p.PDFiumExt_GetFileWriterData(w, q, n);
+        const out = this.heap.slice(q, q + n);
+        this.free(q);
+        return { bytes: out, encrypted };
+      } finally { p.PDFiumExt_CloseFileWriter(w); }
+    } finally { p.FPDF_CloseDocument(d); this.free(ptr); }
+  }
+  open(bytes: Uint8Array, password = ''): DocInfo {
+    const load = (b: Uint8Array) => {
+      const d = new Doc(b);
+      if (d.encrypted) throw new Error('encrypted');
+      d.verify();
+      const s = new DocState(this.nextId, d);
+      if (!s.pages.length) throw new Error('no pages');
+      for (const r of s.pages) pageBoxOf(d, d.dict(r)!);
+      return s;
+    };
+    let s: DocState;
+    try { s = load(bytes); this.sync(s); } catch {
+      const n = this.normalise(bytes, password);
+      s = load(n.bytes);
+      s.wasEncrypted = n.encrypted;
+      this.sync(s);
+    }
+    this.nextId++;
+    const af = s.doc.dict(s.doc.dict(s.doc.root)!.get('AcroForm'));
+    s.signed = !!(af && s.doc.num(af.get('SigFlags')) & 1);
+    this.docs.set(s.id, s);
+    return this.info(s);
+  }
+  create(w: number, h: number): DocInfo {
+    const s = new DocState(this.nextId++, new Doc(blank()));
+    s.doc.put(s.pages[0], dict({ Type: N('Page'), Parent: new Ref(2), MediaBox: [0, 0, w, h], Resources: new Map() }));
+    s.doc.commit();
+    s.doc = new Doc(s.doc.buf.slice(0, s.doc.len));
+    this.docs.set(s.id, s);
+    return this.info(s);
+  }
+  close(id: number) {
+    const s = this.docs.get(id);
+    if (!s) return;
+    if (this.session?.ds === s) this.textCancel();
+    this.docs.delete(id);
+    this.dispose(s);
+  }
+  private dispose(s: DocState) { this.closePd(s); this.free(s.ptr); s.ptr = 0; s.cap = 0; }
+  private closePd(s: DocState) {
+    for (const h of s.open.values()) this.p.FPDF_ClosePage(h);
+    s.open.clear();
+    if (s.pd) this.p.FPDF_CloseDocument(s.pd);
+    s.pd = 0;
+  }
+  /** Bring PDFium's view of the file up to date; only new bytes are copied. */
+  private sync(s: DocState) {
+    const d = s.doc;
+    if (s.pd && d.dirtyFrom === Infinity) return;
+    this.closePd(s);
+    let from = Math.min(d.dirtyFrom, d.len);
+    if (d.len > s.cap) {
+      this.free(s.ptr); s.ptr = 0;
+      const cap = d.vi ? Math.ceil(d.len * 1.2) + (4 << 20) : d.len + (1 << 18);
+      s.ptr = this.malloc(cap); s.cap = cap;
+      from = 0;
+    }
+    this.heap.set(d.buf.subarray(from, d.len), s.ptr + from);
+    d.dirtyFrom = Infinity;
+    s.pd = this.p.FPDF_LoadMemDocument(s.ptr, d.len, '');
+    if (!s.pd) { d.dirtyFrom = 0; throw new Error('This PDF couldn’t be displayed.'); }
+  }
+  info(s: DocState | number): DocInfo {
+    if (typeof s === 'number') s = this.ds(s);
+    const { doc } = s;
+    return {
+      id: s.id, canUndo: doc.canUndo, canRedo: doc.canRedo, dirty: doc.vi !== s.savedVi, layers: layers(doc), signed: s.signed, wasEncrypted: s.wasEncrypted,
+      pages: s.pages.map((r) => { const d = doc.dict(r)!; return { id: r.num, rev: (s as DocState).rev.get(r.num) ?? 0, box: pageBoxOf(doc, d), rot: rotationOf(doc, d) }; }),
+    };
+  }
+
+  // ---- rendering
+  render(id: number, page: number, r: Region, opts: { annots?: boolean; clear?: boolean } = {}): Bitmap { return this.draw(this.ds(id), page, r, opts); }
+  private draw(s: DocState, page: number, r: Region, { annots = true, clear = false } = {}): Bitmap {
+    this.sync(s);
+    const { p } = this;
+    let h = s.open.get(page);
+    if (!h) {
+      if (s.open.size >= 6) { const [k, v] = s.open.entries().next().value!; p.FPDF_ClosePage(v); s.open.delete(k); }
+      h = p.FPDF_LoadPage(s.pd, page);
+      if (!h) throw new Error(`Page ${page + 1} couldn’t be displayed.`);
+      s.open.set(page, h);
+    }
+    const w = Math.max(1, Math.round(r.w)), hh = Math.max(1, Math.round(r.h)), n = w * hh * 4, ptr = this.malloc(n);
+    const bmp = p.FPDFBitmap_CreateEx(w, hh, 4, ptr, w * 4);
+    try {
+      p.FPDFBitmap_FillRect(bmp, 0, 0, w, hh, clear ? 0 : 0xffffffff);
+      const pw = Math.round(p.FPDF_GetPageWidthF(h) * r.scale), ph = Math.round(p.FPDF_GetPageHeightF(h) * r.scale);
+      p.FPDF_RenderPageBitmap(bmp, h, -Math.round(r.x), -Math.round(r.y), pw, ph, 0, 0x10 | (annots ? 1 : 0));
+      return { data: new Uint8ClampedArray(this.heap.slice(ptr, ptr + n).buffer), w, h: hh };
+    } finally { p.FPDFBitmap_Destroy(bmp); this.free(ptr); }
+  }
+
+  // ---- page model
+  private parse(s: DocState, page: number): Parsed {
+    const ref = s.pages[page], rev = s.rev.get(ref.num) ?? 0, hit = s.parsed.get(ref.num);
+    if (hit && hit.rev === rev) return hit;
+    const { doc } = s, d = doc.dict(ref)!, res = doc.dict(inherited(doc, d, 'Resources')), box = pageBoxOf(doc, d);
+    const c = cleaned(doc, parseContent(doc, pageData(doc, d), res, box), res, box);
+    const r = { rev, c, items: itemsOf(c, s.single), res };
+    s.parsed.set(ref.num, r);
+    if (s.parsed.size > 12) s.parsed.delete(s.parsed.keys().next().value!);
+    return r;
+  }
+  private styleInfo(st: Style): TextStyle {
+    const fam = st.face ? (st.face.startsWith('user:') ? st.face : st.face.split('-')[0]) : '';
+    return {
+      family: fam || (st.res ? `doc:${st.res}` : 'arimo'), bold: st.face ? /-bold/.test(st.face) : st.font?.bold ?? false, italic: st.face ? /italic$/.test(st.face) : st.font?.italic ?? false,
+      under: st.under, size: st.size, rgb: st.rgb, label: fam ? this.userFonts.get(fam) ?? FAMILIES[fam] ?? fam : st.font?.name ?? '',
+    };
+  }
+  content(id: number, page: number): PageContent {
+    const s = this.ds(id), ref = s.pages[page], rev = s.rev.get(ref.num) ?? 0, annots = listAnnots(s.doc, s.doc.dict(ref)!);
+    let q: Parsed;
+    try { q = this.parse(s, page); } catch (e) { return { rev, items: [], annots, fonts: [], error: (e as Error).message }; }
+    const props = s.doc.dict(q.res?.get('Properties'));
+    let budget = 60000;
+    const items = q.items.map((it): ItemInfo => {
+      const o = q.c.objs[it.objs[0]], pr = o.oc ? props?.get(o.oc) : null;
+      const base = { box: itemBox(q.c, it), hidden: it.block?.hidden ?? (o.box[2] - o.box[0] <= 0 && o.box[3] - o.box[1] <= 0), oc: pr instanceof Ref ? pr.num : 0, alpha: o.st.ca };
+      if (it.block) {
+        const b = it.block, cnt = new Map<number, number>();
+        for (const c of b.chars) cnt.set(c.s, (cnt.get(c.s) ?? 0) + 1);
+        const main = [...cnt].sort((x, y) => y[1] - x[1])[0]?.[0] ?? 0;
+        return { ...base, kind: 'text', m: b.m, chars: b.chars.map((c) => c.u), lines: b.lines, style: this.styleInfo(b.styles[main]), align: b.align, leading: b.leading, width: b.width };
+      }
+      if (o.type !== 'path') return { ...base, kind: o.type };
+      const fill = /^[fFBb]/.test(o.paint!) ? o.st.fill ?? [0.5, 0.5, 0.5] : null, stroke = /^[SsBb]/.test(o.paint!) ? o.st.stroke ?? [0.5, 0.5, 0.5] : null;
+      const sg = o.segs!, k = o.st.ctm;
+      let d: string | undefined;
+      if (sg.length < 3000 && (budget -= sg.length) > 0) {
+        d = '';
+        for (let i = 0; i < sg.length;) {
+          const c = sg[i++], m = c === 2 ? 3 : c === 3 ? 0 : 1;
+          d += 'MLCZ'[c];
+          for (let j = 0; j < m; j++) { d += `${sg[i].toFixed(2)} ${sg[i + 1].toFixed(2)} `; i += 2 + (j < m - 1 && c === 2 ? 0 : 0); }
+        }
+      }
+      return { ...base, kind: 'path', d, fill, stroke, lw: o.st.lw * Math.sqrt(Math.abs(k[0] * k[3] - k[1] * k[2])), alpha: fill ? o.st.ca : o.st.CA };
+    });
+    const fd = s.doc.dict(q.res?.get('Font'));
+    const fonts = fd ? [...fd.keys()].filter((k) => q.c.fonts.has(k)).map((k) => ({ res: k, name: q.c.fonts.get(k)!.name })) : [];
+    return { rev, items, annots, fonts };
+  }
+  setSingleLines(id: number, v: boolean) { const s = this.ds(id); s.single = v; s.parsed.clear(); for (const r of s.pages) s.rev.set(r.num, (s.rev.get(r.num) ?? 0) + 1); return this.info(s); }
+
+  // ---- transactions
+  private bump(s: DocState, ids: number[] | null) { for (const n of ids ?? s.pages.map((r) => r.num)) s.rev.set(n, (s.rev.get(n) ?? 0) + 1); }
+  private tx(s: DocState, touched: number[] | null, f: () => void): EditResult {
+    try { f(); } catch (e) { s.doc.rollback(); throw e; }
+    s.doc.commit({ touched });
+    if (s.savedVi >= s.doc.vi) s.savedVi = -1;
+    s.pages = pageRefs(s.doc);
+    this.bump(s, touched);
+    return { info: this.info(s) };
+  }
+  undo(id: number): EditResult { return this.step(id, 'undo'); }
+  redo(id: number): EditResult { return this.step(id, 'redo'); }
+  private step(id: number, k: 'undo' | 'redo'): EditResult {
+    const s = this.ds(id);
+    if (k === 'undo' ? !s.doc.canUndo : !s.doc.canRedo) return { info: this.info(s) };
+    const t = s.doc[k]() as { touched: number[] | null } | null;
+    s.pages = pageRefs(s.doc);
+    this.bump(s, t?.touched ?? null);
+    return { info: this.info(s) };
+  }
+  private toItems(s: DocState, page: number, objs: number[]) {
+    const want = new Set(objs), r: number[] = [];
+    this.parse(s, page).items.forEach((it, i) => { if (it.objs.some((o) => want.has(o))) r.push(i); });
+    return { page, items: r };
+  }
+  private editPage(id: number, page: number, f: (pe: PageEdit, q: Parsed) => { data: Uint8Array; sel: number[] }): EditResult {
+    const s = this.ds(id), q = this.parse(s, page), ref = s.pages[page];
+    let sel: number[] = [];
+    const r = this.tx(s, [ref.num], () => {
+      const pe = new PageEdit(s.doc, ref, s.embeds), o = f(pe, q);
+      pe.setData(o.data); sel = o.sel;
+    });
+    return { ...r, sel: this.toItems(s, page, sel) };
+  }
+  private append(q: Parsed, ops: string, count: number) {
+    const a = latin1('\n' + ops), d = new Uint8Array(q.c.data.length + a.length);
+    d.set(q.c.data); d.set(a, q.c.data.length);
+    return { data: d, sel: Array.from({ length: count }, (_, i) => q.c.objs.length + i) };
+  }
+
+  // ---- objects
+  transform(id: number, page: number, items: number[], T: Mat) {
+    return this.editPage(id, page, (_, q) => rewrite(q.c, items.map((i) => q.items[i]), (it) => emitItem(q.c, it, T), 'same'));
+  }
+  restyle(id: number, page: number, items: number[], over: Over) {
+    return this.editPage(id, page, (pe, q) => rewrite(q.c, items.map((i) => q.items[i]), (it) => emitItem(q.c, it, IDENT, over, pe), 'same'));
+  }
+  remove(id: number, page: number, items: number[], annots: number[] = []) {
+    const s = this.ds(id);
+    if (!items.length) return this.annotTx(s, page, (pe) => removeAnnots(s.doc, pe.page, new Set(annots)));
+    return this.editPage(id, page, (pe, q) => {
+      if (annots.length) removeAnnots(s.doc, pe.page, new Set(annots));
+      return rewrite(q.c, items.map((i) => q.items[i]), null, 'same');
+    });
+  }
+  arrange(id: number, page: number, items: number[], how: 'front' | 'back' | 'forward' | 'backward' | { before: number }) {
+    return this.editPage(id, page, (_, q) => {
+      const S = new Set(items);
+      let place: Place;
+      if (typeof how === 'object') place = how.before >= q.items.length ? 'front' : { before: q.items[how.before].objs[0] };
+      else if (how === 'forward') {
+        let k = Math.max(...items) + 2;
+        while (S.has(k)) k++;
+        place = k >= q.items.length ? 'front' : { before: q.items[k].objs[0] };
+      } else if (how === 'backward') {
+        let k = Math.min(...items) - 1;
+        while (S.has(k)) k--;
+        place = k <= 0 ? 'back' : { before: q.items[k].objs[0] };
+      } else place = how;
+      return rewrite(q.c, items.map((i) => q.items[i]), (it) => emitItem(q.c, it, IDENT), place);
+    });
+  }
+  addShape(id: number, page: number, s: ShapeSpec) {
+    return this.editPage(id, page, (pe, q) => {
+      const gs = s.alpha < 1 ? `/${pe.alpha(s.alpha)} gs ` : '', ops = shapeOps(s);
+      return this.append(q, `q\n${gs}${ops}Q\n`, (ops.match(/(^| )([SBf])(?= |\n)/g) ?? []).length);
+    });
+  }
+  addImage(id: number, page: number, im: ImageData2, m: Mat, replace?: number) {
+    return this.editPage(id, page, (pe, q) => {
+      const base = { Type: N('XObject'), Subtype: N('Image'), Width: im.w, Height: im.h, BitsPerComponent: 8 };
+      let ref: Ref;
+      if (im.jpeg) ref = pe.doc.add(new Stream(dict({ ...base, ColorSpace: N(im.gray ? 'DeviceGray' : 'DeviceRGB'), Filter: N('DCTDecode') }), im.jpeg));
+      else {
+        const sm = im.alpha ? pe.doc.add(new Stream(dict({ ...base, ColorSpace: N('DeviceGray') }), im.alpha)) : undefined;
+        ref = pe.doc.add(new Stream(dict({ ...base, ColorSpace: N('DeviceRGB'), SMask: sm }), im.rgb!));
+      }
+      const name = pe.add('XObject', 'PEi', ref);
+      if (replace !== undefined) {
+        const it = q.items[replace];
+        return rewrite(q.c, [it], () => emitItem(q.c, it, IDENT).replace(/(\/\S+ Do|BI\s[\s\S]*EI)\s*\nQ\n$/, `/${name} Do\nQ\n`), 'same');
+      }
+      return this.append(q, `q\n${m.map((v) => +v.toFixed(4)).join(' ')} cm\n/${name} Do\nQ\n`, 1);
+    });
+  }
+  copy(id: number, page: number, items: number[]) {
+    const s = this.ds(id), q = this.parse(s, page), its = items.map((i) => q.items[i]).sort((a, b) => a.objs[0] - b.objs[0]);
+    this.clip = { doc: s.doc, res: q.res, ops: its.map((it) => emitItem(q.c, it, IDENT)).join(''), count: its.reduce((a, i) => a + i.objs.length, 0), box: union(its.map((i) => itemBox(q.c, i))), page: s.pages[page].num };
+    return its.map((i) => (i.block ? plain(i.block) : '')).filter(Boolean).join('\n');
+  }
+  get hasClip() { return !!this.clip; }
+  /** Paste, centred on `at` if given, else nudged from the original spot. */
+  paste(id: number, page: number, at?: [number, number]): EditResult {
+    const c = this.clip;
+    if (!c) throw new Error('Nothing to paste.');
+    const s = this.ds(id), same = c.doc === s.doc && c.page === s.pages[page].num;
+    return this.editPage(id, page, (pe, q) => {
+      let ops = c.ops;
+      if (!same) { const take = importer(c.doc, s.doc); ops = inlineContent(latin1(c.ops), c.res, c.doc, pe, take); }
+      const dx = at ? at[0] - (c.box[0] + c.box[2]) / 2 : same ? 12 : 0, dy = at ? at[1] - (c.box[1] + c.box[3]) / 2 : same ? -12 : 0;
+      if (dx || dy) ops = ops.replace(/(^|\nQ\n|BDC\n|EMC\n)q\n/g, `$1q\n1 0 0 1 ${dx.toFixed(3)} ${dy.toFixed(3)} cm\n`);
+      return this.append(q, ops, c.count);
+    });
+  }
+  /** Break a grouped form apart into directly editable objects. */
+  ungroup(id: number, page: number, item: number) {
+    return this.editPage(id, page, (pe, q) => {
+      const it = q.items[item], o = q.c.objs[it.objs[0]], { doc } = pe;
+      const f = doc.get(doc.dict(q.res?.get('XObject'))?.get(o.name!));
+      if (o.type !== 'form' || !(f instanceof Stream)) throw new Error('This object isn’t a group.');
+      if (o.st.ca < 1 || o.st.CA < 1) throw new Error('This group has transparency applied to it as a whole, so it can’t be split.');
+      const bb = doc.nums(f.dict.get('BBox')), mt = doc.nums(f.dict.get('Matrix'));
+      const res = doc.dict(f.dict.get('Resources')) ?? q.res;
+      const body = inlineContent(doc.data(f), res, doc, pe, (x) => x);
+      const head = `${mt.length === 6 ? mt.join(' ') + ' cm\n' : ''}${bb.length === 4 ? `${bb[0]} ${bb[1]} ${bb[2] - bb[0]} ${bb[3] - bb[1]} re W n\n` : ''}`;
+      const probe = parseContent(doc, latin1(body), pe.res, [-1e6, -1e6, 1e6, 1e6]);
+      if (!probe.objs.length) throw new Error('This group is empty.');
+      const bal = probe.badQ.length ? (() => { const d = latin1(body); for (const p of probe.badQ) d[p] = 32; return d; })() : latin1(body);
+      const txt = Array.from({ length: Math.ceil(bal.length / 8192) }, (_, i) => String.fromCharCode(...bal.subarray(i * 8192, (i + 1) * 8192))).join('');
+      return rewrite(q.c, [it], () => emitItem(q.c, it, IDENT).replace(/\/\S+ Do\s*\nQ\n$/, () => `${head}${txt}\n${'Q '.repeat(probe.open)}\nQ\n`), 'same', () => probe.objs.length);
+    });
+  }
+
+  // ---- text editing session
+  private async need(keys: string[]) {
+    for (const k of new Set(keys)) if (!this.faces.has(k)) this.faces.set(k, new TTF(await this.fetchFace(k)));
+  }
+  addUserFont(bytes: Uint8Array): { key: string; label: string } {
+    const t = new TTF(bytes), key = `user:${t.psName}`;
+    this.faces.set(key, t); this.userFonts.set(key, t.family);
+    return { key, label: t.family };
+  }
+  private suffix(st: Style) { const f = fallbackFace(st); return f.includes('-') ? f.slice(f.indexOf('-')) : '-regular'; }
+  private async prep(b: Block, text = '') {
+    const keys = b.styles.flatMap((s) => (s.face ? [s.face] : []));
+    const odd = /[^\x20-\x7e\n]/.test(text);
+    for (const s of b.styles) if (text) { keys.push(fallbackFace(s)); if (odd) { const x = this.suffix(s); keys.push('arimo' + x, 'opensans' + x, 'tinos' + x); } }
+    await this.need(keys);
+  }
+  private limitOf(s: DocState, page: number, m: Mat) {
+    const b = pageBoxOf(s.doc, s.doc.dict(s.pages[page])!), len = Math.hypot(m[0], m[1]) || 1;
+    let t = Infinity;
+    for (const [d, o, lo, hi] of [[m[0] / len, m[4], b[0], b[2]], [m[1] / len, m[5], b[1], b[3]]]) if (Math.abs(d) > 1e-6) t = Math.min(t, ((d > 0 ? hi : lo) - o) / d);
+    return Math.max(40, t - 6);
+  }
+  private clone(b: Block): Block { return { ...b, chars: b.chars.map((c) => ({ ...c })), styles: b.styles.map((s) => ({ ...s })), lines: b.lines.slice() }; }
+  private miniFor(s: DocState, page: number, whole: boolean): DocState {
+    const src = s.doc.dict(s.pages[page])!, m = new DocState(0, new Doc(blank())), take = importer(s.doc, m.doc);
+    const pg = m.pages[0], d: Dict = new Map([['Type', N('Page')], ['Parent', new Ref(2)]] as [string, Obj][]);
+    for (const k of ['MediaBox', 'CropBox', 'Rotate']) { const v = inherited(s.doc, src, k); if (v !== undefined) d.set(k, take(s.doc.get(v))); }
+    d.set('Resources', whole ? take(s.doc.get(inherited(s.doc, src, 'Resources')) ?? new Map()) : new Map());
+    if (whole) {
+      const an = s.doc.arr(src.get('Annots'));
+      if (an.length) d.set('Annots', an.map(take));
+      const cat = s.doc.dict(s.doc.root)!, nc: Dict = new Map([['Type', N('Catalog')], ['Pages', new Ref(2)]] as [string, Obj][]);
+      if (cat.has('OCProperties')) nc.set('OCProperties', take(s.doc.get(cat.get('OCProperties'))));
+      m.doc.put(m.doc.root, nc);
+    }
+    m.doc.put(pg, d);
+    m.doc.commit();
+    return m;
+  }
+  async textBegin(id: number, page: number, item: number | null, scale: number, fresh?: { m: Mat; width: number; style: TextStyle }): Promise<TextState> {
+    this.textCancel();
+    const s = this.ds(id), q = this.parse(s, page);
+    let b: Block, it: Item | null = null;
+    if (item !== null) {
+      it = q.items[item];
+      if (!it?.block?.chars.length) throw new Error('This text can’t be edited.');
+      b = this.clone(it.block);
+    } else {
+      const st = fresh!.style, fam = st.family.startsWith('doc:') ? 'arimo' : st.family;
+      const face = faceKey(fam, st.bold, st.italic), c = st.rgb.map((v) => +v.toFixed(4)).join(' ');
+      b = { runs: [], m: fresh!.m, chars: [], styles: [{ res: '', font: null, face, size: st.size, hs: 1, skew: 0, rise: 0, state: `${c} rg\n`, rgb: st.rgb, tr: 0, base: -1, under: st.under }], width: fresh!.width, align: 0, leading: st.size * 1.2, lines: [], box: [0, 0, 0, 0], hidden: false, oc: '' };
+    }
+    await this.prep(b, 'a');
+    // Previews use a tiny document holding just what this block needs.
+    const mini = this.miniFor(s, page, false), take = importer(s.doc, mini.doc), pg = new Map(mini.doc.dict(mini.pages[0])!), res: Dict = new Map();
+    const fd = s.doc.dict(q.res?.get('Font')), nf: Dict = new Map();
+    for (const x of b.styles) if (x.res && fd?.has(x.res)) nf.set(x.res, take(fd.get(x.res)!));
+    res.set('Font', nf);
+    const used = b.styles.map((x) => x.state).join('');
+    for (const k of ['ExtGState', 'ColorSpace', 'Pattern']) {
+      const v = s.doc.dict(q.res?.get(k)), o: Dict = new Map();
+      if (v) for (const [n, x] of v) if (used.includes('/' + n)) o.set(n, take(x));
+      if (o.size) res.set(k, o);
+    }
+    pg.set('Resources', res);
+    mini.doc.put(mini.pages[0], pg);
+    mini.doc.commit();
+    const limit = this.limitOf(s, page, b.m);
+    if (item === null) layout(b, limit);
+    this.session = { ds: s, page, item: it, b, limit, pending: null, dirty: false, hist: [], hi: 0, mini, scale };
+    this.snapshot();
+    return this.textState(0);
+  }
+  private snapshot() {
+    const x = this.session!, { b } = x;
+    x.hist.length = x.hist.length ? x.hi + 1 : 0;
+    x.hist.push({ chars: b.chars.map((c) => ({ ...c })), width: b.width, align: b.align, leading: b.leading });
+    x.hi = x.hist.length - 1;
+  }
+  private textState(subs: number): TextState {
+    const x = this.session!, { b, mini } = x;
+    const pe = new PageEdit(mini.doc, mini.pages[0], mini.embeds);
+    pe.setData(latin1(writeBlock(b, (f, g) => pe.face(f, (k) => this.faces.get(k), g))));
+    mini.doc.commit();
+    const st: TextState = {
+      chars: b.chars.map((c) => c.u), cs: b.chars.map((c) => c.s), lines: b.lines, m: b.m, styles: b.styles.map((q) => this.styleInfo(b.styles[q.base] ?? q)),
+      pending: x.pending !== null ? this.styleInfo(b.styles[x.pending]) : null, align: b.align, leading: b.leading, width: b.width, box: b.box, subs,
+    };
+    if (b.chars.length) {
+      // Region in device pixels of the displayed (rotated) page, padded for overhang.
+      const d = mini.doc.dict(mini.pages[0])!, pb = pageBoxOf(mini.doc, d), rot = rotationOf(mini.doc, d), k = x.scale, pad = 2 + 0.3 * Math.max(...b.styles.map((q) => q.size));
+      const bx: Box = [b.box[0] - pad, b.box[1] - pad, b.box[2] + pad, b.box[3] + pad];
+      const v = toView(pb, rot, bx), pw = rot % 180 ? pb[3] - pb[1] : pb[2] - pb[0], ph = rot % 180 ? pb[2] - pb[0] : pb[3] - pb[1];
+      const x0 = Math.max(0, Math.floor(v[0] * k)), y0 = Math.max(0, Math.floor(v[1] * k)), x1 = Math.min(Math.ceil(pw * k), Math.ceil(v[2] * k)), y1 = Math.min(Math.ceil(ph * k), Math.ceil(v[3] * k));
+      if (x1 > x0 && y1 > y0 && (x1 - x0) * (y1 - y0) < 3e7) { st.region = { scale: k, x: x0, y: y0, w: x1 - x0, h: y1 - y0 }; st.img = this.draw(mini, 0, st.region, { clear: true, annots: false }); }
+    }
+    return st;
+  }
+  async textOp(op: TextOp, scale?: number): Promise<TextState> {
+    const x = this.session;
+    if (!x) throw new Error('No text is being edited.');
+    if (scale) x.scale = scale;
+    const { b } = x, faces = (k: string) => this.faces.get(k);
+    let subs = 0;
+    if (op.t === 'undo' || op.t === 'redo') {
+      x.hi = Math.max(0, Math.min(x.hist.length - 1, x.hi + (op.t === 'undo' ? -1 : 1)));
+      const h = x.hist[x.hi];
+      Object.assign(b, { chars: h.chars.map((c) => ({ ...c })), width: h.width, align: h.align, leading: h.leading });
+      x.dirty = x.hi > 0 || x.dirty;
+      layout(b, x.limit);
+      return this.textState(0);
+    }
+    if (op.t === 'ins') {
+      const text = op.text.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').normalize('NFC');
+      await this.prep(b, text);
+      const at = Math.max(0, Math.min(op.at, b.chars.length)), del = Math.min(op.del, b.chars.length - at);
+      const near = b.chars[at - 1]?.u !== '\n' ? b.chars[at - 1] ?? b.chars[at] : b.chars[at] ?? b.chars[at - 1];
+      const si = x.pending ?? (del ? b.chars[at].s : near?.s ?? 0), pi = near?.pi ?? { a: 0, b: 0 }, dv = b.chars[at]?.dv;
+      loosen(b, at, at + del);
+      const seg = graphemes(text);
+      const ins = seg.flatMap((u) => ([...u].length > 1 && !b.styles[si].font?.encode(u) ? [...u] : [u])).map((u) => { const c = makeChar(b, u, si, faces, pi); if (c.sub) subs++; delete c.sub; return c as Ch; });
+      b.chars.splice(at, del, ...ins);
+      if (dv !== undefined && b.chars[at]) b.chars[at].dv = dv;
+      if (ins.length) x.pending = null;
+      loosen(b, Math.max(0, at - 1), at + ins.length);
+    } else if (op.t === 'fmt') {
+      const { patch } = op, map = new Map<number, number>();
+      const conv = (i: number) => {
+        if (b.styles[i].base >= 0) i = b.styles[i].base;
+        if (!map.has(i)) map.set(i, addStyle(b, this.patchStyle(b.styles[i], patch, x)));
+        return map.get(i)!;
+      };
+      const fam = patch.family && !patch.family.startsWith('doc:') ? patch.family : null;
+      const want = b.styles.map((q) => { const y = this.patchStyle(q, patch, x); return y.face; }).filter(Boolean);
+      if (fam || want.length) await this.need(want);
+      await this.prep(b, 'a');
+      if (op.a >= op.b) x.pending = conv(x.pending ?? b.chars[op.a - 1]?.s ?? b.chars[op.a]?.s ?? 0);
+      else {
+        const metrics = !!(patch.family || patch.size || patch.bold !== undefined || patch.italic !== undefined);
+        if (metrics) { loosen(b, op.a, op.b); await this.prep(b, b.chars.slice(op.a, op.b).map((c) => c.u).join('')); }
+        const s0 = b.styles[b.chars[0].s].size;
+        for (let i = op.a; i < op.b; i++) {
+          const c = b.chars[i], from = b.styles[c.s], s = conv(c.s), to = b.styles[s];
+          if (c.u !== '\n' && (to.res !== from.res || to.face !== from.face)) { const n = makeChar(b, c.u, s, faces, c.pi); if (n.sub) subs++; c.code = n.code; c.len = n.len; c.s = n.s; c.gw = n.gw; c.ex = 0; }
+          else c.s = s;
+        }
+        if (patch.size && op.a === 0 && op.b >= b.chars.length) { const k = patch.size / s0; b.leading *= k; for (const c of b.chars) if (c.dv) c.dv *= k; }
+        else if (patch.size) for (const c of b.chars) if (!c.fix) c.dv = undefined;
+      }
+    } else if (op.t === 'para') {
+      if (op.leading) { b.leading = op.leading; for (const c of b.chars) c.dv = undefined; }
+      if (op.align !== undefined && op.align !== b.align) {
+        if (!b.width) { const w = Math.max(1, ...b.lines.map((l) => l.xs[l.xs.length - 1])); b.width = w * 1.004 + 0.05; }
+        b.align = op.align;
+        loosenAll(b);
+        const z = { a: 0, b: 0 };
+        for (const c of b.chars) c.pi = z;
+      }
+      if (op.width) { b.width = Math.max(op.width, b.styles[0].size); loosenAll(b); }
+    } else { return this.textState(0); }
+    x.dirty = true;
+    layout(b, x.limit);
+    this.snapshot();
+    return this.textState(subs);
+  }
+  private patchStyle(s: Style, p: Partial<TextStyle>, x: Session): Style {
+    const n: Style = { ...s, base: -1 };
+    if (p.size) n.size = p.size;
+    if (p.under !== undefined) n.under = p.under;
+    if (p.rgb) { n.rgb = p.rgb; const c = p.rgb.map((v) => +v.toFixed(4)).join(' '); n.state = s.state.replace(/^[\d.]+ [\d.]+ [\d.]+ (rg|RG)\n/gm, '') + `${c} rg\n${s.tr === 1 || s.tr === 2 ? c + ' RG\n' : ''}`; }
+    if (p.family?.startsWith('doc:')) {
+      const res = p.family.slice(4), f = this.parse(x.ds, x.page).c.fonts.get(res);
+      if (f) {
+        n.res = res; n.font = f; n.face = '';
+        const pe = new PageEdit(x.mini.doc, x.mini.pages[0], x.mini.embeds), fd: Dict = new Map(x.mini.doc.dict(pe.res.get('Font')) ?? []);
+        if (!fd.has(res)) { const src = x.ds.doc.dict(this.parse(x.ds, x.page).res?.get('Font'))?.get(res); fd.set(res, importer(x.ds.doc, x.mini.doc)(src ?? null)); }
+        pe.res.set('Font', fd);
+        x.mini.doc.commit();
+      }
+    } else if (p.family || p.bold !== undefined || p.italic !== undefined) {
+      const cur = this.styleInfo(s), fam = p.family ?? (s.face ? cur.family : s.font ? familyFor(s.font) : 'arimo');
+      n.face = faceKey(fam, p.bold ?? cur.bold, p.italic ?? cur.italic); n.res = ''; n.font = null;
+      if (p.italic === false) n.skew = 0;
+    }
+    return n;
+  }
+  textCancel() { if (this.session) this.dispose(this.session.mini); this.session = null; }
+  textCommit(): EditResult | null {
+    const x = this.session;
+    if (!x) return null;
+    const { b, ds } = x, empty = !b.chars.some((c) => c.u.trim());
+    this.textCancel();
+    if (!x.dirty || (empty && !x.item)) return null;
+    return this.editPage(ds.id, x.page, (pe, q) => {
+      const ops = empty ? '' : writeBlock(b, (f, g) => pe.face(f, (k) => this.faces.get(k), g));
+      const n = (ops.match(/\]TJ\n/g) ?? []).length + (ops.match(/ l f\n/g) ?? []).length;
+      if (!x.item) return this.append(q, ops, n);
+      return rewrite(q.c, [q.items.find((i) => i.objs[0] === x.item!.objs[0]) ?? x.item], empty ? null : () => ops, 'same', () => n);
+    });
+  }
+  /** Format whole blocks without opening an editor. */
+  async formatBlocks(id: number, page: number, items: number[], ops: TextOp[]): Promise<EditResult> {
+    let r: EditResult = { info: this.info(id) }, sel = items.slice();
+    for (let i = 0; i < sel.length; i++) {
+      await this.textBegin(id, page, sel[i], 0.01);
+      for (const o of ops) await this.textOp(o.t === 'fmt' ? { ...o, a: 0, b: this.session!.b.chars.length } : o);
+      const before = this.parse(this.ds(id), page).items.length, x = this.textCommit();
+      if (x) { r = x; const d = this.parse(this.ds(id), page).items.length - before; if (d) sel = sel.map((v, k) => (k > i ? v + d : v)); sel[i] = x.sel?.items[0] ?? sel[i]; }
+    }
+    return { ...r, sel: { page, items: sel } };
+  }
+
+  // ---- live previews
+  /** The page without the given objects, and those objects on their own. */
+  lift(id: number, page: number, items: number[], annots: number[], bg: Region, fg: Region | null): { bg: Bitmap; fg?: Bitmap } {
+    const s = this.ds(id), q = this.parse(s, page), key = `${id}:${s.pages[page].num}:${q.rev}`;
+    if (this.dragMini?.key !== key) { if (this.dragMini) this.dispose(this.dragMini.ds); this.dragMini = { key, ds: this.miniFor(s, page, true) }; }
+    const m = this.dragMini.ds, its = items.map((i) => q.items[i]);
+    const pe = new PageEdit(m.doc, m.pages[0], m.embeds);
+    pe.setData(its.length ? rewrite(q.c, its, null, 'same').data : q.c.data);
+    if (annots.length) {
+      // Same order as the source page, so match by position.
+      const src = s.doc.arr(s.doc.dict(s.pages[page])!.get('Annots')), dst = m.doc.arr(pe.page.get('Annots'));
+      pe.page.set('Annots', dst.filter((_, i) => !(src[i] instanceof Ref && annots.includes((src[i] as Ref).num))));
+    }
+    m.doc.commit();
+    const out: { bg: Bitmap; fg?: Bitmap } = { bg: this.draw(m, 0, bg) };
+    m.doc.undo();
+    if (fg && its.length) {
+      const p2 = new PageEdit(m.doc, m.pages[0], m.embeds);
+      p2.page.delete('Annots');
+      p2.setData(latin1(its.slice().sort((a, b) => a.objs[0] - b.objs[0]).map((i) => emitItem(q.c, i, IDENT)).join('')));
+      m.doc.commit();
+      out.fg = this.draw(m, 0, fg, { clear: true, annots: false });
+      m.doc.undo();
+    }
+    return out;
+  }
+
+  // ---- comments
+  private annotTx(s: DocState, page: number, f: (pe: PageEdit) => void): EditResult {
+    const ref = s.pages[page];
+    return this.tx(s, [ref.num], () => { const pe = new PageEdit(s.doc, ref, s.embeds); f(pe); });
+  }
+  addAnnot(id: number, page: number, spec: AnnotSpec): EditResult {
+    const s = this.ds(id);
+    let n = 0;
+    const r = this.annotTx(s, page, (pe) => { n = addAnnot(s.doc, pe.page, pe.ref, spec).num; });
+    return { ...r, annot: n };
+  }
+  updateAnnots(id: number, page: number, ids: number[], ch: { T?: Mat; style?: Partial<AnnotStyle>; text?: string }): EditResult {
+    const s = this.ds(id);
+    return this.annotTx(s, page, (pe) => { for (const a of listAnnots(s.doc, pe.page)) if (ids.includes(a.id)) updateAnnot(s.doc, a, ch); });
+  }
+
+  comments(id: number): { page: number; annots: AnnotInfo[] }[] {
+    const s = this.ds(id);
+    return s.pages.map((r, page) => ({ page, annots: listAnnots(s.doc, s.doc.dict(r)!) })).filter((x) => x.annots.length);
+  }
+
+  // ---- pages
+  movePages(id: number, idx: number[], before: number): EditResult {
+    const s = this.ds(id), S = new Set(idx), mv = idx.slice().sort((a, b) => a - b).map((i) => s.pages[i]);
+    const out: Ref[] = [];
+    s.pages.forEach((r, i) => { if (i === before) out.push(...mv); if (!S.has(i)) out.push(r); });
+    if (before >= s.pages.length) out.push(...mv);
+    return this.tx(s, [], () => setPages(s.doc, out));
+  }
+  deletePages(id: number, idx: number[]): EditResult {
+    const s = this.ds(id), S = new Set(idx), keep = s.pages.filter((_, i) => !S.has(i));
+    if (!keep.length) throw new Error('A PDF needs at least one page.');
+    return this.tx(s, [], () => setPages(s.doc, keep));
+  }
+  duplicatePages(id: number, idx: number[]): EditResult {
+    const s = this.ds(id), a = idx.slice().sort((x, y) => x - y), at = a[a.length - 1] + 1;
+    return this.tx(s, [], () => { const n = importPages(s.doc, a.map((i) => s.pages[i]), s.doc); setPages(s.doc, [...s.pages.slice(0, at), ...n, ...s.pages.slice(at)]); });
+  }
+  insertBlank(id: number, at: number, w: number, h: number): EditResult {
+    const s = this.ds(id);
+    return this.tx(s, [], () => setPages(s.doc, [...s.pages.slice(0, at), newPage(s.doc, w, h), ...s.pages.slice(at)]));
+  }
+  insertFile(id: number, at: number, bytes: Uint8Array, password = ''): EditResult {
+    const s = this.ds(id), o = this.ds(this.open(bytes, password).id);
+    try { return this.tx(s, [], () => setPages(s.doc, [...s.pages.slice(0, at), ...importPages(o.doc, o.pages, s.doc), ...s.pages.slice(at)])); } finally { this.close(o.id); }
+  }
+  private eachPage(id: number, idx: number[], f: (d: Dict, doc: Doc) => void): EditResult {
+    const s = this.ds(id);
+    return this.tx(s, idx.map((i) => s.pages[i].num), () => { for (const i of idx) { const d: Dict = new Map(s.doc.dict(s.pages[i])!); f(d, s.doc); s.doc.put(s.pages[i], d); } });
+  }
+  rotatePages(id: number, idx: number[], by: number) { return this.eachPage(id, idx, (d, doc) => d.set('Rotate', (rotationOf(doc, d) + by + 360) % 360)); }
+  cropPages(id: number, idx: number[], box: Box | null) {
+    return this.eachPage(id, idx, (d, doc) => {
+      const mb = doc.nums(inherited(doc, d, 'MediaBox'));
+      const full: Box = [Math.min(mb[0], mb[2]), Math.min(mb[1], mb[3]), Math.max(mb[0], mb[2]), Math.max(mb[1], mb[3])];
+      d.set('CropBox', box ? [Math.max(full[0], box[0]), Math.max(full[1], box[1]), Math.min(full[2], box[2]), Math.min(full[3], box[3])] : full);
+    });
+  }
+  async numberPages(id: number, o: { start: number; format: string; pos: 'left' | 'center' | 'right'; top: boolean; size: number }): Promise<EditResult> {
+    const s = this.ds(id), key = 'arimo-regular';
+    await this.need([key]);
+    const t = this.faces.get(key)!, parsed = s.pages.map((_, i) => this.parse(s, i));
+    return this.tx(s, null, () => s.pages.forEach((ref, i) => {
+      const pe = new PageEdit(s.doc, ref, s.embeds), box = pageBoxOf(s.doc, pe.page), rot = rotationOf(s.doc, pe.page);
+      const txt = o.format.replace('{n}', String(i + o.start)).replace('{total}', String(s.pages.length + o.start - 1));
+      const g = [...txt].map((c) => t.gid(c.codePointAt(0)!)), w = g.reduce((a, x) => a + t.adv(x), 0) * o.size / 1000;
+      const name = pe.face(key, (k) => this.faces.get(k), g), W = rot % 180 ? box[3] - box[1] : box[2] - box[0], H = rot % 180 ? box[2] - box[0] : box[3] - box[1];
+      const vx = o.pos === 'left' ? 36 : o.pos === 'right' ? W - 36 - w : (W - w) / 2, vy = o.top ? 24 + o.size : H - 24;
+      const [x, y] = fromView(box, rot, vx, vy), a = (rot * Math.PI) / 180, co = Math.round(Math.cos(a)), si = Math.round(Math.sin(a));
+      const hex = g.map((v) => v.toString(16).padStart(4, '0')).join('');
+      pe.setData(this.append(parsed[i], `/PEdB <</W 0/L ${o.size * 1.2}/A 0/I 0/B[0]>> BDC\nq\nBT\n0 g\n/${name} ${o.size} Tf\n${co} ${si} ${-si} ${co} ${x.toFixed(3)} ${y.toFixed(3)} Tm\n[<${hex}>]TJ\nET\nQ\nEMC\n`, 1).data);
+    }));
+  }
+
+  // ---- layers
+  toggleLayer(id: number, layer: number, on: boolean): EditResult { const s = this.ds(id); return this.tx(s, null, () => setLayers(s.doc, (_, m) => m.set(layer, on))); }
+  addLayer(id: number, name: string): EditResult { const s = this.ds(id); return this.tx(s, [], () => { addLayer(s.doc, name); }); }
+  renameLayer(id: number, layer: number, name: string): EditResult {
+    const s = this.ds(id), r = new Ref(layer);
+    return this.tx(s, [], () => { const d: Dict = new Map(s.doc.dict(r)!); d.set('Name', textStr(name)); s.doc.put(r, d); });
+  }
+  moveToLayer(id: number, page: number, items: number[], layer: number): EditResult {
+    return this.editPage(id, page, (pe, q) => {
+      const name = layer ? pe.add('Properties', 'PEl', new Ref(layer)) : '';
+      const objs = new Set(items.flatMap((i) => q.items[i].objs));
+      // Written at the front so the objects leave any layer they were nested in.
+      const c: Content = { ...q.c, objs: q.c.objs.map((o) => (objs.has(o.i) ? { ...o, oc: name } : o)) };
+      return rewrite(c, items.map((i) => q.items[i]), (it) => emitItem(c, it, IDENT), 'front');
+    });
+  }
+
+  // ---- search, metadata and saving
+  find(id: number, page: number, query: string): number[][] {
+    const s = this.ds(id), q = this.parse(s, page), needle = query.toLowerCase(), out: number[][] = [];
+    for (const it of q.items) {
+      const b = it.block;
+      if (!b?.chars.length) continue;
+      let text = '';
+      const at: number[] = [];
+      b.chars.forEach((c, i) => { const u = (c.u === '\n' ? ' ' : c.u).toLowerCase(); for (let k = 0; k < u.length; k++) at.push(i); text += u; });
+      for (let i = text.indexOf(needle); i >= 0 && needle; i = text.indexOf(needle, i + needle.length)) out.push(...quads(b, at[i], at[i + needle.length - 1] + 1));
+    }
+    return out;
+  }
+  meta(id: number): Record<string, string> {
+    const { doc } = this.ds(id), d = doc.dict(doc.info), r: Record<string, string> = {};
+    for (const k of ['Title', 'Author', 'Subject', 'Keywords', 'Creator', 'Producer']) { const v = doc.get(d?.get(k)); r[k] = v instanceof PStr ? strText(v) : ''; }
+    return r;
+  }
+  setMeta(id: number, m: Record<string, string>): EditResult {
+    const s = this.ds(id), { doc } = s;
+    return this.tx(s, [], () => {
+      const d: Dict = new Map(doc.dict(doc.info) ?? []);
+      for (const k in m) if (m[k]) d.set(k, textStr(m[k])); else d.delete(k);
+      if (doc.info instanceof Ref) doc.put(doc.info, d); else doc.info = doc.add(d);
+      // XMP metadata would contradict the new values.
+      const cat = doc.dict(doc.root)!;
+      if (cat.has('Metadata')) { const c: Dict = new Map(cat); c.delete('Metadata'); doc.put(doc.root, c); }
+    });
+  }
+  save(id: number, only?: number[]): Uint8Array {
+    const s = this.ds(id), { doc } = s, rep = new Map<number, Obj>();
+    for (const e of s.embeds.values()) if (doc.has(e.font.num)) for (const [r, o] of subsetObjects(e)) rep.set(r.num, o);
+    const refs = only ? only.map((i) => s.pages[i]) : s.pages;
+    if (!only) return doc.save(new Set(refs.map((r) => r.num)), rep);
+    try { setPages(doc, refs); return doc.save(new Set(refs.map((r) => r.num)), rep); } finally { doc.rollback(); }
+  }
+  markSaved(id: number) { const s = this.ds(id); s.savedVi = s.doc.vi; return this.info(s); }
+}

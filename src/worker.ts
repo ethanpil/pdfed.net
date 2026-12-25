@@ -1,0 +1,56 @@
+import { init } from '@embedpdf/pdfium';
+import wasmUrl from '@embedpdf/pdfium/pdfium.wasm?url';
+import { Engine, NeedPassword } from './core/engine';
+
+declare const self: DedicatedWorkerGlobalScope;
+const base = new URL(import.meta.env.BASE_URL === './' ? '../' : import.meta.env.BASE_URL, import.meta.url);
+const ready = (async () => {
+  const r = await fetch(wasmUrl);
+  if (!r.ok) throw new Error('The PDF engine couldn’t be loaded. Check your connection and reload.');
+  const p = await init({ wasmBinary: await r.arrayBuffer() });
+  return new Engine(p, async (key) => {
+    const f = await fetch(new URL(`fonts/${key}.ttf`, base));
+    if (!f.ok) throw new Error('A font couldn’t be loaded.');
+    return new Uint8Array(await f.arrayBuffer());
+  });
+})();
+ready.catch(() => {});
+
+type Msg = { id: number; m: string; a: unknown[]; pr: number };
+const queue: Msg[] = [];
+let busy = false;
+const ch = new MessageChannel();
+const buffers = (o: unknown, out: Transferable[] = []): Transferable[] => {
+  if (o instanceof Uint8Array || o instanceof Uint8ClampedArray) { if (o.byteLength === o.buffer.byteLength) out.push(o.buffer as ArrayBuffer); }
+  else if (o && typeof o === 'object' && !Array.isArray(o)) for (const v of Object.values(o)) if (v && typeof v === 'object') buffers(v, out);
+  return out;
+};
+const pump = async () => {
+  if (busy || !queue.length) return;
+  busy = true;
+  // Edits (0) always run in order and before renders (1) and thumbnails (2).
+  let i = 0;
+  for (let k = 1; k < queue.length; k++) if (queue[k].pr < queue[i].pr) i = k;
+  const { id, m, a } = queue.splice(i, 1)[0];
+  try {
+    const e = (await ready) as unknown as Record<string, (...x: unknown[]) => unknown>;
+    const r = m === 'ready' ? true : m === 'hasClip' ? e.hasClip : await e[m](...a);
+    self.postMessage({ id, r }, buffers(r));
+  } catch (x) {
+    const e = x as Error;
+    self.postMessage({ id, e: e.message || String(e), pw: x instanceof NeedPassword ? { kind: x.kind, wrong: x.wrong } : undefined });
+  }
+  busy = false;
+  ch.port2.postMessage(0); // yield so cancellations can arrive between jobs
+};
+ch.port1.onmessage = () => void pump();
+self.onmessage = (ev: MessageEvent) => {
+  const d = ev.data as Msg & { cancel?: number };
+  if (d.cancel !== undefined) {
+    const i = queue.findIndex((q) => q.id === d.cancel);
+    if (i >= 0) { queue.splice(i, 1); self.postMessage({ id: d.cancel, e: 'cancelled' }); }
+    return;
+  }
+  queue.push(d);
+  void pump();
+};

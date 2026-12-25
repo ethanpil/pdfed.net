@@ -1,0 +1,152 @@
+// Comments and markup, written as standard annotations with their own
+// appearance streams so every PDF reader shows them the same way.
+import { dict, latin1, N, Name, num, Ref, Stream, strText, textStr, type Dict, type Doc, type Obj } from './cos';
+import type { RGB } from './content';
+import { apply, bboxOf, boxMat, type Box, type Mat } from './geom';
+
+export type AnnotStyle = { color: RGB; fill: RGB | null; width: number; alpha: number; dash?: boolean };
+export type AnnotSpec = AnnotStyle & {
+  type: 'Highlight' | 'Underline' | 'StrikeOut' | 'Square' | 'Circle' | 'Line' | 'Ink' | 'Text';
+  /** Markup: quads of 8 numbers. Line: x1 y1 x2 y2. Ink: one array per stroke. Others: box. */
+  geo: number[][]; heads?: [boolean, boolean]; text?: string; author?: string;
+};
+export type AnnotInfo = { id: number; type: string; box: Box; text: string; author: string; date: string; color: RGB; fill: RGB | null; width: number; alpha: number; dash: boolean; geo: number[][]; heads: [boolean, boolean]; editable: boolean };
+
+const EDITABLE = /^(Highlight|Underline|StrikeOut|Square|Circle|Line|Ink|Text)$/;
+const K = 0.5523;
+const p = (...a: number[]) => a.map(num).join(' ');
+
+export const ellipse = (b: Box) => {
+  const [x0, y0, x1, y1] = b, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = (x1 - x0) / 2, ry = (y1 - y0) / 2;
+  return `${p(x1, cy)} m ${p(x1, cy + ry * K, cx + rx * K, y1, cx, y1)} c ${p(cx - rx * K, y1, x0, cy + ry * K, x0, cy)} c ${p(x0, cy - ry * K, cx - rx * K, y0, cx, y0)} c ${p(cx + rx * K, y0, x1, cy - ry * K, x1, cy)} c h `;
+};
+/** Smooth a freehand stroke with Catmull-Rom splines. */
+export const inkPath = (a: number[]) => {
+  let s = `${p(a[0], a[1])} m `;
+  const n = a.length / 2, at = (i: number) => { i = Math.max(0, Math.min(n - 1, i)); return [a[i * 2], a[i * 2 + 1]]; };
+  if (n === 1) return s + `${p(a[0] + 0.01, a[1])} l `;
+  for (let i = 0; i < n - 1; i++) {
+    const [p0, p1, p2, p3] = [at(i - 1), at(i), at(i + 1), at(i + 2)];
+    s += `${p(p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6, p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6, p2[0], p2[1])} c `;
+  }
+  return s;
+};
+export type ShapeSpec = AnnotStyle & { kind: 'rect' | 'ellipse' | 'line' | 'ink'; geo: number[]; heads?: [boolean, boolean] };
+/** Drawing operators for a shape, shared by comments and page content. */
+export const shapeOps = (s: ShapeSpec): string => {
+  const { width: w, color, fill } = s;
+  const stroke = w > 0;
+  let o = '';
+  if (stroke) o += `${p(...color)} RG ${num(w)} w `;
+  if (s.dash) o += `[${p(w * 3, w * 2)}] 0 d `;
+  if (s.kind === 'rect' || s.kind === 'ellipse') {
+    if (fill) o += `${p(...fill)} rg `;
+    const [x0, y0, x1, y1] = s.geo, b: Box = [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
+    return o + (s.kind === 'rect' ? `${p(b[0], b[1], b[2] - b[0], b[3] - b[1])} re ` : ellipse(b)) + (fill ? (stroke ? 'B' : 'f') : stroke ? 'S' : 'n') + '\n';
+  }
+  if (s.kind === 'ink') return o + '1 J 1 j ' + inkPath(s.geo) + 'S\n';
+  let [x0, y0, x1, y1] = s.geo;
+  const len = Math.hypot(x1 - x0, y1 - y0) || 1, ux = (x1 - x0) / len, uy = (y1 - y0) / len, h = Math.min(len, Math.max(7, w * 4.5)), hw = h * 0.38;
+  let tips = '';
+  const tip = (x: number, y: number, d: number) => { tips += `${p(x, y)} m ${p(x - d * ux * h - uy * hw, y - d * uy * h + ux * hw)} l ${p(x - d * ux * h + uy * hw, y - d * uy * h - ux * hw)} l h f `; };
+  if (s.heads?.[1]) { tip(x1, y1, 1); x1 -= ux * h * 0.8; y1 -= uy * h * 0.8; }
+  if (s.heads?.[0]) { tip(x0, y0, -1); x0 += ux * h * 0.8; y0 += uy * h * 0.8; }
+  return o + `${p(x0, y0)} m ${p(x1, y1)} l S ` + (tips ? `${p(...color)} rg ${tips}` : '') + '\n';
+};
+
+const build = (doc: Doc, s: AnnotSpec): Dict => {
+  const g = s.geo, flat = g.flat();
+  let box = s.type === 'Square' || s.type === 'Circle' || s.type === 'Text' ? ([...g[0]] as Box) : bboxOf(Array.from({ length: flat.length / 2 }, (_, i) => [flat[i * 2], flat[i * 2 + 1]]));
+  box = [Math.min(box[0], box[2]), Math.min(box[1], box[3]), Math.max(box[0], box[2]), Math.max(box[1], box[3])];
+  const d = dict({ Type: N('Annot'), Subtype: N(s.type), C: [...s.color], CA: s.alpha, F: 4 });
+  const mk = (kind: ShapeSpec['kind'], geo: number[]) => shapeOps({ ...s, kind, geo });
+  let ops = '', pad = 0;
+  if (s.type === 'Highlight' || s.type === 'Underline' || s.type === 'StrikeOut') {
+    d.set('QuadPoints', flat);
+    for (const q of g) {
+      // Quad order: top-left, top-right, bottom-left, bottom-right.
+      const at = (i: number, j: number, t: number): [number, number] => [q[i] + (q[j] - q[i]) * t, q[i + 1] + (q[j + 1] - q[i + 1]) * t];
+      if (s.type === 'Highlight') ops += `${p(...s.color)} rg ${p(q[0], q[1])} m ${p(q[2], q[3])} l ${p(q[6], q[7])} l ${p(q[4], q[5])} l h f\n`;
+      else {
+        const t = s.type === 'Underline' ? 0.08 : 0.42, h = Math.hypot(q[0] - q[4], q[1] - q[5]);
+        ops += `${p(...s.color)} RG ${num(Math.max(0.5, h * 0.06))} w ${p(...at(4, 0, t))} m ${p(...at(6, 2, t))} l S\n`;
+      }
+    }
+  } else if (s.type === 'Square' || s.type === 'Circle') {
+    const w = s.width / 2, i: Box = [box[0] + w, box[1] + w, box[2] - w, box[3] - w];
+    ops = mk(s.type === 'Square' ? 'rect' : 'ellipse', i);
+    if (s.fill) d.set('IC', [...s.fill]);
+  } else if (s.type === 'Line') {
+    d.set('L', g[0]); ops = mk('line', g[0]); pad = Math.max(4, s.width * 3);
+    d.set('LE', [N(s.heads?.[0] ? 'ClosedArrow' : 'None'), N(s.heads?.[1] ? 'ClosedArrow' : 'None')]);
+    d.set('IC', [...s.color]);
+  } else if (s.type === 'Ink') { d.set('InkList', g); ops = g.map((x) => mk('ink', x)).join(''); pad = s.width; }
+  else if (s.type === 'Text') {
+    const [x, y] = box, X = (v: number) => num(x + v), Y = (v: number) => num(y + v);
+    d.set('Name', N('Comment')); d.set('F', 28);
+    ops = `${p(...s.color)} rg 0.25 0.22 0.1 RG 1 w ${X(1)} ${Y(5)} m ${X(1)} ${Y(19)} l ${X(19)} ${Y(19)} l ${X(19)} ${Y(5)} l ${X(9)} ${Y(5)} l ${X(5)} ${Y(1)} l ${X(5)} ${Y(5)} l h B\n${X(4)} ${Y(15)} m ${X(16)} ${Y(15)} l ${X(4)} ${Y(12)} m ${X(16)} ${Y(12)} l ${X(4)} ${Y(9)} m ${X(12)} ${Y(9)} l S\n`;
+  }
+  if (s.width !== undefined && !/^(Highlight|Underline|StrikeOut|Text)$/.test(s.type)) d.set('BS', dict({ W: s.width, S: N(s.dash ? 'D' : 'S'), D: s.dash ? [s.width * 3, s.width * 2] : undefined }));
+  box = [box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad];
+  const gs = dict({ ca: s.alpha, CA: s.alpha, BM: s.type === 'Highlight' ? N('Multiply') : undefined });
+  const ap = doc.add(new Stream(dict({ Type: N('XObject'), Subtype: N('Form'), BBox: box, Resources: dict({ ExtGState: dict({ G0: gs }) }) }), latin1('/G0 gs\n' + ops)));
+  d.set('Rect', box); d.set('AP', dict({ N: ap }));
+  return d;
+};
+const pdfDate = () => { const d = new Date(); return `D:${d.toISOString().replace(/[-:T]/g, '').slice(0, 14)}Z`; };
+
+export const addAnnot = (doc: Doc, page: Dict, pageRef: Ref, s: AnnotSpec): Ref => {
+  const d = build(doc, s);
+  d.set('P', pageRef); d.set('M', textStr(pdfDate())); d.set('CreationDate', textStr(pdfDate()));
+  d.set('NM', textStr(crypto.randomUUID?.() ?? String(Math.random())));
+  if (s.text) d.set('Contents', textStr(s.text));
+  if (s.author) d.set('T', textStr(s.author));
+  const r = doc.add(d);
+  page.set('Annots', [...doc.arr(page.get('Annots')), r]);
+  return r;
+};
+
+const color = (doc: Doc, o: Obj | undefined): RGB | null => {
+  const c = doc.nums(o);
+  return c.length === 1 ? [c[0], c[0], c[0]] : c.length === 3 ? [c[0], c[1], c[2]] : c.length === 4 ? [(1 - c[0]) * (1 - c[3]), (1 - c[1]) * (1 - c[3]), (1 - c[2]) * (1 - c[3])] : null;
+};
+const chunk = (a: number[], n: number) => Array.from({ length: Math.floor(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
+export const listAnnots = (doc: Doc, page: Dict): AnnotInfo[] => doc.arr(page.get('Annots')).flatMap((r) => {
+  const d = doc.dict(r), type = doc.name(d?.get('Subtype'));
+  if (!d || !(r instanceof Ref) || /^(Popup|Widget|Link)$/.test(type) || doc.num(d.get('F')) & 2) return [];
+  const rc = doc.nums(d.get('Rect')), bs = doc.dict(d.get('BS')), le = doc.arr(d.get('LE')).map((x) => (x instanceof Name ? x.name : 'None'));
+  const box: Box = [Math.min(rc[0], rc[2]), Math.min(rc[1], rc[3]), Math.max(rc[0], rc[2]), Math.max(rc[1], rc[3])];
+  const geo = /^(Highlight|Underline|StrikeOut)$/.test(type) ? chunk(doc.nums(d.get('QuadPoints')), 8) : type === 'Line' ? [doc.nums(d.get('L'))] : type === 'Ink' ? doc.arr(d.get('InkList')).map((x) => doc.nums(x)) : [box];
+  return [{
+    id: r.num, type, box, text: strText(doc.get(d.get('Contents'))), author: strText(doc.get(d.get('T'))), date: strText(doc.get(d.get('M'))),
+    color: color(doc, d.get('C')) ?? [0, 0, 0], fill: /^(Square|Circle)$/.test(type) ? color(doc, d.get('IC')) : null,
+    width: bs?.has('W') ? doc.num(bs.get('W')) : 1, alpha: doc.num(d.get('CA'), 1), dash: doc.name(bs?.get('S')) === 'D', geo,
+    heads: [(le[0] ?? 'None') !== 'None', (le[1] ?? 'None') !== 'None'], editable: EDITABLE.test(type) && geo.length > 0 && geo[0].length > 1,
+  }];
+});
+
+export const updateAnnot = (doc: Doc, info: AnnotInfo, ch: { T?: Mat; style?: Partial<AnnotStyle>; text?: string }) => {
+  const r = new Ref(info.id), old = doc.dict(r)!, d: Dict = new Map(old);
+  if (ch.text !== undefined) { d.set('Contents', textStr(ch.text)); d.delete('RC'); }
+  if (ch.T || ch.style) {
+    const T = ch.T;
+    if (info.editable) {
+      const box = info.type === 'Square' || info.type === 'Circle' || info.type === 'Text';
+      let geo = info.geo;
+      if (T) geo = box ? [boxMat(info.box, info.type === 'Text' ? [1, 0, 0, 1, T[0] * info.box[0] + T[2] * info.box[1] + T[4] - info.box[0], T[1] * info.box[0] + T[3] * info.box[1] + T[5] - info.box[1]] : T)]
+        : info.geo.map((g) => chunk(g, 2).flatMap(([x, y]) => apply(T, x, y)));
+      const st = { ...info, ...ch.style };
+      const n = build(doc, { ...st, type: info.type as AnnotSpec['type'], geo });
+      if (ch.style?.fill === null) d.delete('IC');
+      for (const [k, v] of n) d.set(k, v);
+    } else if (T) d.set('Rect', boxMat(info.box, T));
+  }
+  d.set('M', textStr(pdfDate()));
+  doc.put(r, d);
+};
+export const removeAnnots = (doc: Doc, page: Dict, ids: Set<number>) => {
+  const all = doc.arr(page.get('Annots'));
+  const pop = new Set<number>();
+  for (const a of all) if (a instanceof Ref && ids.has(a.num)) { const x = doc.dict(a)?.get('Popup'); if (x instanceof Ref) pop.add(x.num); }
+  page.set('Annots', all.filter((a) => !(a instanceof Ref && (ids.has(a.num) || pop.has(a.num)))));
+};
