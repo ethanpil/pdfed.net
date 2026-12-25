@@ -10,7 +10,7 @@ import { familyOf } from './families';
 import { faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
 import { apply, bboxOf, fromView, graphemes, IDENT, intersect, inv, mul, quads, toView, union, type Box, type Mat } from './geom';
 import { addLayer, dropWording, fieldLooks, hider, importPages, isHider, layerOf, layers, newPage, pageRefs, rotationOf, setLayers, setPages, switchedOff, trimPages, type LayerInfo } from './pages';
-import { placed, wording, type Pos, type ReadBlock, type ReadPage } from './read';
+import { occurrences, placed, wording, type Pos, type ReadBlock, type ReadPage } from './read';
 import { annotsUnder, areaOf, carryOut, dropFields, grown, inlineDict, leftUnder, plan, rowsUnder, type Area, type Picture } from './redact';
 import { addStyle, facesFor, fallbackFace, layout, loosen, makeChar, plain, setText, standIns, writeBlock, type Align, type Block, type Ch, type Style } from './text';
 
@@ -1051,20 +1051,17 @@ export class Engine {
   // ---- search, metadata and saving
   /** Where a query is in each text object of a page: from which character to which, and how much of those two isn't part of it. */
   private hits(s: DocState, q: Parsed, { text: want, exact, whole }: Query): { item: number; at: { a: number; b: number; pre: string; post: string }[] }[] {
-    const low = (t: string) => (exact ? t : t.toLowerCase()), needle = low(want), away = this.away(s, q), letter = /[\p{L}\p{N}_]/u;
+    const low = (t: string) => (exact ? t : t.toLowerCase()), needle = low(want), away = this.away(s, q);
     return !needle ? [] : q.items.flatMap((it, item) => {
       const b = it.block;
       if (!b?.chars.length || away(q.c.objs[it.objs[0]])) return [];
       let text = '';
       const at: number[] = [], start: number[] = [], out: { a: number; b: number; pre: string; post: string }[] = [];
       b.chars.forEach((c, i) => { const u = low(c.u === '\n' ? ' ' : c.u); start.push(text.length); for (let k = 0; k < u.length; k++) at.push(i); text += u; });
-      for (let i = text.indexOf(needle); i >= 0;) {
-        const e = i + needle.length;
-        if (whole && ((letter.test(needle[0]) && letter.test(text[i - 1] ?? '')) || (letter.test(needle[needle.length - 1]) && letter.test(text[e] ?? '')))) { i = text.indexOf(needle, i + 1); continue; }
+      for (const i of occurrences(text, needle, whole)) {
         // One glyph can stand for several letters, such as fi.
-        const a = at[i], z = at[e - 1];
+        const e = i + needle.length, a = at[i], z = at[e - 1];
         out.push({ a, b: z + 1, pre: b.chars[a].u.slice(0, i - start[a]), post: b.chars[z].u.slice(e - start[z]) });
-        i = text.indexOf(needle, e);
       }
       return out.length ? [{ item, at: out }] : [];
     });
@@ -1085,7 +1082,14 @@ export class Engine {
       if (!at.length) continue;
       try {
         await this.textBegin(id, page, h.item, 0.01);
-        for (const m of at.reverse()) await this.textOp({ t: 'ins', at: m.a, del: m.b - m.a, text: m.pre + to + m.post });
+        const { chars } = this.session!.b, edits: { a: number; b: number; text: string; post: string }[] = [];
+        for (const m of at) {
+          const p = edits[edits.length - 1];
+          // Matches in the same glyph are one edit, with the letters between them.
+          if (p && m.a < p.b) { p.text += m.pre.slice(chars[m.a].u.length - p.post.length) + to; p.b = m.b; p.post = m.post; }
+          else edits.push({ a: m.a, b: m.b, text: m.pre + to, post: m.post });
+        }
+        for (const m of edits.reverse()) await this.textOp({ t: 'ins', at: m.a, del: m.b - m.a, text: m.text + m.post });
         this.textCommit(); done += at.length;
       } catch { this.textCancel(); missed += at.length; }
     }

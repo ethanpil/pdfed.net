@@ -1186,3 +1186,15 @@ test('replaces matches on a page, with their look kept, as one step', async () =
   expect(read()).toEqual(['Cat and dog, concatenate']);
   expect((await e.replace(id, pid, { text: 'zebra' }, 'x')).info.canRedo).toBe(false);
 });
+
+test('replaces letters that share a glyph', async () => {
+  const map = '/CIDInit /ProcSet findresource begin begincmap 1 beginbfchar <58> <006600660069> endbfchar endcmap';
+  const e = await makeEngine(), { id, pages } = e.open(pdf({ content: 'BT /F 20 Tf 100 700 Td (oXce) Tj ET', res: '/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode 5 0 R>>>>', more: [`<</Length ${map.length}>>\nstream\n${map}\nendstream`] }));
+  const read = () => e.content(id, 0).items.map((i) => i.chars!.join('')).join();
+  expect(read()).toBe('office');
+  await e.replace(id, pages[0].id, { text: 'f' }, 'x');
+  expect(read()).toBe('oxxice');
+  e.undo(id);
+  await e.replace(id, pages[0].id, { text: 'f' }, 'x', 1);
+  expect(read()).toBe('ofxice');
+});

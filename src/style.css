@@ -159,7 +159,7 @@ dialog footer{display:flex;gap:8px;margin-top:16px}.grow{flex:1}
 #float{position:absolute;top:10px;right:22px;z-index:8;display:flex;flex-direction:column;gap:8px;align-items:flex-end;pointer-events:none}
 .bar{pointer-events:auto;display:flex;align-items:center;gap:6px;background:var(--panel);border:1px solid var(--soft);border-radius:8px;box-shadow:var(--shadow);padding:6px 8px}
 .bar input{width:180px}
-.bar.find{flex-direction:column;align-items:stretch}
+.bar.find{flex-direction:column;align-items:stretch;max-width:calc(100vw - 20px)}
 .bar.find>div{display:flex;align-items:center;gap:6px}
 .bar.find>[hidden]{display:none}
 .bar.find .more{padding-left:32px}
@@ -173,7 +173,7 @@ dialog footer{display:flex;gap:8px;margin-top:16px}.grow{flex:1}
 #drop.show{display:grid}
 @media (max-width:1100px){.actions .tx span{display:none}.actions .tx:not(.pc){padding:0 7px}}
 @media (max-width:900px){.pages{display:none}.dock{width:224px}.title{display:none}}
-@media (max-width:640px){.dock{display:none}.menubar .logo span{display:none}.menubar button{padding:4px 6px}}
+@media (max-width:640px){#float{right:10px}.bar.find>div{flex-wrap:wrap}.bar.find .more{padding-left:0}.bar.find input{flex:1 1 180px}.dock{display:none}.menubar .logo span{display:none}.menubar button{padding:4px 6px}}
 .ffs[hidden]{display:none}
 .ff{position:absolute;margin:0;padding:0 2px;min-height:0;min-width:0;border:0;border-radius:1px;background:#2f8cff1f;color:transparent;line-height:1.15;font-family:Arial,Helvetica,sans-serif;resize:none;overflow:hidden;appearance:none;-webkit-appearance:none;cursor:text;pointer-events:auto}
 .ff.check,.ff.radio,.ff.combo,.ff.list,.ff.sign{cursor:pointer}

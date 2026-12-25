@@ -1,6 +1,7 @@
 import '../style.css';
 import type { DocInfo, EditResult, TextOp } from '../core/engine';
 import { allFaces } from '../core/families';
+import { occurrences } from '../core/read';
 import type { Mat } from '../core/geom';
 import { app, busy, cached, edit, emit, getContent, noSel, on, pageNo, settle, settled, store, type Tab, type Tool } from './app';
 import { cmd, register } from './commands';
@@ -316,20 +317,20 @@ const find = (swap = false) => {
   if (findBar) { if (swap) findBar.swap(); findBar.inp.select(); findBar.inp.focus(); return; }
   const count = h('span', { role: 'status' }, ''), inp = h('input', { type: 'search', placeholder: 'Find text', 'aria-label': 'Find text' }), to = h('input', { type: 'text', placeholder: 'Replace with', 'aria-label': 'Replace with' });
   let hits: { page: number; quads: number[][][] }[] = [], flat: [number, number][] = [], cur = -1, run = 0, asked = '', exact = false, whole = false, doing = false;
-  /** Where to go on after replacing a match: its page and number. */
-  let next: { pid: number; n: number } | null = null;
+  /** The match to go on with when the pages are searched again: its page and number. */
+  let next: { pid: number; n: number } | null = null, moving = false;
   /** What `asked` was found in, by page id. Good for as long as the page doesn't change. */
   const seen = new Map<number, { rev: number; quads: number[][][] }>();
   const query = () => ({ text: inp.value.trim(), exact, whole });
   /** Numbered from the start of the document, wherever the search began. */
   const tell = () => { const [p, i] = flat[cur]; count.textContent = `${hits.reduce((n, x) => n + (x.page < p ? x.quads.length : 0), i + 1)} of ${flat.length}`; };
-  const jump = (d: number, stay = false) => { if (!flat.length) return; cur = (cur + d + flat.length) % flat.length; const [p, i] = flat[cur], q = hits.find((x) => x.page === p)!.quads[i][0]; tell(); setFinds(hits, `${p}:${i}`); if (!stay && q) reveal(p, [Math.min(q[0], q[4]), Math.min(q[1], q[5]), Math.max(q[2], q[6]), Math.max(q[1], q[5])]); };
+  const jump = (d: number, stay = false) => { if (!flat.length) return; cur = (cur + d + flat.length) % flat.length; const [p, i] = flat[cur], q = hits.find((x) => x.page === p)!.quads[i][0]; tell(); next = { pid: app.cur!.info.pages[p]?.id ?? 0, n: i }; setFinds(hits, `${p}:${i}`); if (!stay && q) reveal(p, [Math.min(q[0], q[4]), Math.min(q[1], q[5]), Math.max(q[2], q[6]), Math.max(q[1], q[5])]); };
   /** `stay` searches again after an edit, without moving to a match. */
   const go = async (stay = false) => {
-    const q = query(), key = JSON.stringify(q), t = app.cur, me = ++run, goal = stay ? next : null, from = goal && t ? pageNo(t, goal.pid) : -1, at = from < 0 ? t?.page ?? 0 : from;
+    const q = query(), key = JSON.stringify(q), t = app.cur, me = ++run, goal = stay ? next : null, moved = moving, from = goal && t ? pageNo(t, goal.pid) : -1, at = from < 0 ? t?.page ?? 0 : from;
     hits = []; flat = []; cur = -1;
     if (key !== asked) { seen.clear(); asked = key; }
-    if (!stay) { next = null; setFinds([], ''); count.textContent = ''; }
+    if (!stay) { next = null; moving = false; setFinds([], ''); count.textContent = ''; }
     if (!q.text || !t) { setFinds([], ''); count.textContent = ''; return; }
     /** Which match to show first. */
     let start = from < 0 ? 0 : goal!.n;
@@ -342,10 +343,10 @@ const find = (swap = false) => {
       }
       const { quads } = seen.get(pid)!;
       if (k === 0) start = Math.min(start, quads.length);
-      if (quads.length) { hits.push({ page: p, quads }); flat.push(...quads.map((_, i): [number, number] => [p, i])); if (cur < 0 && flat.length > start) { cur = start; jump(0, stay && from < 0); } else { if (cur >= 0) tell(); overlay(); } }
+      if (quads.length) { hits.push({ page: p, quads }); flat.push(...quads.map((_, i): [number, number] => [p, i])); if (cur < 0 && flat.length > start) { cur = start; jump(0, stay && !moved); } else { if (cur >= 0) tell(); overlay(); } }
     }
-    if (cur < 0 && flat.length) { cur = 0; jump(0, stay && from < 0); }
-    next = null;
+    if (cur < 0 && flat.length) { cur = 0; jump(0, stay && !moved); }
+    moving = false;
     if (!flat.length) { setFinds([], ''); count.textContent = 'No matches'; }
   };
   let tm = 0, search: Promise<void> = Promise.resolve();
@@ -366,10 +367,12 @@ const find = (swap = false) => {
     if (!t || !hit) return;
     const { id: pid } = t.info.pages[hit[0]], q = query(), low = (s: string) => (q.exact ? s : s.toLowerCase());
     // What is put in can hold the word itself, which shouldn't be replaced again.
-    const own = q.whole ? 0 : low(to.value).split(low(q.text)).length - 1;
-    next = { pid, n: hit[1] + (q.whole && low(to.value) === low(q.text) ? 1 : own) };
+    const own = occurrences(low(to.value), low(q.text), whole).length;
+    const after = { pid, n: hit[1] + own };
     const r = await edit(() => api.replace(t.info.id, pid, q, to.value, hit[1])) as (EditResult & { missed: number }) | null;
-    if (r?.missed) { next = null; toast('This match couldn’t be changed.', 'error'); }
+    if (!r || r.missed) { toast('This match couldn’t be changed.', 'error'); after.n = hit[1] + 1; }
+    // Not left to the update that follows, as that waits while a button is held down.
+    if (findBar?.inp === inp) { next = after; moving = true; start(true); }
   });
   const every = work(async () => {
     if (tm) start();

@@ -574,6 +574,11 @@ const now = await texts(); ok('replace all changes every page', !/red/i.test(now
 await undo(); await idle(500); const back = await texts(); ok('and is undone in one step', back.split(/red/i).length >= 5, back);
 await field('Find text').fill('wine'); await idle(700); await press('Mark all matches for redaction');
 ok('matches can be marked for redaction', await page.getByText('Remove 1 marked area').first().waitFor({ timeout: 3000 }).then(() => true, () => false));
+await open(words('cat cat cat', 700)); await page.keyboard.press('Control+h'); await field('Find text').fill('cat'); await field('Replace with').fill('big cat'); await idle(700); await press('Whole words only');
+const again = page.locator('.bar').getByRole('button', { name: 'Replace', exact: true }); for (let i = 0; i < 3; i++) await again.click({ delay: 60 }); await idle(1200);
+ok('quick clicks replace one match after the other', (await listed()).join() === 'big cat big cat big cat', await listed());
+await page.setViewportSize({ width: 390, height: 800 }); await idle(300); const bar = await page.locator('.bar').boundingBox(), kids = await page.locator('.bar button, .bar input').evaluateAll((l) => l.map((e) => e.getBoundingClientRect()).every((r) => r.left >= 0 && r.right <= innerWidth));
+ok('the find bar fits on a phone', bar.x >= 0 && kids, bar);
 clean('replacing', errs);
 };
 const parts = { replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY?.split(',');
