@@ -61,7 +61,7 @@ const trim = (c: HTMLCanvasElement): HTMLCanvasElement => {
 };
 const create = async (): Promise<Sig | null> => {
   let mode = 'draw' as 'draw' | 'type' | 'image', c = COLORS[0][1], font = HANDS[0][0], strokes: number[][] = [], file: Blob | null = null, img = null as Sig | null, n = 0, drawing = false, taking: Promise<void> | null = null;
-  const pad = s('svg', { class: 'pad', role: 'img', 'aria-label': 'Draw your signature here' }), name = h('input', { type: 'text', style: 'width:100%;margin-top:10px', value: app.author, placeholder: 'Your name', 'aria-label': 'Your name', oninput: () => draw() }), clear = h('input', { type: 'checkbox', checked: true, onchange: () => { taking = take(); } });
+  const pad = s('svg', { class: 'pad', role: 'img', 'aria-label': 'Draw your signature here' }), name = h('input', { type: 'text', style: 'width:100%;margin-top:10px', value: app.author, placeholder: 'Your name', 'aria-label': 'Your name', oninput: () => { for (const b of body.querySelectorAll('.hands button')) b.textContent = name.value || 'Your name'; } }), clear = h('input', { type: 'checkbox', checked: true, onchange: () => { taking = take(); } });
   const fileIn = h('input', { type: 'file', accept: 'image/*', 'aria-label': 'Picture of your signature', onchange: () => { file = fileIn.files?.[0] ?? null; taking = take(); } }), body = h('div'), tabs = h('div', { class: 'seg', role: 'tablist' }), keepIt = h('input', { type: 'checkbox', checked: true });
   const ink = () => pad.replaceChildren(...strokes.map((g) => s('path', { d: svgPath(inkPath(g)), fill: 'none', stroke: hex(c), 'stroke-width': 2.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })), ...(strokes.length ? [] : [s('text', { x: '50%', y: '55%', 'text-anchor': 'middle', class: 'ph' }, 'Draw here with a mouse, pen or finger')]));
   pad.addEventListener('pointerdown', (e) => {
@@ -138,13 +138,16 @@ const place = async (t: Tab, pid: number, x: Sig, mid: [number, number], room: [
 };
 const choose = async (x: Sig | null) => { cur = x; if (app.tool !== 'sign') setTool('sign'); emit('tool'); };
 const make = async () => { const x = await create(); if (x) await choose(x); else emit('tool'); return x; };
+let busy = false;
 let hover: { pid: number; p: [number, number] } | null = null, room: [number, number] = [150, 60];
 toolDown.sign = (ev) => {
   const t = app.cur!, a = pageAt(ev, true);
   if (!a) return;
   if (!cur) { void make(); return; }
+  if (busy) return; // the second click of two
   const v = toView(t.info.pages[a.e.i].box, t.info.pages[a.e.i].rot, [...a.p, ...a.p] as Box);
-  void place(t, a.e.id, cur, [v[0], v[1]], room);
+  busy = true;
+  void place(t, a.e.id, cur, [v[0], v[1]], room).finally(() => { busy = false; });
 };
 document.querySelector('#scroll')!.addEventListener('pointermove', (ev) => { if (app.tool !== 'sign' || !cur) return; const a = pageAt(ev as PointerEvent, true); hover = a && { pid: a.e.id, p: a.p }; overlay(); });
 extras.push((t, e) => {
@@ -168,7 +171,6 @@ export const signedIn = (c: PageContent, b: Box): number | null => {
   return i < 0 ? null : i;
 };
 /** Signs in the box that a form has for it. */
-let busy = false;
 export const signField = async (pid: number, b: Box, signed: boolean) => {
   if (busy) return; // the second click of two
   busy = true;

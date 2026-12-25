@@ -44,7 +44,7 @@ const labelOf = (f: Field, v: string) => (f.kind === 'combo' ? f.opts.find((o) =
 const press = (c: Ctl) => { const { f } = c; if (f.locked) return; const on = c.next ?? f.checked; if (on && f.kind === 'radio' && f.keep) return; c.next = !on; void fill(f.id, on ? 'Off' : f.on).then((r) => { if (!r) c.next = undefined; }); };
 /** Goes to the next field, on this page or a later one. */
 const step = async (from: Ctl, e: PageEl, d: 1 | -1) => {
-  const t = app.cur!, usable = (f: Field) => !f.locked && !/^(button|sign)$/.test(f.kind), here = [...layers.get(e)!.ctl.values()].filter((c) => usable(c.f)), n = here[here.indexOf(from) + d];
+  const t = app.cur!, usable = (f: Field) => !f.locked && !/^(button|sign)$/.test(f.kind), all = [...layers.get(e)!.ctl.values()], i = all.indexOf(from), n = (d > 0 ? all.slice(i + 1) : all.slice(0, i).reverse()).find((c) => usable(c.f));
   if (n) { n.el.focus(); return; }
   from.el.blur();
   for (let i = pageNo(t, e.id) + d; i >= 0 && i < t.info.pages.length; i += d) {

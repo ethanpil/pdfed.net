@@ -81,7 +81,7 @@ const extract = async () => {
   const p = on.read(), all = p.length >= t.info.pages.length, ids = p.map((i) => t.info.pages[i].id);
   try {
     if (!(await saveAs(t, p))) return;
-    if (r.data.cut && !all) await edit((d) => { t.psel = new Set(); return api.deletePages(d.info.id, ids.map((x) => pageNo(d, x)).filter((i) => i >= 0)); }, false, t);
+    if (r.data.cut && !all && !(await edit((d) => { t.psel = new Set(); return api.deletePages(d.info.id, ids.map((x) => pageNo(d, x)).filter((i) => i >= 0)); }, false, t))) return;
     toast(`Saved ${count(p.length)} as a new PDF${r.data.cut ? (all ? '. They stay here too, as a PDF needs at least one page' : ' and deleted them here') : ''}.`);
   } catch (e) { fail(e); }
 };

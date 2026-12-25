@@ -51,7 +51,7 @@ new ResizeObserver(soon).observe(across);
 new MutationObserver(soon).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
 
 // ---- guides
-export const locked = () => store('guides') === 'locked';
+export const locked = () => document.body.classList.contains('glock');
 export const lockGuides = (v: boolean) => { store('guides', v ? 'locked' : 'free'); document.body.classList.toggle('glock', v); };
 export const clearGuides = () => { app.cur?.guides?.clear(); overlay(); emit('tool'); };
 export const hasGuides = () => !!app.cur?.guides && [...app.cur.guides.values()].some((l) => l.length);
@@ -82,5 +82,5 @@ const move = (ev: PointerEvent, flat: boolean, was?: { pid: number; g: Guide }) 
 for (const c of [across, down]) c.addEventListener('pointerdown', (ev) => { if (ev.button === 0 && app.cur) { ev.preventDefault(); move(ev, c === across); } });
 guideDown.on = (ev, pid, g) => { const t = app.cur, p = t?.info.pages.find((x) => x.id === pid); if (locked() || !p) return false; move(ev, (g.axis === 1) !== (p.rot % 180 !== 0), { pid, g }); return true; };
 
-lockGuides(locked());
+lockGuides(store('guides') === 'locked');
 setRulers((store('rulers') ?? (innerWidth >= 900 ? '1' : '0')) === '1', false);

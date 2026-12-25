@@ -824,7 +824,7 @@ const textDown = async (ev: PointerEvent) => {
       x.b = c; if (!ev.shiftKey) x.a = c;
       x.goal = null;
       if (clicks === 2) { const w = (i: number) => /[^\s.,;:!?()"“”]/.test(st.chars[i] ?? ' '); let i = c, j = c; while (i > 0 && w(i - 1)) i--; while (j < st.chars.length && w(j)) j++; x.a = i; x.b = j; }
-      else if (clicks >= 3) { const l = st.chars, i = l.lastIndexOf('\n', c - 1) + 1; let j = l.indexOf('\n', c); if (j < 0) j = l.length; x.a = i; x.b = j; }
+      else if (clicks >= 3) { const l = st.chars, i = c ? l.lastIndexOf('\n', c - 1) + 1 : 0; let j = l.indexOf('\n', c); if (j < 0) j = l.length; x.a = i; x.b = j; }
       placeTa(); emit('text'); overlay();
       const multi = clicks > 1;
       drag(ev, e, (m) => { if (!multi && text === x) { x.b = caretAt(x.st, ptIn(e, m)); placeTa(); emit('text'); overlay(); } }, () => x.ta.focus({ preventScroll: true }));

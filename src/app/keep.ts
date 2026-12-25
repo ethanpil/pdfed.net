@@ -126,7 +126,8 @@ export const remember = async (name: string, bytes: () => Promise<Uint8Array>, s
 // ---- the lists
 let open: Open;
 const when = (t: number) => { const d = new Date(t), today = d.toDateString() === new Date().toDateString(); return d.toLocaleString([], today ? { hour: 'numeric', minute: '2-digit' } : { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }); };
-const act = (f: () => Promise<unknown>) => async (e: Event) => { const d = (e.currentTarget as Element).closest('dialog'); try { await f(); } catch (x) { toast((x as Error).message, 'error'); } d?.close(); void draw(); };
+let acting = false;
+const act = (f: () => Promise<unknown>) => async (e: Event) => { if (acting) return; acting = true; const d = (e.currentTarget as Element).closest('dialog'); try { await f(); } catch (x) { toast((x as Error).message, 'error'); } finally { acting = false; } d?.close(); void draw(); };
 /** Hands a copy to a window, if it may have it. */
 const claim = async (id: string, may: (d: Draft) => boolean, to: string) => {
   let got = false;

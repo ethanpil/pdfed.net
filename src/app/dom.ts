@@ -103,6 +103,6 @@ export const pickFiles = (accept: string, multiple = false): Promise<File[]> => 
 
 /** The date as people write it here, or in the one way that every font has the letters for. */
 export const dateText = (time = false) => {
-  const d = new Date(), s = d.toLocaleString([], time ? { dateStyle: 'medium', timeStyle: 'short', numberingSystem: 'latn' } : { dateStyle: 'short', numberingSystem: 'latn' }).replace(/[\u200e\u200f]/g, '').replace(/\u202f/g, ' '), p = (n: number) => String(n).padStart(2, '0');
+  const d = new Date(), s = d.toLocaleString([], time ? { dateStyle: 'medium', timeStyle: 'short', numberingSystem: 'latn' } : { year: 'numeric', month: 'numeric', day: 'numeric', numberingSystem: 'latn' }).replace(/[\u200e\u200f]/g, '').replace(/\u202f/g, ' '), p = (n: number) => String(n).padStart(2, '0');
   return /[^\u0020-\u024f\u0370-\u052f\u2010-\u2027]/.test(s) ? `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}${time ? ` ${p(d.getHours())}:${p(d.getMinutes())}` : ''}` : s;
 };

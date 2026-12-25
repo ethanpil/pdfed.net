@@ -46,7 +46,7 @@ const tidy = (s: string) => s.replace(/\s+$/, '');
 const start = (t: Tab, pid: number, id: number | null, free: Free, was: string, look: Open['look']) => {
   const ta = h('textarea', { class: 'boxed', 'aria-label': free.tip ? 'Callout text' : 'Text box', spellcheck: 'false', oninput: () => { place(); overlay(); emit('typed'); } });
   ta.value = was;
-  ta.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; } if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); finish(); setTool('select'); } else if ((e.ctrlKey || e.metaKey) && /^[sp]$/i.test(e.key)) return; e.stopPropagation(); });
+  ta.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; } if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); finish(); setTool('select'); } else if (e.key === 'Tab') { e.preventDefault(); ta.setRangeText('    ', ta.selectionStart, ta.selectionEnd, 'end'); ta.dispatchEvent(new Event('input')); } else if ((e.ctrlKey || e.metaKey) && /^[sp]$/i.test(e.key)) return; e.stopPropagation(); });
   for (const n of ['pointerdown', 'dblclick', 'contextmenu', 'copy', 'cut', 'paste']) ta.addEventListener(n, (e) => e.stopPropagation());
   open = { t, pid, id, free, was: tidy(was), ta, look };
   place(); overlay();
@@ -60,14 +60,20 @@ const finish = () => {
   const text = tidy(o.ta.value), { t, pid, id } = o;
   // Such as when its font can't be fetched. What was typed mustn't be lost.
   const again = (r: unknown) => { if (r || !text || open || app.cur !== t || pageNo(t, pid) < 0) return; if (id === null) setTool(o.free.tip ? 'callout' : 'freetext'); start(t, pid, id, o.free, o.was, o.look); open!.ta.value = o.ta.value; place(); };
+  const high = o.ta.offsetHeight / k();
   o.ta.remove(); overlay();
   if (id === null) {
     if (!text) return;
+    // What would hang off the end of the page is moved up onto it.
+    const i = pageNo(t, pid);
+    if (i >= 0 && app.cur === t) { const { box, rot } = t.info.pages[i], y = viewPt(box, rot, ...apply(o.free.m, 0, 0))[1], d = Math.min(y, y + high - pageSize(t, i)[1]), V = viewToPage(t, i); if (d > 0) o.free = { ...o.free, m: [...o.free.m.slice(0, 4), o.free.m[4] - V[2] * d, o.free.m[5] - V[3] * d] as unknown as Mat }; }
     let n = -1;
     void edit(async () => { n = pageNo(t, pid); if (n < 0) return null; t.sel = noSel(n); return api.addAnnot(t.info.id, n, { type: 'FreeText', geo: [], ...o.look, free: o.free, text, author: app.author }); })
       .then((r) => { again(r); if (r?.annot && app.cur === t && app.tool === 'select' && !open) { t.sel = { page: n, items: [], annots: [r.annot] }; emit('sel'); overlay(); } });
   } else if (text !== o.was) void edit(async () => { const p = pageNo(t, pid); return p < 0 ? null : text ? api.updateAnnots(t.info.id, p, [id], { text }) : api.remove(t.info.id, p, [], [id]); }, !!text).then(again);
 };
+/** Gives the keyboard back to the box being typed in. False if there is none. */
+export const toBox = () => { open?.ta.focus({ preventScroll: true }); return !!open; };
 /** Whether something typed isn't on the page yet. */
 export const boxOpen = () => !!open && tidy(open.ta.value) !== open.was;
 /** What is being typed, for the copy that is kept in case the browser is closed. */
@@ -80,7 +86,12 @@ document.addEventListener('pointerdown', (e) => {
 }, true);
 pageLayers.push((_, e) => { if (open?.pid === e.id) place(); });
 /** What has changed about the comment meanwhile, such as its font, shows here too. */
-on(['content', 'sel'], () => { const o = open, a = o && o.id !== null ? cached(o.t, pageNo(o.t, o.pid))?.annots.find((x) => x.id === o.id) : null; if (o && a?.free) { o.free = a.free; o.look = { color: a.color, fill: a.fill, width: a.width, alpha: a.alpha }; place(); } });
+on(['content', 'sel'], () => {
+  const o = open, c = o && o.id !== null ? cached(o.t, pageNo(o.t, o.pid)) : null, a = c?.annots.find((x) => x.id === o!.id);
+  // It was deleted from the panel, or undone.
+  if (o && c && !a) { open = null; o.ta.remove(); overlay(); return; }
+  if (o && a?.free) { o.free = a.free; o.look = { color: a.color, fill: a.fill, width: a.width, alpha: a.alpha }; place(); if (document.activeElement === document.body) toBox(); }
+});
 
 const look = () => { const b = app.box; return { color: b.color, fill: b.fill, width: b.width, alpha: b.alpha }; };
 /** A box with its top left corner at a spot of the page as it is shown. */
@@ -152,9 +163,11 @@ const HIGH = 34;
 const keepOwn = (f: (l: StampKind[]) => StampKind[]) => { const was = JSON.stringify(cur); own = f(read()); cur = own.find((x) => JSON.stringify(x) === was) ?? cur; store('stamps', JSON.stringify(own)); };
 window.addEventListener('storage', (e) => { if (e.key !== 'stamps') return; const was = JSON.stringify(cur); own = read(); cur = own.find((x) => JSON.stringify(x) === was) ?? cur; if (app.tool === 'stamp') emit('tool'); });
 const sizeOf = (x: StampKind): Pt => { if (!x.image) return [x.text.length * HIGH * 0.36 + HIGH * 0.7, HIGH]; const z = Math.min(150 / x.image.w, 100 / x.image.h, 1); return [x.image.w * z, x.image.h * z]; };
+let stamping = false;
 toolDown.stamp = (ev) => {
   const a = pageAt(ev, true), t = app.cur!, x = cur;
-  if (!a) return;
+  if (!a || stamping) return;
+  stamping = true;
   const sub = dated && !x.image ? [app.author, dateText(true)].filter(Boolean).join(', ') : undefined;
   let n = -1;
   void edit(async () => {
@@ -162,7 +175,7 @@ toolDown.stamp = (ev) => {
     if (n < 0) return null;
     t.sel = noSel(n);
     return api.addStamp(t.info.id, n, { text: x.text, sub, color: x.color, at: a.p, ang: (t.info.pages[n].rot * Math.PI) / 180, height: x.image ? sizeOf(x)[1] : sub ? HIGH * 1.3 : HIGH }, app.author, x.image);
-  }).then((r) => { if (r?.annot && app.cur === t && app.tool === 'stamp') { setTool('select'); t.sel = { page: n, items: [], annots: [r.annot] }; emit('sel'); overlay(); } });
+  }).finally(() => { stamping = false; }).then((r) => { if (r?.annot && app.cur === t && app.tool === 'stamp') { setTool('select'); t.sel = { page: n, items: [], annots: [r.annot] }; emit('sel'); overlay(); } });
 };
 document.querySelector('#scroll')!.addEventListener('pointermove', (ev) => { if (app.tool !== 'stamp') return; const a = pageAt(ev as PointerEvent, true); over = a && { pid: a.e.id, p: a.p }; overlay(); });
 extras.push((t, e) => {
