@@ -602,7 +602,24 @@ await dragBy(await spot(300, 700), [r.x + 5, r.y + 400]); ok('and it goes away w
 await page.locator('[data-m="View"]').click(); await page.getByRole('menuitem', { name: 'Rulers' }).click(); await idle(300); ok('the rulers can be hidden', !(await page.locator('.ruler.rv').isVisible()));
 clean('placing', errs);
 };
-const parts = { placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);
+const stamping = async () => {
+const { page, errs, idle, open, listed, snap, menu } = await start();
+const go = async (n) => { await page.locator('[data-m="Page"]').click(); await menu(n); }, box = page.locator('dialog'), press = async (n) => { await box.getByRole('button', { name: n, exact: true }).click(); await idle(700); };
+const all = async () => { const out = []; await page.getByRole('tab', { name: 'Objects' }).click(); for (let i = 0; i < (await page.locator('.pg').count()); i++) { await page.locator('.pg').nth(i).click(); await idle(450); out.push((await listed()).join('+')); } return out.join(' / '); };
+await open(words('One', 400), words('Two', 400), words('Three', 400));
+await go('Header and footer…'); await box.getByLabel('Top left').fill('Report '); await press('Page number'); await box.getByLabel('Bottom right').fill('End'); await snap('30-header');
+await box.getByLabel('Pages', { exact: true }).selectOption('list'); await box.getByLabel('Page numbers').fill('2-9'); await press('Add'); ok('pages that aren’t there are refused', await box.isVisible());
+await box.getByLabel('Page numbers').fill('2-3'); await press('Add');
+const a = await all(); ok('a header and footer go on the pages chosen', a === 'One / Report 1+End+Two / Report 2+End+Three' || a === 'One / End+Report 1+Two / End+Report 2+Three', a);
+await go('Watermark…'); await snap('31-watermark'); await press('Add watermark'); await idle(500); await snap('32-watermarked');
+const b = await all(); ok('a watermark goes on every page', b.split('CONFIDENTIAL').length === 4, b);
+await go('Remove watermarks'); await go('Remove headers and footers'); const c = await all(); ok('both come off again', c === 'One / Two / Three', c);
+await go('Bates numbers…'); await box.getByLabel('Prefix').fill('X-'); await snap('33-bates'); await press('Add numbers'); const d = await all();
+ok('Bates numbers count up', d.includes('X-000001') && d.includes('X-000003'), d);
+await go('Bates numbers…'); ok('and the next file goes on from there', (await box.getByLabel('First number').inputValue()) === '4' && (await box.getByLabel('Prefix').inputValue()) === 'X-'); await press('Cancel');
+clean('stamping', errs);
+};
+const parts = { stamping, placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);
 if (odd.length) { console.log(`There is no part called ${odd}`); process.exit(1); }
 await Promise.all(Object.entries(parts).filter(([n]) => only.includes(n)).map(async ([n, f]) => { const t = Date.now(); await f().catch((e) => ok('ran to the end', false, e.stack)); if (process.env.TIMES) console.log(`ok ${n} took ${Math.round((Date.now() - t) / 1000)}s`); }));
 await browser.close(); console.log(`${good} checks passed, ${bad} failed`); process.exit(bad ? 1 : 0);

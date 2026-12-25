@@ -10,7 +10,7 @@ export type Level = { parent: Level | null; pn: number; depth: number; log: Entr
 export type Snap = { lv: Level; n: number; tlm: Mat | null; adv: number };
 export type RGB = [number, number, number];
 /** A marked-content span: where its opening operator is, the first object in it, and the layer it puts things on, if any. */
-export type Mark = { up: Mark | null; s: number; e: number; snap: Snap; st: GState; first: number; oc: string; /** The numbers its content has on the page, for the document's tags. */ ids: number[]; /** The operator without the text it gives other programs to read, if it has any. */ bare?: string };
+export type Mark = { up: Mark | null; s: number; e: number; snap: Snap; st: GState; first: number; oc: string; /** For what isn't part of the text: Header, Footer or Watermark, if it says so. */ art: string; /** The numbers its content has on the page, for the document's tags. */ ids: number[]; /** The operator without the text it gives other programs to read, if it has any. */ bare?: string };
 /** A pattern used as a color, with the components that tint it. */
 export type Pat = { name: string; tint: string };
 export type GState = {
@@ -311,7 +311,7 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
         if (tag === 'PEdB' && d) t = { W: doc.num(d.get('W')), L: doc.num(d.get('L')), A: doc.num(d.get('A')), I: doc.num(d.get('I')), B: doc.nums(d.get('B')), raw: !d.has('W') };
         // What we moved out of its tag still says which one that was.
         const oc = tag === 'OC' && props?.has(nm(1)) ? nm(1) : '', from = tag === 'PEdM', ids = from ? doc.nums(d?.get('M')) : all?.has('MCID') ? [doc.num(all.get('MCID'), -1)] : [];
-        mcs.push({ mk: { up: mark(), s: argStart, e: lx.p, snap: snap(), st, first: objs.length, oc, ids, bare }, pe: t, depth: lv.depth, kind: t ? 'tag' : oc || from ? 'oc' : '' });
+        mcs.push({ mk: { up: mark(), s: argStart, e: lx.p, snap: snap(), st, first: objs.length, oc, art: tag === 'Artifact' ? doc.name(all?.get('Subtype')) : '', ids, bare }, pe: t, depth: lv.depth, kind: t ? 'tag' : oc || from ? 'oc' : '' });
         break;
       }
       case 'EMC': {

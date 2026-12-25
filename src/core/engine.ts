@@ -8,7 +8,7 @@ import { angleOf, cleaned, emitItem, emitObj, frameOf, importer, inherited, inli
 import { choices, clearFields, drawMissing, faceOf, fillField, formFaces, hasForm, listFields, type Field } from './forms';
 import { familyOf } from './families';
 import { faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
-import { apply, bboxOf, fromView, graphemes, IDENT, intersect, inv, mul, quads, toView, union, type Box, type Mat } from './geom';
+import { turn, apply, bboxOf, fromView, graphemes, IDENT, intersect, inv, mul, quads, toView, union, type Box, type Mat } from './geom';
 import { addLayer, dropWording, fieldLooks, hider, importPages, isHider, layerOf, layers, newPage, pageRefs, rotationOf, setLayers, setPages, switchedOff, trimPages, type LayerInfo } from './pages';
 import { occurrences, placed, wording, type Pos, type ReadBlock, type ReadPage } from './read';
 import { annotsUnder, areaOf, carryOut, dropFields, grown, inlineDict, leftUnder, plan, rowsUnder, trimmed, type Area, type Picture } from './redact';
@@ -58,6 +58,17 @@ class DocState {
   signed = false; wasEncrypted = false;
   constructor(readonly id: number, public doc: Doc) { this.pages = pageRefs(doc); }
 }
+/** A header, footer or watermark. In its text, {page} and {pages} stand for numbers, and {page:6} for one with six digits. */
+export type StampSpec = {
+  kind: 'Header' | 'Footer' | 'Watermark'; text?: string; family?: string; bold?: boolean; /** 0 fits it to the page. */ size?: number; rgb?: RGB; alpha: number;
+  /** In degrees, counterclockwise as seen. */ angle?: number; /** Left, center or right. */ x: 0 | 1 | 2; margin: number; behind?: boolean; image?: ImageData2; /** Of an image, as a part of the page's. */ width?: number;
+};
+const addPicture = (doc: Doc, im: ImageData2, OC?: Obj): Ref => {
+  const base = { Type: N('XObject'), Subtype: N('Image'), Width: im.w, Height: im.h, BitsPerComponent: 8 };
+  if (im.jpeg) return doc.add(new Stream(dict({ ...base, OC, ColorSpace: N(im.gray ? 'DeviceGray' : 'DeviceRGB'), Filter: N('DCTDecode') }), im.jpeg));
+  const sm = im.alpha ? doc.add(new Stream(dict({ ...base, ColorSpace: N('DeviceGray') }), im.alpha)) : undefined;
+  return doc.add(new Stream(dict({ ...base, OC, ColorSpace: N('DeviceRGB'), SMask: sm }), im.rgb!));
+};
 export type AlignTo = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom' | 'across' | 'down';
 /** What to look for: with the same capitals, or only as a whole word. */
 export type Query = { text: string; exact?: boolean; whole?: boolean };
@@ -394,13 +405,7 @@ export class Engine {
   addImage(id: number, page: number, im: ImageData2, m: Mat, replace?: number) {
     return this.editPage(id, page, (pe, q) => {
       const OC = replace === undefined ? undefined : this.ownLayer(this.ds(id), q, q.c.objs[q.items[replace].objs[0]]);
-      const base = { Type: N('XObject'), Subtype: N('Image'), Width: im.w, Height: im.h, BitsPerComponent: 8 };
-      let ref: Ref;
-      if (im.jpeg) ref = pe.doc.add(new Stream(dict({ ...base, OC, ColorSpace: N(im.gray ? 'DeviceGray' : 'DeviceRGB'), Filter: N('DCTDecode') }), im.jpeg));
-      else {
-        const sm = im.alpha ? pe.doc.add(new Stream(dict({ ...base, ColorSpace: N('DeviceGray') }), im.alpha)) : undefined;
-        ref = pe.doc.add(new Stream(dict({ ...base, OC, ColorSpace: N('DeviceRGB'), SMask: sm }), im.rgb!));
-      }
+      const ref = addPicture(pe.doc, im, OC);
       const name = pe.add('XObject', 'PEi', ref);
       if (replace !== undefined) {
         const it = q.items[replace];
@@ -984,20 +989,70 @@ export class Engine {
       if (r[2] - r[0] > 1 && r[3] - r[1] > 1) d.set('CropBox', r);
     });
   }
-  async numberPages(id: number, o: { start: number; format: string; pos: 'left' | 'center' | 'right'; top: boolean; size: number }): Promise<EditResult> {
-    const s = this.ds(id), key = 'arimo-regular';
-    await this.need([key]);
-    const t = this.faces.get(key)!, parsed = s.pages.map((_, i) => this.parse(s, i));
-    return this.tx(s, null, () => s.pages.forEach((ref, i) => {
-      const pe = new PageEdit(s.doc, ref, s.embeds), box = pageBoxOf(s.doc, pe.page), rot = rotationOf(s.doc, pe.page);
-      const txt = o.format.replace('{n}', String(i + o.start)).replace('{total}', String(s.pages.length + o.start - 1));
-      const g = [...txt].map((c) => t.gid(c.codePointAt(0)!)), w = g.reduce((a, x) => a + t.adv(x), 0) * o.size / 1000;
-      const name = pe.face(key, (k) => this.faces.get(k), g), W = rot % 180 ? box[3] - box[1] : box[2] - box[0], H = rot % 180 ? box[2] - box[0] : box[3] - box[1];
-      const vx = o.pos === 'left' ? 36 : o.pos === 'right' ? W - 36 - w : (W - w) / 2, vy = o.top ? 24 + o.size : H - 24;
-      const [x, y] = fromView(box, rot, vx, vy), a = (rot * Math.PI) / 180, co = Math.round(Math.cos(a)), si = Math.round(Math.sin(a));
-      const hex = g.map((v) => v.toString(16).padStart(4, '0')).join('');
-      pe.setData(this.append(parsed[i], `/PEdB <</W 0/L ${o.size * 1.2}/A 0/I 0/B[0]>> BDC\nq\nBT\n0 g\n/${name} ${o.size} Tf\n${co} ${si} ${-si} ${co} ${x.toFixed(3)} ${y.toFixed(3)} Tm\n[<${hex}>]TJ\nET\nQ\nEMC\n`, 1).data);
-    }));
+  /** Puts headers, footers or watermarks on pages, tagged as what they are so that they can be found again. The first page gets number `first`. */
+  async stamp(id: number, pages: number[], specs: StampSpec[], first = 1): Promise<EditResult> {
+    const s = this.ds(id), { doc } = s, faces = (k: string) => this.faces.get(k);
+    const said = (t: string, n: number) => t.replace(/\{page(?::(\d+))?\}/g, (_, d) => String(n).padStart(+(d ?? 0), '0')).replace(/\{pages\}/g, String(first + pages.length - 1));
+    const face = (o: StampSpec) => faceKey(o.family ?? 'arimo', !!o.bold, false);
+    await this.need(specs.flatMap((o) => (o.text ? facesFor(o.text, face(o)) : [])));
+    return this.tx(s, pages.map((i) => s.pages[i].num), () => {
+      const pics = new Map<StampSpec, Ref>();
+      pages.forEach((i, k) => {
+        const q = this.parse(s, i), pe = new PageEdit(doc, s.pages[i], s.embeds), box = pageBoxOf(doc, pe.page), rot = rotationOf(doc, pe.page), [W, H] = rot % 180 ? [box[3] - box[1], box[2] - box[0]] : [box[2] - box[0], box[3] - box[1]];
+        let under = '', over = '';
+        for (const o of specs) {
+          const gs = o.alpha < 1 ? `/${pe.alpha(o.alpha)} gs\n` : '', turned = turn(((rot + (o.angle ?? 0)) * Math.PI) / 180);
+          /** Puts a point of the stamp's own on a spot of the page as it is shown. */
+          const at = (x: number, y: number, vx: number, vy: number): Mat => { const [px, py] = fromView(box, rot, vx, vy); return mul(mul([1, 0, 0, 1, -x, -y], turned), [1, 0, 0, 1, px, py]); };
+          let ops = '';
+          if (o.image) {
+            if (!pics.has(o)) pics.set(o, addPicture(doc, o.image));
+            const w = Math.min(W * (o.width ?? 0.5), (H * 0.95 * o.image.w) / o.image.h), h = (w * o.image.h) / o.image.w;
+            ops = `q\n${gs}${mul([w, 0, 0, h, 0, 0], at(w / 2, h / 2, W / 2, H / 2)).map(num).join(' ')} cm\n/${pe.add('XObject', 'PEi', pics.get(o)!)} Do\nQ\n`;
+          } else if (o.text) {
+            const text = said(o.text, first + k), set = (size: number) => { const b = setText(text, { face: face(o), size, rgb: o.rgb, faces, m: IDENT }), l = b.lines; return { b, x0: Math.min(...l.map((v) => v.xs[0])), x1: Math.max(...l.map((v) => v.xs[v.xs.length - 1])), y0: l[l.length - 1].v + l[l.length - 1].desc, y1: l[0].v + l[0].asc, base: l[l.length - 1].v }; };
+            let z = set(o.size || 100);
+            if (!o.size) {
+              const c = Math.abs(turned[0]), d = Math.abs(turned[1]), [u, v] = rot % 180 ? [d, c] : [c, d], w = z.x1 - z.x0, h = z.y1 - z.y0;
+              z = set(Math.max(4, 100 * 0.85 * Math.min(W / Math.max(1, w * u + h * v), H / Math.max(1, w * v + h * u))));
+            }
+            const { b, x0, x1, y0, y1, base } = z, m = o.margin;
+            b.m = o.kind === 'Watermark' ? at((x0 + x1) / 2, (y0 + y1) / 2, W / 2, H / 2) : at(o.x === 0 ? x0 : o.x === 2 ? x1 : (x0 + x1) / 2, o.kind === 'Header' ? y1 : base, o.x === 0 ? Math.max(m, 0) : o.x === 2 ? W - m : W / 2, o.kind === 'Header' ? m : H - m);
+            b.styles[0].state = gs + b.styles[0].state;
+            ops = writeBlock(b, (st, g) => pe.font(st, faces, g));
+          }
+          if (!ops) continue;
+          ops = `/Artifact <</Type/Pagination/Subtype/${o.kind}>> BDC\n${ops}EMC\n`;
+          if (o.behind) under += ops; else over += ops;
+        }
+        pe.setData(concat([latin1(under), this.append(q, over, 0).data]));
+      });
+    });
+  }
+  /** Takes headers, footers or watermarks off all pages, also those that other programs have tagged as such. */
+  unstamp(id: number, kinds: StampSpec['kind'][]): EditResult & { pages: number } {
+    const s = this.ds(id), { doc } = s, is = (n: string) => (kinds as string[]).includes(n);
+    const todo = s.pages.flatMap((ref, i) => {
+      const { c, res } = this.parse(s, i), xo = doc.dict(res?.get('XObject'));
+      const objs = c.objs.filter((o) => {
+        for (let m = o.mk; m; m = m.up) if (is(m.art)) return true;
+        const f = o.type === 'form' ? doc.get(xo?.get(o.name!)) : null;
+        return f instanceof Stream && is(doc.name(doc.dict(doc.dict(f.dict.get('PieceInfo'))?.get('ADBE_CompoundType'))?.get('Private')));
+      });
+      const as = is('Watermark') ? doc.arr(doc.dict(ref)!.get('Annots')).flatMap((a) => (a instanceof Ref && doc.name(doc.dict(a)?.get('Subtype')) === 'Watermark' ? [a.num] : [])) : [];
+      return objs.length || as.length ? [{ ref, c, objs, as }] : [];
+    });
+    if (!todo.length) return { info: this.info(s), pages: 0 };
+    return { ...this.tx(s, todo.map((x) => x.ref.num), () => {
+      for (const { ref, c, objs, as } of todo) {
+        const pe = new PageEdit(doc, ref, s.embeds);
+        if (as.length) removeAnnots(doc, pe.page, new Set(as), s.pages);
+        if (!objs.length) continue;
+        const o = rewrite(c, objs.map((x) => ({ objs: [x.i], block: null, at: x.i })), null, 'same');
+        pe.setData(o.data);
+        dropWording(doc, ref, o.said, o.left);
+      }
+    }), pages: todo.length };
   }
 
   // ---- layers

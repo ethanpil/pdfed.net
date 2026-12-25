@@ -94,3 +94,8 @@ export const showMenu = (items: MenuItem[], x: number, y: number, side?: (d: num
 window.addEventListener('pointerdown', (e) => { if (menuEl && !menuEl.contains(e.target as Node) && !(e.target as Element).closest?.('.menubar')) closeMenu(); }, true);
 export const hex = (c: readonly number[]) => '#' + c.map((v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, '0')).join('');
 export const unhex = (x: string): [number, number, number] => [1, 3, 5].map((i) => parseInt(x.slice(i, i + 2), 16) / 255) as [number, number, number];
+/** Lets someone choose files from their computer. */
+export const pickFiles = (accept: string, multiple = false): Promise<File[]> => new Promise((res) => {
+  const i = h('input', { type: 'file', accept, multiple, style: 'display:none', onchange: () => { res([...(i.files ?? [])]); i.remove(); }, oncancel: () => { res([]); i.remove(); } });
+  document.body.append(i); i.click();
+});

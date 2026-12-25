@@ -5,8 +5,9 @@ import { occurrences } from '../core/read';
 import type { Mat } from '../core/geom';
 import { app, busy, cached, edit, emit, getContent, noSel, on, pageNo, settle, settled, store, type Tab, type Tool } from './app';
 import { cmd, register } from './commands';
-import { $, btn, closeMenu, dialog, field, h, icon, menuOpen, redraw, showMenu, toast, type MenuItem } from './dom';
+import { $, btn, closeMenu, dialog, field, h, icon, menuOpen, pickFiles, redraw, showMenu, toast, type MenuItem } from './dom';
 import { firstField } from './fields';
+import './headers';
 import { readImage } from './images';
 import { keeping, letGo, recentDialog, recoverDialog, remember, setKeeping, startKeep, wasSaved } from './keep';
 import { pickedPages, toolKeys } from './panels';
@@ -63,10 +64,6 @@ export const openFile = async (f: File, handle?: FileSystemFileHandle, recent = 
   } catch (e) { toast((e as Error).message, 'error'); return false; }
 };
 const isPdf = (f: File) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
-const pick = (accept: string, multiple = false): Promise<File[]> => new Promise((res) => {
-  const i = h('input', { type: 'file', accept, multiple, style: 'display:none', onchange: () => { res([...(i.files ?? [])]); i.remove(); }, oncancel: () => { res([]); i.remove(); } });
-  document.body.append(i); i.click();
-});
 type Picker = { showOpenFilePicker?: (o: unknown) => Promise<FileSystemFileHandle[]>; showSaveFilePicker?: (o: unknown) => Promise<FileSystemFileHandle> };
 const TYPES = [{ description: 'PDF', accept: { 'application/pdf': ['.pdf'] } }];
 const open = async () => {
@@ -74,7 +71,7 @@ const open = async () => {
   if (w.showOpenFilePicker) {
     try { for (const x of await w.showOpenFilePicker({ types: TYPES, multiple: true })) await openFile(await x.getFile(), x); return; } catch (e) { if ((e as Error).name === 'AbortError') return; }
   }
-  for (const f of await pick('.pdf,application/pdf', true)) await openFile(f);
+  for (const f of await pickFiles('.pdf,application/pdf', true)) await openFile(f);
 };
 const download = (b: Blob, name: string) => { const u = URL.createObjectURL(b), a = h('a', { href: u, download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); };
 const save = async (as = false) => {
@@ -139,7 +136,7 @@ const placeImage = async (f: Blob, at?: { page: number; p: [number, number] } | 
   } catch (e) { toast((e as Error).message, 'error'); }
 };
 const loadFont = async () => {
-  const [f] = await pick('.ttf,font/ttf');
+  const [f] = await pickFiles('.ttf,font/ttf');
   if (!f) return;
   try { const r = await api.addUserFont(new Uint8Array(await f.arrayBuffer())); if (!app.fonts.some((x) => x.key === r.key)) app.fonts.push(r); toast(`${r.label} added. Pick it from the font list.`); emit('tool', 'text', 'sel'); toText(); } catch (e) { toast((e as Error).message, 'error'); }
 };
@@ -235,7 +232,7 @@ const goPages = (f: (d: Tab, p: number[]) => [number, Promise<EditResult>] | nul
 const insertFile = async () => {
   const t = app.cur;
   if (!t) return;
-  const fs = await pick('.pdf,application/pdf', true);
+  const fs = await pickFiles('.pdf,application/pdf', true);
   await busy();
   let at = Math.max(...pickedPages(t)) + 1;
   const first = at;
@@ -265,11 +262,6 @@ const print = async () => {
   f.onload = () => { try { f.contentWindow!.focus(); f.contentWindow!.print(); } catch { window.open(u); } };
   document.body.append(f);
 };
-const numbers = async () => {
-  const r = await dialog('Add page numbers', [field('Format', h('select', { name: 'f' }, h('option', { value: '{n}' }, '1'), h('option', { value: 'Page {n}' }, 'Page 1'), h('option', { value: '{n} / {total}' }, '1 / 10'), h('option', { value: 'Page {n} of {total}' }, 'Page 1 of 10'))),
-    field('Position', h('select', { name: 'p' }, ...['Bottom center', 'Bottom right', 'Bottom left', 'Top center', 'Top right', 'Top left'].map((x) => h('option', null, x)))), field('Start at', h('input', { name: 's', type: 'number', value: '1', required: true })), field('Font size', h('input', { name: 'z', type: 'number', value: '10', min: '4', max: '72', required: true }))], 'Add numbers');
-  if (r) void edit((d) => api.numberPages(d.info.id, { start: +r.data.s, format: r.data.f, pos: r.data.p.split(' ')[1] as 'left', top: r.data.p.startsWith('Top'), size: +r.data.z }));
-};
 const properties = async () => {
   const m = await api.meta(id()), f = (n: string) => field(n, h('input', { name: n, value: m[n] }));
   const r = await dialog('Document properties', [f('Title'), f('Author'), f('Subject'), f('Keywords')], 'Save');
@@ -283,7 +275,7 @@ const insertItems = (): MenuItem[] => [{ label: 'Blank page', run: () => cmd('in
 
 register({
   front: () => arrange('front'), back: () => arrange('back'), forward: () => arrange('forward'), backward: () => arrange('backward'),
-  delete: del, rotL: () => rot(-1), rotR: () => rot(1), addImage: async () => { if (!app.cur) return; for (const f of await pick(IMG, true)) await placeImage(f); }, loadFont,
+  delete: del, rotL: () => rot(-1), rotR: () => rot(1), addImage: async () => { if (!app.cur) return; for (const f of await pickFiles(IMG, true)) await placeImage(f); }, loadFont,
   undo: () => history('undo'), redo: () => history('redo'),
   fillForm: () => { setTool('select'); void firstField(); },
   clearForm: async () => { if (await dialog('Clear this form?', [h('p', null, 'Everything filled in so far goes back to how the form started out. You can undo this.')], 'Clear form')) void edit((d) => api.clearForm(d.info.id), true); },
@@ -291,7 +283,7 @@ register({
   copyText,
   hide: () => setShown(false), show: () => setShown(true), showAll,
   duplicate: () => { const t = app.cur; showSel(); if (t?.sel.items.length) void edit(async (d) => { await api.copy(d.info.id, t.sel.page, t.sel.items); return api.paste(d.info.id, t.sel.page); }); },
-  replaceImage: async () => { const t = app.cur; if (!t?.sel.items.length) return; const [f] = await pick(IMG); if (f) try { const im = await readImage(f); void edit(async () => { const { page, items: [i] } = t.sel; return i === undefined ? null : api.addImage(t.info.id, page, im, [1, 0, 0, 1, 0, 0], i); }); } catch (e) { toast((e as Error).message, 'error'); } },
+  replaceImage: async () => { const t = app.cur; if (!t?.sel.items.length) return; const [f] = await pickFiles(IMG); if (f) try { const im = await readImage(f); void edit(async () => { const { page, items: [i] } = t.sel; return i === undefined ? null : api.addImage(t.info.id, page, im, [1, 0, 0, 1, 0, 0], i); }); } catch (e) { toast((e as Error).message, 'error'); } },
   resetCrop: () => void edit(async (d) => ((await ready(d)) ? api.cropItem(d.info.id, d.sel.page, d.sel.items[0], null) : null)),
   group: () => void edit(async (d) => (d.sel.items.length > 1 ? api.group(d.info.id, d.sel.page, d.sel.items) : null)),
   ungroup: () => void edit(async (d) => ((await ready(d, 'form')) ? api.ungroup(d.info.id, d.sel.page, d.sel.items[0]) : null)),
@@ -441,7 +433,7 @@ const MENUS: Record<string, () => MenuItem[]> = {
   File: () => { const off = !app.cur; return [{ label: 'New…', run: newDoc }, { label: 'Open…', key: `${C}O`, run: open }, { label: 'Open recent…', run: recentDialog }, { label: 'Recover unsaved work…', run: recoverDialog }, '-', { label: 'Save', key: `${C}S`, run: () => save(), off }, { label: 'Save as…', key: `${C}${S}S`, run: () => save(true), off }, { label: 'Export page as image', run: exportPng, off }, { label: 'Print…', key: `${C}P`, run: print, off }, '-', { label: 'Document properties…', run: properties, off }, { label: 'Remember files in this browser', on: keeping(), run: () => setKeeping(!keeping()) }, { label: 'Close', run: () => closeTab(app.cur!), off }]; },
   Edit: () => { const t = app.cur, off = !t; return [{ label: 'Undo', key: `${C}Z`, run: () => history('undo'), off: !t?.info.canUndo && !text }, { label: 'Redo', key: `${C}${S}Z`, run: () => history('redo'), off: !t?.info.canRedo && !text }, '-', ...objectMenu().slice(-5), '-', { label: 'Select all', key: `${C}A`, run: selectAll, off }, { label: 'Find…', key: `${C}F`, run: () => find(), off }, { label: 'Find and replace…', key: mac ? '⌥⌘F' : 'Ctrl+H', run: () => find(true), off }, '-', { label: 'Comment author name…', run: async () => { const r = await dialog('Comment author name', [h('p', null, 'Shown on comments you add. It’s stored only in this browser and in PDFs you save.'), field('Name', h('input', { name: 'n', value: app.author }))], 'Save'); if (r) { app.author = r.data.n.trim(); store('author', app.author); } } }]; },
   Object: () => [{ label: 'Add image…', key: 'I', run: () => cmd('addImage'), off: !app.cur }, '-', ...objectMenu().slice(0, -6)],
-  Page: () => [...insertItems().map((x) => (x === '-' ? x : { ...x, label: `Insert ${x.label.toLowerCase().replace('pdf', 'PDF')}` })), { label: 'Add page numbers…', run: numbers, off: !app.cur }, '-', ...pageItems()],
+  Page: () => [...insertItems().map((x) => (x === '-' ? x : { ...x, label: `Insert ${x.label.toLowerCase().replace('pdf', 'PDF')}` })), '-', ...([['Page numbers…', 'pageNumbers'], ['Header and footer…', 'headers'], ['Bates numbers…', 'bates'], ['Remove headers and footers', 'noHeaders'], ['Watermark…', 'watermark'], ['Remove watermarks', 'noWatermark']] as const).map(([label, c]) => ({ label, run: () => cmd(c), off: !app.cur })), '-', ...pageItems()],
   Tools: () => { const off = !app.cur?.info.form; return [{ label: 'Sign…', key: 'G', run: () => setTool('sign'), off: !app.cur }, { label: 'Mark for redaction', key: 'M', run: () => setTool('redact'), off: !app.cur }, { label: 'Apply redactions…', run: () => cmd('redact'), off: !app.cur?.info.marks }, '-', { label: 'Fill in form', run: () => cmd('fillForm'), off }, { label: 'Clear form…', run: () => cmd('clearForm'), off }, { label: 'Make form permanent…', run: () => cmd('flattenForm'), off }, { label: 'Highlight form fields', on: store('fields') !== '0', run: () => markFields(store('fields') === '0') }]; },
   View: () => { const off = !app.cur; return [{ label: 'Zoom in', key: `${C}+`, run: () => setZoom(app.cur!.zoom * 1.25), off }, { label: 'Zoom out', key: `${C}−`, run: () => setZoom(app.cur!.zoom / 1.25), off }, { label: 'Actual size', key: `${C}1`, run: () => setZoom(1), off }, { label: 'Fit page', key: `${C}0`, run: () => fit('page'), off }, { label: 'Fit width', key: `${C}2`, run: () => fit('width'), off }, '-', { label: 'Toolbar', run: () => toolbar(!$('#actions').hidden), on: !$('#actions').hidden }, { label: 'Pages panel', run: () => { const p = $('#pages'); p.hidden = !p.hidden; }, on: !$('#pages').hidden }, '-', { label: 'Rulers', on: rulers(), run: () => setRulers(!rulers()) }, { label: 'Lock guides', on: locked(), run: () => lockGuides(!locked()) }, { label: 'Clear guides', run: clearGuides, off: !hasGuides() }, '-', { label: 'Group text into paragraphs', on: !app.singleLines, run: async () => { await endText(); app.singleLines = !app.singleLines; for (const t of app.tabs) { t.info = await api.setSingleLines(t.info.id, app.singleLines); t.sel = noSel(t.page); } emit('doc', 'sel'); toast(app.singleLines ? 'Text is now edited one line at a time.' : 'Lines are now grouped into paragraphs.'); } }, { label: 'Light theme', on: document.documentElement.classList.contains('light'), run: () => theme() }]; },
   Help: () => [{ label: 'Get all fonts for offline use', run: getFonts }, { label: 'Keyboard shortcuts', run: keysDialog }, { label: 'About PDFed', run: about }],

@@ -164,6 +164,13 @@ dialog.wide{width:min(620px,calc(100vw - 24px))}
 dialog::backdrop{background:#0008}
 dialog h2{margin:0 0 12px;font-size:16px}
 dialog p{margin:0 0 12px;line-height:1.55;color:var(--dim)}
+dialog h4{margin:12px 0 6px;font-size:12px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:0 12px;align-items:center}
+.pair .field{grid-template-columns:1fr;gap:3px}.pair input,.pair select,.pgs input{width:100%;min-width:0}
+.three{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.three input{min-width:0;width:100%}
+.toks{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:10px 0;color:var(--dim)}
+.pgs>input{width:100%;margin-top:-4px}
 dialog footer{display:flex;gap:8px;margin-top:16px}.grow{flex:1}
 .field{display:grid;grid-template-columns:104px 1fr;align-items:center;gap:10px;margin-bottom:8px}
 .keys{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:4px 28px}

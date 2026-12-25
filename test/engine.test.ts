@@ -1268,3 +1268,40 @@ test('a group doesn’t hide, cut off or lose track of what is in it', async () 
   let dark = 0; for (let y = 270; y < 295; y++) for (let x = 400; x < 470; x++) if (d[(y * 612 + x) * 4] < 100) dark++;
   expect(dark).toBeGreaterThan(20);
 });
+
+test('headers, footers, watermarks and Bates numbers go on and come off again', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ content: '1 0 0 rg 300 300 50 50 re f' })), R = { scale: 1, x: 0, y: 0, w: 612, h: 792 }, clean = e.render(id, 0, R).data;
+  e.duplicatePages(id, [0]); e.duplicatePages(id, [0]);
+  const texts = (d: number, p: number) => e.content(d, p).items.filter((i) => i.kind === 'text').map((i) => i.chars!.join(''));
+  const v = e.version(id), f = { family: 'arimo', size: 10, rgb: [0, 0, 0] as [number, number, number], alpha: 1, margin: 28 };
+  await e.stamp(id, [1, 2], [{ kind: 'Footer', x: 2, text: 'ABC{page:6}', ...f }, { kind: 'Header', x: 0, text: 'Page {page} of {pages}', ...f }], 7);
+  expect(e.version(id)).toBe(v + 1);
+  expect([texts(id, 0), texts(id, 1), texts(id, 2)]).toEqual([[], ['ABC000007', 'Page 7 of 8'], ['ABC000008', 'Page 8 of 8']]);
+  const [foot, head] = e.content(id, 1).items.filter((i) => i.kind === 'text');
+  expect(foot.box[2]).toBeCloseTo(612 - 28, 0); expect(head.box[0]).toBeCloseTo(28, 0); expect(head.box[3]).toBeCloseTo(792 - 28, 0);
+  await e.stamp(id, [0, 1, 2], [{ kind: 'Watermark', x: 1, text: 'DRAFT', family: 'arimo', bold: true, size: 0, rgb: [1, 0, 0], alpha: 0.3, angle: 45, margin: 0 }]);
+  const w = e.content(id, 0).items.find((i) => i.kind === 'text')!;
+  expect(w.alpha).toBeCloseTo(0.3); expect(w.ang).toBeCloseTo(Math.PI / 4);
+  expect((w.box[0] + w.box[2]) / 2).toBeCloseTo(306, -1); expect(w.box[2] - w.box[0]).toBeGreaterThan(400); expect(w.box[2]).toBeLessThan(612);
+  // Editing one keeps it what it is, also in a saved file.
+  await e.textBegin(id, 0, e.content(id, 0).items.findIndex((i) => i.kind === 'text'), 1); await e.textOp({ t: 'ins', at: 5, del: 0, text: '!' }); e.textCommit();
+  const n = e.open(e.save(id)).id;
+  expect(texts(n, 0)).toEqual(['DRAFT!']);
+  expect(e.unstamp(n, ['Watermark']).pages).toBe(3);
+  expect([texts(n, 0), texts(n, 1)]).toEqual([[], ['ABC000007', 'Page 7 of 8']]);
+  expect(e.unstamp(n, ['Header', 'Footer']).pages).toBe(2);
+  for (const p of [0, 1, 2]) expect(diff(clean, e.render(n, p, R).data)).toBe(0);
+  expect(e.unstamp(n, ['Header', 'Footer', 'Watermark']).pages).toBe(0);
+});
+test('stamps sit upright on turned pages, and images go behind', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ content: '1 0 0 rg 0 0 612 792 re f', page: '/Rotate 90' }));
+  await e.stamp(id, [0], [{ kind: 'Header', x: 2, text: 'Top', family: 'arimo', size: 12, rgb: [0, 0, 0], alpha: 1, margin: 30 }]);
+  const t = e.content(id, 0).items[1];
+  expect(t.ang).toBeCloseTo(Math.PI / 2);
+  expect(t.box[3]).toBeCloseTo(792 - 30, 0); expect(t.box[0]).toBeCloseTo(30, 0);
+  const im = { w: 2, h: 1, rgb: new Uint8Array(6) };
+  await e.stamp(id, [0], [{ kind: 'Watermark', x: 1, image: im, width: 0.5, alpha: 1, margin: 0, behind: true }]);
+  const p = e.content(id, 0).items[0];
+  expect(p.kind).toBe('image');
+  expect(p.box.map(Math.round)).toEqual([207, 198, 405, 594]);
+});
