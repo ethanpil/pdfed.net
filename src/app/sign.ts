@@ -14,6 +14,8 @@ type Sig = { k: 'ink'; s: number[][]; w: number; h: number; lw: number; c: RGB }
 let sigs: Sig[] = [], cur: Sig | null = null;
 const load = () => { try { const v = JSON.parse(store('signatures') ?? '[]'); sigs = Array.isArray(v) ? v : []; } catch { sigs = []; } };
 load();
+cur = sigs[0] ?? null;
+window.addEventListener('storage', (e) => { if (e.key !== 'signatures') return; const now = sigs.filter((x) => once.has(x)), was = JSON.stringify(cur); load(); sigs.unshift(...now); if (cur && !now.includes(cur)) cur = sigs.find((x) => JSON.stringify(x) === was) ?? cur; if (app.tool === 'sign') emit('tool'); });
 const keep = () => { try { localStorage.setItem('signatures', JSON.stringify(sigs.filter((x) => !once.has(x)))); } catch { toast('This browser has no room left to keep the signature. It can be used until you close the window.', 'error'); } };
 /** Signatures that are only for now. */
 const once = new WeakSet<Sig>();
@@ -35,10 +37,14 @@ const picture = (x: Sig): HTMLElement | SVGElement => {
 /** Turns paper see-through, so that only the ink of a photographed signature is left. */
 const cutOut = (c: HTMLCanvasElement) => {
   const g = c.getContext('2d')!, d = g.getImageData(0, 0, c.width, c.height), p = d.data, light = new Uint32Array(256);
-  for (let i = 0; i < p.length; i += 4) light[(p[i] * 3 + p[i + 1] * 6 + p[i + 2]) / 10 | 0]++;
+  let ink = 0;
+  for (let i = 3; i < p.length; i += 4) if (p[i] > 127) ink++;
+  // Without paper there is nothing to take away.
+  if (ink < p.length / 8) return;
+  for (let i = 0; i < p.length; i += 4) if (p[i + 3] > 127) light[(p[i] * 3 + p[i + 1] * 6 + p[i + 2]) / 10 | 0]++;
   // Paper is what most of the picture is, and can be anything from white to gray.
   let paper = 255, seen = 0;
-  for (; paper > 60 && seen < p.length / 8; paper--) seen += light[paper];
+  for (; paper > 60 && seen < ink / 2; paper--) seen += light[paper];
   const lo = paper * 0.55, hi = paper * 0.86;
   for (let i = 0; i < p.length; i += 4) p[i + 3] = Math.round(p[i + 3] * Math.max(0, Math.min(1, (hi - (p[i] * 3 + p[i + 1] * 6 + p[i + 2]) / 10) / (hi - lo))));
   g.putImageData(d, 0, 0);
@@ -53,17 +59,18 @@ const trim = (c: HTMLCanvasElement): HTMLCanvasElement => {
   return o;
 };
 const create = async (): Promise<Sig | null> => {
-  let mode = 'draw' as 'draw' | 'type' | 'image', c = COLORS[0][1], font = HANDS[0][0], strokes: number[][] = [], file: Blob | null = null, img = null as Sig | null, n = 0;
-  const pad = s('svg', { class: 'pad', role: 'img', 'aria-label': 'Draw your signature here' }), name = h('input', { type: 'text', style: 'width:100%;margin-top:10px', value: app.author, placeholder: 'Your name', 'aria-label': 'Your name', oninput: () => draw() }), clear = h('input', { type: 'checkbox', checked: true, onchange: () => void take() });
-  const fileIn = h('input', { type: 'file', accept: 'image/*', 'aria-label': 'Picture of your signature', onchange: () => { file = fileIn.files?.[0] ?? null; void take(); } }), body = h('div'), tabs = h('div', { class: 'seg', role: 'tablist' }), keepIt = h('input', { type: 'checkbox', checked: true });
+  let mode = 'draw' as 'draw' | 'type' | 'image', c = COLORS[0][1], font = HANDS[0][0], strokes: number[][] = [], file: Blob | null = null, img = null as Sig | null, n = 0, drawing = false, taking: Promise<void> | null = null;
+  const pad = s('svg', { class: 'pad', role: 'img', 'aria-label': 'Draw your signature here' }), name = h('input', { type: 'text', style: 'width:100%;margin-top:10px', value: app.author, placeholder: 'Your name', 'aria-label': 'Your name', oninput: () => draw() }), clear = h('input', { type: 'checkbox', checked: true, onchange: () => { taking = take(); } });
+  const fileIn = h('input', { type: 'file', accept: 'image/*', 'aria-label': 'Picture of your signature', onchange: () => { file = fileIn.files?.[0] ?? null; taking = take(); } }), body = h('div'), tabs = h('div', { class: 'seg', role: 'tablist' }), keepIt = h('input', { type: 'checkbox', checked: true });
   const ink = () => pad.replaceChildren(...strokes.map((g) => s('path', { d: svgPath(inkPath(g)), fill: 'none', stroke: hex(c), 'stroke-width': 2.6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })), ...(strokes.length ? [] : [s('text', { x: '50%', y: '55%', 'text-anchor': 'middle', class: 'ph' }, 'Draw here with a mouse, pen or finger')]));
   pad.addEventListener('pointerdown', (e) => {
-    if (e.button) return;
+    if (e.button || drawing) return;
+    drawing = true;
     e.preventDefault(); pad.setPointerCapture(e.pointerId);
     const at = (x: PointerEvent) => { const r = pad.getBoundingClientRect(); return [x.clientX - r.left, x.clientY - r.top]; }, g = at(e);
     strokes.push(g); ink();
-    const move = (x: PointerEvent) => { for (const q of x.getCoalescedEvents?.().length ? x.getCoalescedEvents() : [x]) { const [a, b] = at(q); if (Math.hypot(a - g[g.length - 2], b - g[g.length - 1]) > 1.6) g.push(a, b); } ink(); };
-    const up = () => { pad.removeEventListener('pointermove', move); pad.removeEventListener('pointerup', up); pad.removeEventListener('pointercancel', up); };
+    const move = (x: PointerEvent) => { if (x.pointerId !== e.pointerId) return; for (const q of x.getCoalescedEvents?.().length ? x.getCoalescedEvents() : [x]) { const [a, b] = at(q); if (Math.hypot(a - g[g.length - 2], b - g[g.length - 1]) > 1.6) g.push(a, b); } ink(); };
+    const up = (x: PointerEvent) => { if (x.pointerId !== e.pointerId) return; drawing = false; pad.removeEventListener('pointermove', move); pad.removeEventListener('pointerup', up); pad.removeEventListener('pointercancel', up); };
     pad.addEventListener('pointermove', move); pad.addEventListener('pointerup', up); pad.addEventListener('pointercancel', up);
   });
   const take = async () => {
@@ -90,6 +97,7 @@ const create = async (): Promise<Sig | null> => {
   draw();
   const r = await dialog('New signature', [tabs, body, h('label', { class: 'chk' }, keepIt, 'Keep it in this browser for next time'), h('p', { class: 'hint' }, 'It never leaves this device. This is a picture of a signature, not a digital certificate.')], 'Use signature', { wide: true });
   if (!r) return null;
+  if (mode === 'image') await taking;
   let x: Sig | null = null;
   if (mode === 'type') x = name.value.trim() ? { k: 'type', t: name.value.trim(), f: font, c } : null;
   else if (mode === 'image') x = img;
@@ -99,7 +107,6 @@ const create = async (): Promise<Sig | null> => {
   }
   if (!x) { toast('The signature was empty.'); return null; }
   sigs.unshift(x); if (!keepIt.checked) once.add(x);
-  sigs.length = Math.min(sigs.length, 12);
   if (keepIt.checked) keep();
   return x;
 };

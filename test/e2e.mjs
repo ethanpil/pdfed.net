@@ -481,7 +481,12 @@ await dlg.locator('.shot img').waitFor(); const im = await page.evaluate(async (
 ok('a photographed one loses its paper', im[0] < 220 && im[1] < 110 && im[2] === 0, im); await use(); await idle(300); await page.mouse.click(...(await spot(200, 600))); await idle(800); ok('and is placed as an image', (await sel()) > 0, await props());
 await page.locator('.ff').first().click(); await idle(900); ok('a signature box in a form is signed with a click', (await sel()) > 0); await page.mouse.move(5, 5); await snap('23-signed');
 await page.reload(); await page.waitForSelector('#actions'); await open(words('Again', 740)); await page.keyboard.press('g'); await idle(400); ok('signatures are there next time', (await page.locator('.sig').count()) === 3, await page.locator('.sig').count());
-await page.getByRole('button', { name: 'Forget this signature' }).first().click(); await idle(200); ok('and can be forgotten', (await page.locator('.sig').count()) === 2);
+const other = await page.context().newPage(); await other.goto(page.url()); await other.evaluate(() => localStorage.setItem('signatures', JSON.stringify([{ k: 'type', t: 'Other', f: 'caveat', c: [0, 0, 0] }, ...JSON.parse(localStorage.signatures)]))); await idle(300); ok('a signature saved in another window shows up', (await page.locator('.sig').count()) === 4); await other.close();
+await page.getByRole('button', { name: 'New signature' }).click(); await dlg.getByRole('tab', { name: 'Image' }).click();
+const pic = await page.evaluate(() => { const c = document.createElement('canvas'); c.width = 1600; c.height = 800; const g = c.getContext('2d'); g.strokeStyle = 'rgb(30,60,200)'; g.lineWidth = 20; g.strokeRect(200, 200, 1000, 300); return c.toDataURL().split(',')[1]; });
+await dlg.locator('input[type=file]').setInputFiles({ name: 'b.png', mimeType: 'image/png', buffer: Buffer.from(pic, 'base64') }); await use(); await page.locator('.sig').nth(4).waitFor({ timeout: 3000 }).catch(() => {});
+ok('a transparent picture keeps its ink, even when confirmed at once', await page.evaluate(async () => { const i = document.querySelector('.sig img'); await i.decode(); const c = document.createElement('canvas'); c.width = i.naturalWidth; c.height = i.naturalHeight; const g = c.getContext('2d'); g.drawImage(i, 0, 0); return g.getImageData(4, 4, 1, 1).data[3] > 200; }));
+await page.getByRole('button', { name: 'Forget this signature' }).first().click(); await idle(200); ok('and can be forgotten', (await page.locator('.sig').count()) === 4);
 clean('signing', errs); await page.context().close();
 };
 await Promise.all([signing(), reading(), forms(), toolbar(), text(), images(), shapes(), saving(), pages(), across(), panel(), late()].map((p) => p.catch((e) => ok('ran to the end', false, e.stack))));
