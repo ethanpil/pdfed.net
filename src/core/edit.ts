@@ -1,7 +1,7 @@
 // Page editing: builds a new content stream from the old one plus a set of
 // changes, touching only the objects involved.
 import { dict, EOF, isDict, latin1, Lexer, N, Name, nameStr, num, Op, Ref, regular, ser, Stream, toLatin1, concat, type Dict, type Doc, type Obj } from './cos';
-import { idsAt, layersAt, leave, parseContent, penFix, reenter, replay, segPts, type Content, type Mark, type PObj, type Range, type RGB } from './content';
+import { artAt, idsAt, layersAt, leave, parseContent, penFix, reenter, replay, segPts, type Content, type Mark, type PObj, type Range, type RGB } from './content';
 import { embedFont, type Embedded, type TTF } from './fonts';
 import { apply, bboxOf, IDENT, intersect, inv, mul, quads, turn, union, within, type Box, type Mat } from './geom';
 import { buildBlocks, tagOf, writeBlock, type Block, type Style } from './text';
@@ -195,7 +195,7 @@ const stretch = (o: PObj, src: string, T: Mat, F: Mat): { cm: Mat; src: string }
 };
 
 /** Whether an object uses the current fill and line colors. */
-const inks = (o: PObj): [boolean, boolean] => {
+export const inks = (o: PObj): [boolean, boolean] => {
   const p = o.paint ?? '', t = o.st.tr % 4;
   return o.type === 'path' ? [/^[fFBb]/.test(p), /^[SsBb]/.test(p)] : o.type === 'text' ? [t === 0 || t === 2, t === 1 || t === 2] : [o.type !== 'shading', o.type === 'form'];
 };
@@ -206,7 +206,7 @@ export const emitObj = (c: Content, o: PObj, T: Mat, over: Over = {}, pe: PageEd
     const src = o.geo ?? toLatin1(c.data.subarray(o.s, o.e)).trimEnd().slice(0, -o.paint!.length);
     const st = keepLine ? stretch(o, src, T, keepLine) : null;
     body = `${st ? `${st.cm.map(num).join(' ')} cm\n${st.src}` : src} ${paintOp(o.paint!, over)}`;
-  } else body = toLatin1(c.data.subarray(o.s, o.e));
+  } else body = o.put ?? toLatin1(c.data.subarray(o.s, o.e));
   const t = T === IDENT || T.every((v, i) => Math.abs(v - IDENT[i]) < 1e-7) ? '' : `${T.map(num).join(' ')} cm\n`, { fp, sp } = o.st, [fill, line] = inks(o);
   let pat = '';
   if (t && pe && fp && fill) pat += `${fp.tint} ${nameStr(pe.movedPattern(fp.name, T))} scn\n`;
@@ -236,9 +236,10 @@ const patch = (d: Uint8Array, ps: Patch[]) => {
  * `place`. Returns the new data and the paint indices of the rewritten objects.
  * `anew` says that they no longer show what they did before. `said` is the tagged content
  * they were part of then, and `left` what other objects are part of. In the same place, `to`
- * changes the layers they are on, which are named outermost first.
+ * changes the layers they are on, which are named outermost first, and `plain` takes them out of a
+ * header, footer or watermark.
  */
-export const rewrite = (c: Content, items: Item[], emit: ((it: Item) => string) | null, place: Place, countOf: (it: Item) => number = (i) => i.objs.length, anew = !emit, to?: (ls: string[]) => string[]): { data: Uint8Array; sel: number[]; said: Set<number>; left: Set<number> } => {
+export const rewrite = (c: Content, items: Item[], emit: ((it: Item) => string) | null, place: Place, countOf: (it: Item) => number = (i) => i.objs.length, anew = !emit, to?: (ls: string[]) => string[], plain = false): { data: Uint8Array; sel: number[]; said: Set<number>; left: Set<number> } => {
   const S = new Set(items.flatMap((i) => i.objs)), total = c.objs.length;
   // Units (whole q..Q or tagged spans) that consist only of removed objects can go entirely.
   const miss = new Uint32Array(total + 1);
@@ -254,14 +255,15 @@ export const rewrite = (c: Content, items: Item[], emit: ((it: Item) => string) 
   /** Put `s` on the given layers, outermost first. */
   const onLayers = (s: string, ls: string[]) => (s ? ls.map((n) => `/OC ${nameStr(n)} BDC\n`).join('') + s + 'EMC\n'.repeat(ls.length) : s);
   const lay = (it: Item) => layersAt(c.objs[it.objs[0]].mk), same = (a: string[], b: string[]) => a.join('\n') === b.join('\n');
-  const around = (i: number) => { const { mk } = c.objs[i]; return [...layersAt(mk), '', ...idsAt(mk).map(String)]; };
+  const around = (i: number) => { const { mk } = c.objs[i]; return [...layersAt(mk), '', artAt(mk), ...idsAt(mk).map(String)]; };
+  const leaves = (m: Mark) => !!m.oc || (plain && !!m.art);
   /** The marks around `mk` that are outside of all layers. */
-  const outer = (mk: Mark | null) => { let r = mk; for (let m = mk; m; m = m.up) if (m.oc) r = m.up; return r; };
+  const outer = (mk: Mark | null) => { let r = mk; for (let m = mk; m; m = m.up) if (leaves(m)) r = m.up; return r; };
   /** Leave the layers around `mk`, write `s` and go back to them. */
   const outside = (mk: Mark | null, s: string) => {
     const open: Mark[] = [];
     for (let m = mk; m; m = m.up) open.unshift(m);
-    const from = open.findIndex((m) => m.oc), inner = from < 0 ? [] : open.slice(from);
+    const from = open.findIndex(leaves), inner = from < 0 ? [] : open.slice(from);
     return `${'EMC '.repeat(inner.length)}\n${s}${inner.map((m) => (m.bare ?? toLatin1(c.data.subarray(m.s, m.e))) + '\n').join('')}`;
   };
   const sorted = items.slice().sort((a, b) => a.at - b.at), said = new Set<number>(), left = new Set<number>(), stale = new Set<Mark>();
@@ -279,7 +281,7 @@ export const rewrite = (c: Content, items: Item[], emit: ((it: Item) => string) 
     if (!anew) for (const i of it.objs) { unsay(i, here); for (const n of idsAt(c.objs[i].mk)) if (!ids.has(n)) from.add(n); }
     // What says that it is a header, footer or watermark goes along.
     let art = '';
-    for (let m = c.objs[it.objs[0]].mk; m && !here.has(m); m = m.up) art ||= m.art;
+    if (!plain && it.objs.every((i) => artAt(c.objs[i].mk))) for (let m = c.objs[it.objs[0]].mk; m && !here.has(m); m = m.up) art ||= m.art;
     if (s && art) return `/Artifact <</Type/Pagination/Subtype${nameStr(art)}>> BDC\n${s}EMC\n`;
     return s && from.size ? `/PEdM <</M[${[...from].join(' ')}]>> BDC\n${s}EMC\n` : s;
   };
@@ -322,6 +324,9 @@ export const rewrite = (c: Content, items: Item[], emit: ((it: Item) => string) 
       // Before the tagged content that starts there, so as not to become a part of it.
       let { mk } = cover ?? o, tag: Mark | null = null;
       for (let m = mk; m; m = m.up) if (m.ids.length && m.first === j) tag = m;
+      // Nor of a header, footer or watermark, wherever in it that is.
+      const within = (i: number, m: Mark) => { for (let x = c.objs[i].mk; x; x = x.up) if (x === m) return true; return false; };
+      for (let m = mk; m; m = m.up) if (m.art && !sorted.every((it) => it.objs.every((i) => within(i, m!)))) tag = m;
       if (tag) mk = tag.up;
       const here = layersAt(mk);
       // The spot can be in the middle of another layer.
@@ -333,8 +338,8 @@ export const rewrite = (c: Content, items: Item[], emit: ((it: Item) => string) 
         const line = o.pre && !S.has(j) ? o.run!.body : '';
         patches.push({ s: o.s, e: line ? o.e : o.s, t: `${leave(o.snap)}\n${t}${reenter(c, o.snap)}${penFix(o)}${line}` });
       }
-      first = j;
-      for (const i of S) if (i < j) first--;
+      first = tag ? tag.first : j;
+      for (const i of S) if (i < (tag ? tag.first : j)) first--;
     }
     for (let i = 0; i < n; i++) sel.push(first + i);
   }

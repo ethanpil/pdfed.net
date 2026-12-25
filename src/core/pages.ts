@@ -1,4 +1,4 @@
-import { concat, dict, isDict, latin1, Lexer, N, Name, num, PStr, Ref, ser, Stream, strText, textStr, toLatin1, type Dict, type Doc, type Obj } from './cos';
+import { concat, dict, EOF, isDict, latin1, Lexer, N, Name, num, Op, PStr, Ref, ser, Stream, strText, textStr, toLatin1, type Dict, type Doc, type Obj } from './cos';
 import { parseContent } from './content';
 import { cleaned, importer, inherited, pageBoxOf, pageData } from './edit';
 import { boxMat, type Box, type Mat } from './geom';
@@ -58,15 +58,25 @@ export const dropWording = (doc: Doc, page: Ref, ids: Set<number>, left: Set<num
   const tree = tagTree(doc), key = doc.num(doc.dict(page)?.get('StructParents'), -1);
   if (!tree || !ids.size || key < 0) return;
   const tags = doc.arr(listOf(doc, tree.get('ParentTree'), 'Nums').get(key));
+  unword(doc, [...ids].map((id) => tags[id]), page, ids, left);
+};
+/** The same for comments, links and pictures, which are part of the tags as a whole. */
+export const dropObjects = (doc: Doc, objs: (Obj | undefined)[]) => {
+  const tree = tagTree(doc), keys = objs.map((o) => doc.num(doc.dict(o)?.get('StructParent'), -1)).filter((k) => k >= 0);
+  if (!tree || !keys.length) return;
+  const all = listOf(doc, tree.get('ParentTree'), 'Nums');
+  unword(doc, keys.map((k) => all.get(k)), new Ref(0), new Set(), new Set());
+};
+const unword = (doc: Doc, tags: (Obj | undefined)[], page: Ref, ids: Set<number>, left: Set<number>) => {
   const over = (d: Dict, depth = 0): boolean => depth < 100 && held(doc, d).every((x) => {
     const v = doc.get(x), o = isDict(v) ? v : null, on = o?.get('Pg') ?? d.get('Pg'), n = typeof v === 'number' ? v : doc.num(o?.get('MCID'), -1);
     if (o?.has('S')) return over(o, depth + 1);
     if (o?.has('Obj')) return !isDict(doc.get(o.get('Obj'))); // a comment, or else a picture that also has a number
-    return v === null || (n >= 0 && !o?.has('Stm') && !(on instanceof Ref && on.num !== page.num) && (ids.has(n) || !left.has(n)));
+    return v === null || (n >= 0 && (!o?.has('Stm') || (o.get('Stm') as Ref).num === page.num) && !(on instanceof Ref && on.num !== page.num) && (ids.has(n) || !left.has(n)));
   });
-  for (const id of ids) {
+  for (const tag of tags) {
     let alone = true;
-    for (let r: Obj | undefined = tags[id], i = 0; r instanceof Ref && i < 50; i++) {
+    for (let r = tag, i = 0; r instanceof Ref && i < 50; i++) {
       const d = doc.dict(r);
       if (!d?.has('S')) break;
       if (i && alone) alone = over(d);
@@ -213,64 +223,106 @@ export const setPages = (doc: Doc, refs: Ref[]) => {
   doc.put(root, dict({ Type: N('Pages'), Kids: refs, Count: refs.length }));
 };
 
-/**
- * Every name in a content stream. Ones that turn up inside strings or image data do no harm. Only what
- * our own tags list is passed over, as their short keys could be taken for a deleted image called A.
- */
-export const namesIn = (d: Uint8Array): Set<string> => {
-  const out = new Set<string>(), lx = new Lexer(d);
-  for (let i = d.indexOf(47); i >= 0; i = d.indexOf(47, lx.p)) {
+/** Names by the kind of resource they stand for. */
+export type Names = Map<string, Set<string>>;
+const put = (m: Names, k: string, n: string) => { let s = m.get(k); if (!s) m.set(k, (s = new Set())); const { size } = s; return s.add(n).size > size; };
+const USES: Record<string, string> = { Do: 'XObject', gs: 'ExtGState', sc: 'Pattern', scn: 'Pattern', SC: 'Pattern', SCN: 'Pattern', sh: 'Shading', BDC: 'Properties', DP: 'Properties', Tf: 'Font' };
+const TRIM = ['XObject', 'Pattern', 'Shading', 'ExtGState', 'Properties', 'Font'];
+/** The resources that a content stream uses. Ones that turn up inside strings or image data do no harm. */
+export const namesIn = (d: Uint8Array): Names => {
+  const out: Names = new Map(), lx = new Lexer(d);
+  for (let i = d.indexOf(47), to = 0; i >= 0; i = d.indexOf(47, to)) {
     lx.p = i;
     const { name } = lx.next() as Name;
-    if (/^PEd[BM]$/.test(name)) lx.next(); else out.add(name);
+    to = lx.p;
+    for (let j = 0; j < 4; j++) {
+      const t = lx.next();
+      if (t === EOF) break;
+      if (t instanceof Op) { const k = USES[t.op]; if (k) put(out, k, name); break; }
+      if (isDict(t)) to = lx.p; // the keys in it aren't names of anything
+    }
   }
   return out;
 };
-const TRIM = ['XObject', 'Pattern', 'Shading', 'ExtGState', 'Properties'];
 /**
- * Pages to save in place of the originals, with resources that list only what each page draws.
- * Deleting or replacing something leaves its image or group listed, and many files share one
- * list between all pages, so otherwise the removed content would still be saved.
+ * Cuts lists of resources down to what the content they belong to draws. Deleting or replacing something
+ * leaves its image or group listed, and many files share one list between all pages and groups, so otherwise
+ * the removed content would still be saved.
  */
-export const trimPages = (doc: Doc, refs: Ref[]): Map<number, Obj> => {
-  const out = new Map<number, Obj>(), memo = new Map<Obj, Set<string>>();
-  const list = (res: Dict, k: string) => doc.dict(res.get(k)) ?? (new Map() as Dict);
+export const trimmer = (doc: Doc) => {
+  const out = new Map<number, Obj>(), needs = new Map<Obj, Names>(), scans = new Map<Obj, Names>(), none: Names = new Map();
+  const scan = (f: Stream) => { let n = scans.get(f); if (!n) scans.set(f, (n = namesIn(doc.data(f)))); return n; };
+  /** Runs `f` once for each object. One that contains itself needs nothing more the second time. */
+  const once = (key: Obj, f: () => Names) => { let n = needs.get(key); if (!n) { needs.set(key, none); needs.set(key, (n = f())); } return n; };
+  /** What a group, tile, glyph or mask takes from the resources of whatever draws it, which is any name that isn't in its own. */
+  const stream = (o: Obj | undefined): Names => {
+    const f = doc.get(o);
+    if (!(f instanceof Stream)) return none;
+    return once(f, () => {
+      const own = doc.dict(f.dict.get('Resources'));
+      if (!own) return scan(f);
+      const r = close(own, scan(f));
+      if (r.less && o instanceof Ref) { const d: Dict = new Map(f.dict); d.set('Resources', r.res); out.set(o.num, new Stream(d, f.raw)); }
+      return r.rest;
+    });
+  };
+  const font = (o: Obj): Names => {
+    const d = doc.dict(o);
+    if (!d || doc.name(d.get('Subtype')) !== 'Type3') return none;
+    return once(d, () => {
+      const all: Names = new Map(), own = doc.dict(d.get('Resources'));
+      for (const g of doc.dict(d.get('CharProcs'))?.values() ?? []) for (const [k, ns] of stream(g)) for (const n of ns) put(all, k, n);
+      if (!own) return all;
+      const r = close(own, all);
+      if (r.less && o instanceof Ref) { const c: Dict = new Map(d); c.set('Resources', r.res); out.set(o.num, c); }
+      return r.rest;
+    });
+  };
+  const soft = (o: Obj | undefined): Names => stream(doc.dict(doc.dict(o)?.get('SMask'))?.get('G'));
+  const within = (k: string, o: Obj): Names => {
+    if (k === 'Font') return font(o);
+    if (k === 'ExtGState') return soft(o);
+    if (k === 'Pattern') return doc.get(o) instanceof Stream ? stream(o) : soft(doc.dict(o)?.get('ExtGState'));
+    return k === 'XObject' && doc.name(doc.dict(o)?.get('Subtype')) === 'Form' ? stream(o) : none;
+  };
+  /** The part of `res` that `used` needs, and the names that aren't in it. */
+  const close = (res: Dict, used: Names): { res: Dict; less: boolean; rest: Names } => {
+    const keep: Names = new Map(), rest: Names = new Map(), nr: Dict = new Map(res), todo = [...used];
+    for (let x = todo.pop(); x; x = todo.pop()) {
+      const [k, ns] = x, all = doc.dict(res.get(k));
+      for (const n of ns) { const v = all?.get(n); if (v === undefined) put(rest, k, n); else if (put(keep, k, n)) todo.push(...within(k, v)); }
+    }
+    let less = false;
+    for (const k of TRIM) {
+      const all = doc.dict(res.get(k)), some = keep.get(k);
+      if (all && all.size > (some?.size ?? 0)) { nr.set(k, new Map([...all].filter(([n]) => some?.has(n)))); less = true; }
+    }
+    return { res: nr, less, rest };
+  };
+  /** What to write in place of an object, if there's anything in its list that it doesn't need. */
+  const at = (n: number): Obj | undefined => {
+    if (out.has(n)) return out.get(n);
+    const r = new Ref(n), o = doc.get(r);
+    try { if (o instanceof Stream ? o.dict.has('Resources') : isDict(o) && o.has('CharProcs')) { if (o instanceof Stream) stream(r); else font(r); } } catch { /* one that can't be read is saved as it is */ }
+    return out.get(n);
+  };
+  return { out, stream, close, at };
+};
+/** Pages to save in place of the originals, with resources that list only what each page draws, and the same for all that they draw. */
+export const trimPages = (doc: Doc, refs: Ref[]) => {
+  const t = trimmer(doc), { out } = t, drawn: Names = new Map();
   let own = true;
   for (const r of refs) {
     const page = doc.dict(r)!, res = doc.dict(inherited(doc, page, 'Resources'));
     if (!res) { own = false; continue; }
-    const nr: Dict = new Map(res);
-    let less = false;
+    let nr = res, less = false;
     try {
-      const used = namesIn(pageData(doc, page)), done = new Set<Obj>();
-      /** Groups, patterns, glyphs, masks and comments use the page's resources for any name that isn't in their own. */
-      const follow = (o: Obj | undefined, res2?: Dict | null) => {
-        const f = doc.get(o);
-        if (!(f instanceof Stream) || done.has(f)) return;
-        done.add(f);
-        const mine = res2 ?? doc.dict(f.dict.get('Resources'));
-        if (!memo.has(f)) memo.set(f, namesIn(doc.data(f)));
-        for (const n of memo.get(f)!) if (!mine || !TRIM.some((k) => list(mine, k).has(n))) used.add(n);
-        if (mine) reach(mine);
-      };
-      const reach = (from: Dict, has = (_: string) => true) => {
-        for (const [k, v] of list(from, 'XObject')) if (has(k) && doc.name(doc.dict(v)?.get('Subtype')) === 'Form') follow(v);
-        for (const [k, v] of list(from, 'Pattern')) if (has(k)) follow(v);
-        for (const [k, v] of list(from, 'ExtGState')) if (has(k)) follow(doc.dict(doc.dict(v)?.get('SMask'))?.get('G'));
-        for (const [k, v] of list(from, 'Font')) {
-          const d = doc.dict(v);
-          if (has(k) && doc.name(d?.get('Subtype')) === 'Type3') for (const g of doc.dict(d!.get('CharProcs'))?.values() ?? []) follow(g, doc.dict(d!.get('Resources')));
-        }
-      };
+      const used: Names = new Map([...namesIn(pageData(doc, page))].map(([k, v]) => [k, new Set(v)]));
       for (const a of doc.arr(page.get('Annots'))) for (const x of doc.dict(doc.dict(a)?.get('AP'))?.values() ?? []) {
         const looks = doc.get(x);
-        for (const s of isDict(looks) ? looks.values() : [x]) follow(s);
+        for (const s of isDict(looks) ? looks.values() : [x]) for (const [k, ns] of t.stream(s)) for (const n of ns) { put(used, k, n); put(drawn, k, n); }
       }
-      for (let n = -1; n !== used.size;) { n = used.size; reach(res, (k) => used.has(k)); }
-      for (const k of TRIM) {
-        const all = list(res, k), some: Dict = new Map([...all].filter(([n]) => used.has(n)));
-        if (some.size < all.size) { nr.set(k, some); less = true; }
-      }
+      ({ res: nr, less } = t.close(res, used));
     } catch { /* a page that can't be read is saved as it is */ }
     if (!less && page.has('Resources')) continue;
     const c: Dict = new Map(page);
@@ -283,7 +335,17 @@ export const trimPages = (doc: Doc, refs: Ref[]): Map<number, Obj> => {
     if (d?.has('Resources') && !out.has(p.num)) { const c: Dict = new Map(d); c.delete('Resources'); out.set(p.num, c); }
     p = d?.get('Parent');
   }
-  return out;
+  // A form's own list can be the one that its pages use. Its fonts are for answers that are still to come.
+  const root = doc.dict(doc.root)!, at = root.get('AcroForm'), af = doc.dict(at), dr = af?.get('DR'), all = doc.dict(dr);
+  if (af && all && TRIM.some((k) => k !== 'Font' && doc.dict(all.get(k))?.size)) {
+    for (const n of doc.dict(all.get('Font'))?.keys() ?? []) put(drawn, 'Font', n);
+    const c = t.close(all, drawn), form: Dict = new Map(af), top: Dict = new Map(root);
+    if (c.less) {
+      form.set('DR', c.res); top.set('AcroForm', form);
+      if (dr instanceof Ref) out.set(dr.num, c.res); else if (at instanceof Ref) out.set(at.num, form); else if (doc.root instanceof Ref) out.set(doc.root.num, top);
+    }
+  }
+  return t;
 };
 
 /** In whole quarter turns, as PDFium has it for files that ask for anything else. */

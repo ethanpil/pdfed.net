@@ -5,13 +5,13 @@ import type { WrappedPdfiumModule } from '@embedpdf/pdfium';
 import { concat, dict, Doc, latin1, N, nameStr, num, PStr, Ref, Stream, strText, textStr, type Dict, type Obj } from './cos';
 import { addAnnot, listAnnots, removeAnnots, shapeOps, updateAnnot, type AnnotChange, type AnnotInfo, type AnnotSpec, type ShapeSpec } from './annots';
 import { freeFace, stampFaces, type Kit, type StampLook } from './freetext';
-import { isClipped, layersAt, parseContent, type Content, type PObj, type RGB } from './content';
+import { artAt, isClipped, layersAt, parseContent, type Content, type PObj, type RGB } from './content';
 import { angleOf, cleaned, emitItem, emitObj, frameOf, importer, inherited, inlineContent, itemBox, itemsOf, pageBoxOf, pageData, PageEdit, paintOp, rewrite, type Item, type Over } from './edit';
 import { choices, clearFields, drawMissing, faceOf, fillField, formFaces, hasForm, listFields, type Field } from './forms';
 import { familyOf } from './families';
 import { faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
 import { turn, apply, bboxOf, fromView, graphemes, IDENT, intersect, inv, mul, quads, toView, union, type Box, type Mat } from './geom';
-import { addLayer, dropWording, fieldLooks, hider, importPages, isHider, layerOf, layers, newPage, pageRefs, rotationOf, setLayers, setPages, switchedOff, trimPages, type LayerInfo } from './pages';
+import { addLayer, dropObjects, dropWording, fieldLooks, hider, importPages, isHider, layerOf, layers, newPage, pageRefs, rotationOf, setLayers, setPages, switchedOff, trimPages, type LayerInfo } from './pages';
 import { occurrences, placed, wording, type Pos, type ReadBlock, type ReadPage } from './read';
 import { better, bilevel, measure, type Shown, type Smaller } from './shrink';
 import { annotsUnder, areaOf, carryOut, dropFields, grown, inlineDict, leftUnder, plan, rowsUnder, trimmed, type Area, type Picture } from './redact';
@@ -456,12 +456,12 @@ export class Engine {
     return this.editPage(id, page, (pe, q) => {
       const { doc } = pe, its = items.map((i) => q.items[i]).filter(Boolean).sort((a, b) => a.at - b.at), top = its[its.length - 1];
       if (its.length < 2) throw new Error('Select two or more objects to group them.');
-      const box = union(its.map((i) => itemBox(q.c, i))), layers = (it: Item) => layersAt(q.c.objs[it.objs[0]].mk), on = layers(top).filter((n) => its.every((it) => layers(it).includes(n)));
+      const box = union(its.map((i) => itemBox(q.c, i))), layers = (it: Item) => layersAt(q.c.objs[it.objs[0]].mk), on = layers(top).filter((n) => its.every((it) => layers(it).includes(n))), mixed = new Set(its.flatMap((it) => it.objs.map((i) => artAt(q.c.objs[i].mk)))).size > 1;
       // The group is on the layers they all share. Any others stay inside, so that hiding one object doesn't hide the rest.
       const ops = its.map((it) => { const s = emitItem(q.c, it, IDENT, {}, null, false, true), own = layers(it).filter((n) => !on.includes(n)); return own.map((n) => `/OC ${nameStr(n)} BDC\n`).join('') + s + 'EMC\n'.repeat(own.length); }).join('');
       const pad = Math.max(2, ...its.flatMap((it) => (it.block ? it.block.styles.map((y) => y.size * 0.5) : it.objs.map((i) => { const { st } = q.c.objs[i]; return 2 * st.lw * Math.hypot(...st.ctm.slice(0, 4)); })))), data = latin1(ops);
       const name = pe.add('XObject', 'PEg', doc.add(new Stream(dict({ Type: N('XObject'), Subtype: N('Form'), BBox: [box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad], PEdBox: box, Resources: trimmed(doc, q.res ?? new Map(), data) }), data)));
-      return rewrite(q.c, its, (it) => (it === top ? `q\n${nameStr(name)} Do\nQ\n` : ''), 'same', (it) => (it === top ? 1 : 0), false, its.some((it) => layers(it).length !== on.length) ? () => on : undefined);
+      return rewrite(q.c, its, (it) => (it === top ? `q\n${nameStr(name)} Do\nQ\n` : ''), 'same', (it) => (it === top ? 1 : 0), false, mixed || its.some((it) => layers(it).length !== on.length) ? () => on : undefined, mixed);
     });
   }
   /** Lines objects up with each other or, with `toPage`, with the page, or spaces them evenly. Goes by what it looks like on screen. */
@@ -869,7 +869,7 @@ export class Engine {
     return n;
   }
   /** A picture with the parts under `areas` painted over, or null if it can't be read, in which case it has to go altogether. */
-  private async paintOver(s: DocState, o: PObj, body: Uint8Array, res: Dict | null, areas: Area[], fill: RGB, box?: Box): Promise<Picture | null> {
+  private async paintOver(s: DocState, o: PObj, body: Uint8Array, res: Dict | null, areas: Area[], fills: RGB[], box?: Box): Promise<Picture | null> {
     const { doc } = s, f = box || o.name === undefined ? null : doc.get(doc.dict(res?.get('XObject'))?.get(o.name)), src = box ? new Map() as Dict : f instanceof Stream ? f.dict : inlineDict(body);
     if (!src) return null;
     const both = [src, doc.dict(src.get('SMask')), doc.dict(src.get('Mask'))].filter((d): d is Dict => !!d), dim = (k: string, l: string) => Math.max(...both.map((d) => doc.num(d.get(k) ?? d.get(l))));
@@ -877,6 +877,11 @@ export class Engine {
     const sharp = box ? Math.min(6, Math.sqrt(8e6 / ((box[2] - box[0]) * (box[3] - box[1])))) : 0;
     let w = box ? Math.ceil((box[2] - box[0]) * sharp) : dim('Width', 'W'), h = box ? Math.ceil((box[3] - box[1]) * sharp) : dim('Height', 'H');
     if (!(w > 0 && h > 0)) return null;
+    if (!box) {
+      // A few pixels can be stretched over the whole page, where a mark that only touches them would take them all.
+      const c = o.st.ctm, more = (n: number, len: number) => (len > n * 1.01 ? Math.min(400, Math.ceil((2 * len) / n)) : 1), kx = more(w, Math.hypot(c[0], c[1])), ky = more(h, Math.hypot(c[2], c[3])), t = Math.min(1, Math.sqrt(16e6 / (w * h * kx * ky)));
+      if (kx * ky > 1) { w = Math.max(w, Math.round(w * kx * t)); h = Math.max(h, Math.round(h * ky * t)); }
+    }
     const k = Math.min(1, Math.sqrt(MAXPIX / (w * h)));
     w = Math.max(1, Math.round(w * k)); h = Math.max(1, Math.round(h * k));
     /** To the picture's own pixels, counted from the bottom. */
@@ -906,10 +911,10 @@ export class Engine {
           if (rgb) { rgb[p * 3] = data[i]; rgb[p * 3 + 1] = data[i + 1]; rgb[p * 3 + 2] = data[i + 2]; }
         }
       }
-      const to = mul(box ? T : mul(inv(o.st.ctm), T), [1, 0, 0, -1, 0, h]), ink = fill.map((v) => Math.round(v * 255));
-      for (const a of areas) rowsUnder(areaOf(a.map(([x, y]) => apply(to, x, y))), w, h, (y, x0, x1) => {
-        for (let p = y * w + x0; p < y * w + x1; p++) { alpha[p] = 0; if (rgb) rgb.set(ink, p * 3); }
-      });
+      const to = mul(box ? T : mul(inv(o.st.ctm), T), [1, 0, 0, -1, 0, h]), ink = fills.map((f) => f.map((v) => Math.round(v * 255)));
+      areas.forEach((a, i) => rowsUnder(areaOf(a.map(([x, y]) => apply(to, x, y))), w, h, (y, x0, x1) => {
+        for (let p = y * w + x0; p < y * w + x1; p++) { alpha[p] = 0; if (rgb) rgb.set(ink[i], p * 3); }
+      }));
       const base = { Type: N('XObject'), Subtype: N('Image'), Width: w, Height: h, OC: f instanceof Stream ? f.dict.get('OC') : undefined };
       const pack = (v: (p: number) => boolean) => { const line = (w + 7) >> 3, out = new Uint8Array(line * h); for (let y = 0, p = 0; y < h; y++) for (let x = 0; x < w; x++, p++) if (v(p)) out[y * line + (x >> 3)] |= 128 >> (x & 7); return out; };
       if (!rgb) return { dict: dict({ ...base, ImageMask: true, BitsPerComponent: 1 }), data: pack((p) => alpha[p] < 128) };
@@ -935,11 +940,11 @@ export class Engine {
     for (let i = 0; i < s.pages.length; i++) {
       const r = s.pages[i];
       if (!this.marksOn(s, r)) continue;
-      const marks = listAnnots(doc, doc.dict(r)!).filter((a) => a.type === 'Redact'), areas = marks.flatMap((a) => a.geo.map((g) => areaOf([[g[4], g[5]], [g[6], g[7]], [g[2], g[3]], [g[0], g[1]]])));
+      const marks = listAnnots(doc, doc.dict(r)!).filter((a) => a.type === 'Redact'), areas = marks.flatMap((a) => a.geo.map((g) => areaOf([[g[4], g[5]], [g[6], g[7]], [g[2], g[3]], [g[0], g[1]]]))), fills = marks.flatMap((a) => a.geo.map((): RGB => a.fill ?? [1, 1, 1]));
       if (!marks.length) continue;
       let q: Parsed;
       try { q = this.parse(s, i); } catch { throw new Error(`Page ${i + 1} is built in a way that can’t be redacted safely. Nothing was changed.`); }
-      const p = await plan(doc, q.c, q.res, areas, (o, res, at, body, box) => this.paintOver(s, o, body, res, at, marks[0].fill ?? [1, 1, 1], box)).catch((e: Error) => { throw new Error(`Page ${i + 1} ${/^has /.test(e.message) ? e.message : 'is built in a way that can’t be redacted safely'}. Nothing was changed.`); });
+      const p = await plan(doc, q.c, q.res, areas, (o, res, at, body, box) => this.paintOver(s, o, body, res, at, fills, box)).catch((e: Error) => { throw new Error(`Page ${i + 1} ${/^has /.test(e.message) ? e.message : 'is built in a way that can’t be redacted safely'}. Nothing was changed.`); });
       todo.push({ r, q, areas, marks, p });
     }
     if (!todo.length) return { info: this.info(s) };
@@ -952,8 +957,10 @@ export class Engine {
         const gone = annotsUnder(doc, pe.page, areas), o = carryOut(p, pe);
         if (leftUnder(doc, o.data, pe.res, areas)) throw new Error(`Some text on page ${s.pages.findIndex((x) => x.num === r.num) + 1} can’t be removed safely. Nothing was changed.`);
         for (const n of gone) if (doc.name(doc.dict(new Ref(n))?.get('Subtype')) === 'Widget') fields = true;
+        const lost = [...gone].map((n) => doc.dict(new Ref(n)) ?? undefined);
         for (const a of marks) gone.add(a.id);
         removeAnnots(doc, pe.page, gone, s.pages);
+        dropObjects(doc, lost);
         // A little larger, or the edges of what was cut off would shine through.
         const boxes = marks.flatMap((a) => (a.fill ? [`${a.fill.map(num).join(' ')} rg\n${a.geo.map((g) => { const v = grown(areaOf([[g[4], g[5]], [g[6], g[7]], [g[2], g[3]], [g[0], g[1]]]), 0.2); return bboxed(v) ?? v.map((c, i) => `${c.map(num).join(' ')} ${i ? 'l' : 'm'} `).join('') + 'h f\n'; }).join('')}`] : [])).join('');
         pe.setData(concat([o.data, latin1(boxes ? `\nq\n${boxes}Q\n` : '\n')]));
@@ -1348,10 +1355,10 @@ export class Engine {
     const s = this.ds(id), { doc } = s, refs = only ? only.map((i) => s.pages[i]) : s.pages;
     try {
       if (only) setPages(doc, refs);
-      const rep = only || doc.vi ? trimPages(doc, refs) : new Map<number, Obj>();
+      const t = only || doc.vi ? trimPages(doc, refs) : null, rep = new Map<number, Obj>();
       for (const e of s.embeds.values()) if (doc.has(e.font.num)) for (const [r, o] of subsetObjects(e)) rep.set(r.num, o);
       if (other) for (const [n, o] of other) if (!rep.has(n)) rep.set(n, o);
-      return doc.save(new Set(refs.map((r) => r.num)), rep);
+      return doc.save(new Set(refs.map((r) => r.num)), { get: (n) => rep.get(n) ?? t?.at(n) });
     } finally { if (only) doc.rollback(); }
   }
   /** A copy to recover unsaved work from, with the text still being typed, or null if there is none. Changes nothing. */

@@ -2,10 +2,10 @@
 // lines and shapes are cut off at its edge, and the pixels of pictures are
 // painted over in the picture itself.
 import { concat, EOF, isDict, latin1, Lexer, Name, nameStr, num, Op, Ref, Stream, type Dict, type Doc, type Obj } from './cos';
-import { parseContent, segPts, type Content, type PObj } from './content';
-import { cleaned, emitObj, rewrite, ResEdit, type Item } from './edit';
+import { idsAt, parseContent, segPts, type Content, type Pat, type PObj, type Soft } from './content';
+import { cleaned, emitObj, inks, rewrite, ResEdit, type Item } from './edit';
 import { apply, bboxOf, IDENT, inv, mul, type Box, type Mat } from './geom';
-import { dropWording, namesIn } from './pages';
+import { dropObjects, dropWording, namesIn, trimmer } from './pages';
 
 /** A convex area, with its corners counterclockwise. */
 export type Area = number[][];
@@ -51,12 +51,15 @@ const core = (o: PObj, i: number): number[][] => {
   const hi = font.asc > 0 ? font.asc * fs * 0.6 : fs * 0.5, x0 = g.x + w * 0.1, x1 = g.x + w * 0.9;
   return [[x0, 0], [x1, 0], [x1, hi], [x0, hi]].map(([x, y]) => apply(trm, x, y));
 };
-const covered = (p: number[][], areas: Area[]) => { const b = bboxOf(p); return areas.some((a) => !apart(b, bboxOf(a)) && size(common(p, a)) > 1e-3 * size(p)); };
+const covered = (p: number[][], areas: Area[], least = Infinity) => { const b = bboxOf(p); return areas.some((a) => !apart(b, bboxOf(a)) && size(common(p, a)) > Math.min(least, 1e-3 * size(p))); };
 /** Which letters of a piece of text to take out. */
 export const lettersUnder = (o: PObj, areas: Area[]): boolean[] => {
-  const { glyphs, font } = o.run!;
+  const { glyphs, font } = o.run!, { fs, tz } = o.st;
   if (font.vertical) { const all = glyphs.length > 0 && covered(core(o, 0), areas); return glyphs.map(() => all); }
-  return glyphs.map((_, i) => covered(core(o, i), areas));
+  const out: boolean[] = [];
+  // An accent without a width of its own belongs to the letter before it, wherever its own place is said to be.
+  glyphs.forEach((g, i) => out.push(i > 0 && /^\p{M}/u.test(g.u) && Math.abs(g.w * fs * tz) < 20 * Math.abs(fs) ? out[i - 1] : covered(core(o, i), areas)));
+  return out;
 };
 /** The text operator without some of its letters. The others stay where they were. */
 const without = (o: PObj, gone: boolean[]): string => {
@@ -82,12 +85,13 @@ const subs = (g: number[], I: Mat): Sub[] => {
   let c: Sub | null = null;
   for (let i = 0; i < g.length;) {
     const k = g[i++];
+    if (k === 3 && !c) continue;
     if (k === 0 || !c) out.push((c = { raw: '', pts: [], closed: false }));
     // What follows a closed part without a move starts where that part did.
     else if (c.closed && k !== 3) { const p: number[] = c.pts[0]; out.push((c = { raw: `${apply(I, p[0], p[1]).map(num).join(' ')} m `, pts: [p], closed: false })); }
     if (k === 3) { c.closed = true; c.raw += 'h '; continue; }
     if (k === 2) {
-      const a = c.pts[c.pts.length - 1] ?? [g[i], g[i + 1]], n = Math.max(4, Math.min(48, Math.ceil(Math.sqrt(Math.hypot(g[i + 4] - a[0], g[i + 5] - a[1]) + Math.hypot(g[i] - a[0], g[i + 1] - a[1]) + Math.hypot(g[i + 2] - a[0], g[i + 3] - a[1])) * 2.5)));
+      const a = c.pts[c.pts.length - 1] ?? [g[i], g[i + 1]], n = Math.max(12, Math.min(48, Math.ceil(Math.sqrt(Math.hypot(g[i + 4] - a[0], g[i + 5] - a[1]) + Math.hypot(g[i] - a[0], g[i + 1] - a[1]) + Math.hypot(g[i + 2] - a[0], g[i + 3] - a[1])) * 2.5)));
       for (let j = 1; j <= n; j++) { const t = j / n, u = 1 - t, w = [u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t]; c.pts.push([0, 1].map((d) => w[0] * a[d] + w[1] * g[i + d] + w[2] * g[i + 2 + d] + w[3] * g[i + 4 + d])); }
       c.raw += `${P(i)} ${P(i + 2)} ${P(i + 4)} c `; i += 6;
     } else { c.pts.push([g[i], g[i + 1]]); c.raw += `${P(i)} ${k ? 'l' : 'm'} `; i += 2; }
@@ -129,23 +133,34 @@ const cutFill = (all: Sub[], areas: Area[], I: Mat): string | null => {
   }
   return hit ? cur.map((x) => x.raw).join('') : null;
 };
-const cutLine = (all: Sub[], areas: Area[], I: Mat): string | null => {
+/** The stretch of a line of half the width `w` that an area gets at. */
+const under = (u: number[], v: number[], a: Area, w: number): [number, number] | null => {
+  const l = Math.hypot(v[0] - u[0], v[1] - u[1]);
+  if (l < 1e-9 || w < 1e-9) return inside(u, v, a);
+  const d = [(v[0] - u[0]) / l, (v[1] - u[1]) / l], n = [-d[1] * w, d[0] * w], e = [d[0] * w, d[1] * w];
+  // Ends and corners can reach out by as much as half the width.
+  const q = common(areaOf([[u[0] - e[0] + n[0], u[1] - e[1] + n[1]], [u[0] - e[0] - n[0], u[1] - e[1] - n[1]], [v[0] + e[0] - n[0], v[1] + e[1] - n[1]], [v[0] + e[0] + n[0], v[1] + e[1] + n[1]]]), a);
+  if (size(q) < 1e-9) return null;
+  const t = q.map((p) => ((p[0] - u[0]) * d[0] + (p[1] - u[1]) * d[1]) / l), lo = Math.min(...t), hi = Math.max(...t), k = Math.min(1, w / l);
+  return hi <= 0 ? [0, k] : lo >= 1 ? [1 - k, 1] : [Math.max(0, lo), Math.min(1, hi)];
+};
+const cutLine = (all: Sub[], areas: Area[], I: Mat, w: number): string | null => {
   let cur = all, hit = false;
   for (const a of areas) {
     const next: Sub[] = [];
     for (const x of cur) {
-      if (!crosses(x, a)) {
+      const pts = ring(x), box = bboxOf(pts), p = x.pts[0];
+      if (!p || apart([box[0] - w - 1e-6, box[1] - w - 1e-6, box[2] + w + 1e-6, box[3] + w + 1e-6], bboxOf(a)) || !pts.some((v, i) => i > 0 && under(pts[i - 1], v, a, w))) {
         // A dot has no length.
-        const p = x.pts[0];
-        if (p && x.pts.every((v) => v[0] === p[0] && v[1] === p[1]) && a.every((c, i) => side(c, a[(i + 1) % a.length], p) >= 0)) hit = true; else next.push(x);
+        const wide = grown(a, w);
+        if (p && x.pts.every((v) => v[0] === p[0] && v[1] === p[1]) && wide.every((c, i) => side(c, wide[(i + 1) % wide.length], p) >= 0)) hit = true; else next.push(x);
         continue;
       }
       hit = true;
-      const pts = ring(x);
       let run: number[][] = [pts[0]];
       const end = () => { if (run.length > 1) next.push({ raw: poly(run, I, false), pts: run, closed: false }); };
       for (let i = 1; i < pts.length; i++) {
-        const u = pts[i - 1], v = pts[i], t = inside(u, v, a), at = (k: number) => [u[0] + (v[0] - u[0]) * k, u[1] + (v[1] - u[1]) * k];
+        const u = pts[i - 1], v = pts[i], t = under(u, v, a, w), at = (k: number) => [u[0] + (v[0] - u[0]) * k, u[1] + (v[1] - u[1]) * k];
         if (!t) { run.push(v); continue; }
         if (t[0] > 1e-9) run.push(at(t[0]));
         end();
@@ -179,38 +194,63 @@ export const rowsUnder = (a: Area, w: number, h: number, f: (y: number, x0: numb
 // ---- a page or a group
 export type Picture = { dict: Dict; data: Uint8Array; mask?: { dict: Dict; data: Uint8Array } };
 /** What happens to an object: a group is rewritten, a picture replaced, and null takes it away. */
-type Plan = { /** Whether something is gone from `c` already. */ cut: boolean; c: Content; res: Dict | null; areas: Area[]; at: Map<number, { group: Plan; form: Stream } | { pic: Picture; box?: Box } | null> };
+type Plan = { /** Whether something is gone from `c` already. */ cut: boolean; /** Soft masks to replace. */ soft: { m: Soft; group: Plan; form: Stream }[]; c: Content; res: Dict | null; areas: Area[]; at: Map<number, { group: Plan; form: Stream } | { pic: Picture; box?: Box } | null> };
 /** Paints over a picture or, with `box`, over anything else, which is turned into a picture of that part of the page. */
 export type Paint = (o: PObj, res: Dict | null, areas: Area[], body: Uint8Array, box?: Box) => Promise<Picture | null>;
 const whole = (q: number[][], areas: Area[]) => areas.some((a) => q.every((p) => a.every((c, i) => side(c, a[(i + 1) % a.length], p) >= -1e-6)));
 const quadOf = (o: PObj) => areaOf([o.quad![0], o.quad![1], o.quad![3], o.quad![2]]);
 const WIDE: Box = [-1e7, -1e7, 1e7, 1e7];
 
+/** The path that things are cut out by, without what's under the areas. A single box doesn't tell anything. */
+const outline = (k: Content['clips'][number], areas: Area[]): { t: string; on: boolean } => {
+  const no = { t: '', on: false }, M = k.ctm;
+  if (Math.abs(M[0] * M[3] - M[1] * M[2]) < 1e-12) return no;
+  const I = inv(M), all = subs(k.segs, I);
+  if (all.length < 2 && all.every((x) => x.pts.length < 6)) return no;
+  const f = cutFill(all, areas, I);
+  return f === null ? no : { t: `${k.paint === 'n' ? '' : `${k.src} ${k.paint} `}${f || '0 0 0 0 re '}${k.op} n`, on: true };
+};
+/** The soft masks that anything is drawn with. */
+const softsOf = (c: Content): Soft[] => [...new Set([...c.objs, ...c.cuts].map((o) => o.st.sm).filter((m): m is Soft => !!m))];
+const maskOf = (doc: Doc, res: Dict | null, m: Soft): Stream | null => { const f = doc.get(doc.dict(doc.dict(doc.dict(res?.get('ExtGState'))?.get(m.name))?.get('SMask'))?.get('G')); return f instanceof Stream ? f : null; };
+
 /** Works out what has to go. Pictures are painted over by `paint`, which can take a while, so nothing is changed yet. */
 export const plan = async (doc: Doc, c: Content, res: Dict | null, areas: Area[], paint: Paint, depth = 0): Promise<Plan> => {
-  if (c.blind) throw new Error('has text in a font that’s missing from the file, which can’t be removed safely');
+  if (c.blind) throw new Error(`has text in a font ${c.blind === 'gone' ? 'that’s missing from the file' : 'whose letters can’t be told apart'}, which can’t be removed safely`);
   // Letters that cut out what follows them are repeated wherever that is written again, so they go before anything else.
-  const cut = c.cuts.map((o) => ({ o, gone: lettersUnder(o, areas) })).filter((x) => x.gone.some(Boolean));
+  const cut = [...c.cuts.map((o) => ({ s: o.s, e: o.e, t: `${o.pre ?? ''}${without(o, lettersUnder(o, areas))}`, on: lettersUnder(o, areas).some(Boolean) })), ...c.clips.map((k) => ({ s: k.s, e: k.e, ...outline(k, areas) }))].filter((x) => x.on).sort((a, b) => a.s - b.s);
   if (cut.length) {
     const parts: Uint8Array[] = [];
     let at = 0;
-    for (const { o, gone } of cut) { parts.push(c.data.subarray(at, o.s), latin1(` ${o.pre ?? ''}${without(o, gone)} `)); at = o.e; }
+    for (const { s, e, t } of cut) { parts.push(c.data.subarray(at, s), latin1(` ${t} `)); at = e; }
     const d = concat([...parts, c.data.subarray(at)]);
     c = cleaned(doc, parseContent(doc, d, res, WIDE), res, WIDE);
   }
-  const out: Plan = { cut: cut.length > 0, c, res, areas, at: new Map() };
+  const out: Plan = { cut: cut.length > 0, soft: [], c, res, areas, at: new Map() };
+  const group = (f: Stream, ctm: Mat): Promise<Plan> => {
+    const m = doc.nums(f.dict.get('Matrix')), M = mul(m.length === 6 ? (m as unknown as Mat) : IDENT, ctm);
+    if (Math.abs(M[0] * M[3] - M[1] * M[2]) < 1e-12) return Promise.resolve({ cut: false, soft: [], c, res, areas: [], at: new Map() });
+    if (depth > 12) throw new Error('is too deep');
+    const own = doc.dict(f.dict.get('Resources')) ?? res, I = inv(M);
+    return plan(doc, cleaned(doc, parseContent(doc, doc.data(f), own, WIDE), own, WIDE), own, areas.map((a) => moved(a, I)), paint, depth + 1);
+  };
+  // What things are masked by can be read as well.
+  for (const m of softsOf(c)) {
+    const form = maskOf(doc, res, m), g = form && await group(form, m.ctm);
+    if (g && touches(g)) out.soft.push({ m, group: g, form });
+  }
   for (const o of c.objs) {
+    // All that can be seen of it, or nothing of it anymore.
+    const k = o.st.clip, all = (!!k && ((cut.length > 0 && (k[2] <= k[0] || k[3] <= k[1])) || whole([[k[0], k[1]], [k[2], k[1]], [k[2], k[3]], [k[0], k[3]]], areas))) || o.box[2] > o.box[0] && o.box[3] > o.box[1] && whole([[o.box[0], o.box[1]], [o.box[2], o.box[1]], [o.box[2], o.box[3]], [o.box[0], o.box[3]]], areas);
     if (o.type === 'image') {
       const q = quadOf(o);
-      if (whole(q, areas)) out.at.set(o.i, null);
+      if (all || whole(q, areas)) out.at.set(o.i, null);
       else if (covered(q, areas) || areas.some((a) => !apart(bboxOf(q), bboxOf(a)) && size(common(q, a)) > 0)) { const pic = await paint(o, res, areas, c.data.subarray(o.s, o.e)); out.at.set(o.i, pic && { pic }); }
     } else if (o.type === 'form') {
       const f = doc.get(doc.dict(res?.get('XObject'))?.get(o.name!));
       if (!(f instanceof Stream)) continue;
-      const q = quadOf(o), m = doc.nums(f.dict.get('Matrix')), M = mul(m.length === 6 ? (m as unknown as Mat) : IDENT, o.st.ctm);
-      if (whole(q, areas)) { out.at.set(o.i, null); continue; }
-      if (depth > 12 || Math.abs(M[0] * M[3] - M[1] * M[2]) < 1e-12) continue;
-      const own = doc.dict(f.dict.get('Resources')) ?? res, I = inv(M), inner = await plan(doc, cleaned(doc, parseContent(doc, doc.data(f), own, WIDE), own, WIDE), own, areas.map((a) => moved(a, I)), paint, depth + 1);
+      if (all || whole(quadOf(o), areas)) { out.at.set(o.i, null); continue; }
+      const inner = await group(f, o.st.ctm);
       if (touches(inner)) out.at.set(o.i, { group: inner, form: f });
     } else if (o.type === 'path') {
       // Tiles can hold pictures and words, which would still be there for the rest of the shape.
@@ -218,7 +258,7 @@ export const plan = async (doc: Doc, c: Content, res: Dict | null, areas: Area[]
       if (!tiled || !areas.some((a) => !apart(o.box, bboxOf(a)))) continue;
       const pic = o.box[2] - o.box[0] > 0 && o.box[3] - o.box[1] > 0 ? await paint(o, res, areas, latin1(emitObj(c, o, IDENT)), o.box) : null;
       out.at.set(o.i, pic && { pic, box: o.box });
-    } else if (o.type === 'shading' && o.st.clip && whole([[o.st.clip[0], o.st.clip[1]], [o.st.clip[2], o.st.clip[1]], [o.st.clip[2], o.st.clip[3]], [o.st.clip[0], o.st.clip[3]]], areas)) out.at.set(o.i, null);
+    } else if (o.type === 'shading' && all) out.at.set(o.i, null);
   }
   return out;
 };
@@ -229,62 +269,98 @@ const pathAfter = (o: PObj, areas: Area[]): { geo: string; paint: string }[] | n
   if (det < 1e-12) return null;
   const I = inv(M), all = subs(o.segs!, I), p = o.paint!, close = /^[sb]/.test(p), w = (o.st.lw * Math.sqrt(det)) / 2, out: { geo: string; paint: string }[] = [];
   if (close) for (const x of all.slice(-1)) if (!x.closed) { x.closed = true; x.raw += 'h '; }
-  const fills = /^[fFBb]/.test(p), lines = /^[SsBb]/.test(p), f = fills ? cutFill(all, areas, I) : null, l = lines ? cutLine(all, areas.map((a) => grown(a, w)), I) : null;
+  const fills = /^[fFBb]/.test(p), lines = /^[SsBb]/.test(p), f = fills ? cutFill(all, areas, I) : null, l = lines ? cutLine(all, areas, I, w) : null;
   if (f === null && l === null) return null;
   const raw = () => all.map((x) => x.raw).join('');
   if (fills) out.push({ geo: f ?? raw(), paint: p.includes('*') ? 'f*' : 'f' });
   if (lines) out.push({ geo: l ?? raw(), paint: 'S' });
   return out.filter((x) => x.geo);
 };
-const touches = (p: Plan) => p.at.size > 0 || p.cut || p.c.objs.some((o) => (o.type === 'text' ? lettersUnder(o, p.areas).some(Boolean) : o.type === 'path' && pathAfter(o, p.areas) !== null));
+const touches = (p: Plan): boolean => p.at.size > 0 || p.cut || p.soft.length > 0 || p.c.objs.some((o) => (o.type === 'text' ? lettersUnder(o, p.areas).some(Boolean) : o.type === 'path' && pathAfter(o, p.areas) !== null));
 
 /** Writes a page or group again without what `p` says has to go. */
 export const carryOut = (p: Plan, re: ResEdit): { data: Uint8Array; said: Set<number>; left: Set<number> } => {
   const { c, areas } = p, { doc } = re, now = new Map<number, string>();
-  const swap = (o: PObj, name: string) => emitObj(c, o, IDENT).replace(/(\/\S+\s+Do|BI\s[\s\S]*EI)\s*\nQ\n$/, () => `${nameStr(name)} Do\nQ\n`);
+  const swap = (o: PObj, name: string) => emitObj(c, { ...o, put: `${nameStr(name)} Do` }, IDENT);
+  const said = new Set<number>(), left = new Set<number>();
+  /** Forgets what the tags say about something that was changed or removed, and about everything in it. */
+  const forget = (o: Obj | undefined, res: Dict | null, depth = 0) => {
+    const f = doc.get(o);
+    if (!(f instanceof Stream)) return;
+    dropObjects(doc, [o]);
+    if (doc.name(f.dict.get('Subtype')) !== 'Form' || depth > 12) return;
+    const own = doc.dict(f.dict.get('Resources')) ?? res, k = parseContent(doc, doc.data(f), own, WIDE), ids = new Set(k.objs.flatMap((x) => idsAt(x.mk)));
+    // Numbers in a group without a list of its own are the page's.
+    if (f.dict.has('StructParents') && o instanceof Ref) dropWording(doc, o, ids, new Set()); else for (const n of ids) said.add(n);
+    for (const x of k.objs) if (x.name && x.type !== 'shading') forget(doc.dict(own?.get('XObject'))?.get(x.name), own, depth + 1);
+  };
+  const from = (o: PObj) => (o.name && o.type !== 'shading' ? doc.dict(p.res?.get('XObject'))?.get(o.name) : undefined);
+  /** A new version of a group. */
+  const remade = (g: Plan, form: Stream, was: Obj | undefined): Ref => {
+    const sub = new ResEdit(doc, re.embeds, new Map(g.res ?? [])), r = carryOut(g, sub), d: Dict = new Map(form.dict);
+    for (const k of ['Filter', 'DecodeParms', 'Length', 'DL', 'PieceInfo', 'Metadata', 'LastModified', 'OPI', 'Ref', 'AF']) d.delete(k);
+    d.set('Resources', trimmed(doc, sub.res, r.data));
+    const ref = doc.add(new Stream(d, r.data));
+    if (d.has('StructParents') && was instanceof Ref) dropWording(doc, was, r.said, r.left); else { for (const n of r.said) said.add(n); for (const n of r.left) left.add(n); }
+    return ref;
+  };
   for (const o of c.objs) {
     const w = p.at.get(o.i);
     if (o.type === 'text') { const gone = lettersUnder(o, areas); if (gone.some(Boolean)) now.set(o.i, gone.every(Boolean) ? '' : emitObj(c, { ...o, run: { ...o.run!, body: without(o, gone) } }, IDENT)); }
     else if (o.type === 'path' && w === undefined) { const r = pathAfter(o, areas); if (r) now.set(o.i, r.map((x) => emitObj(c, { ...o, ...x }, IDENT)).join('')); }
-    else if (w === null) now.set(o.i, '');
-    else if (w && 'pic' in w) {
+    else if (w === null) { now.set(o.i, ''); forget(from(o), p.res); } else if (w && 'pic' in w) {
+      forget(from(o), p.res);
       const { dict: d, data, mask } = w.pic, b = w.box;
       if (mask) d.set('SMask', doc.add(new Stream(mask.dict, mask.data)));
       const name = re.add('XObject', 'PEi', doc.add(new Stream(d, data)));
       now.set(o.i, b ? `q\n${[b[2] - b[0], 0, 0, b[3] - b[1], b[0], b[1]].map(num).join(' ')} cm\n${nameStr(name)} Do\nQ\n` : swap(o, name));
-    } else if (w) {
-      const sub = new ResEdit(doc, re.embeds, new Map(w.group.res ?? [])), r = carryOut(w.group, sub), d: Dict = new Map(w.form.dict);
-      for (const k of ['Filter', 'DecodeParms', 'Length', 'DL', 'PieceInfo', 'Metadata', 'LastModified', 'OPI', 'Ref', 'AF']) d.delete(k);
-      d.set('Resources', trimmed(doc, sub.res, r.data));
-      const ref = doc.add(new Stream(d, r.data));
-      dropWording(doc, ref, r.said, r.left);
-      now.set(o.i, swap(o, re.add('XObject', 'PEf', ref)));
-    }
+    } else if (w) now.set(o.i, swap(o, re.add('XObject', 'PEf', remade(w.group, w.form, from(o)))));
   }
   // Text we laid out says how its lines were broken, which no longer holds for what's left of it.
   const tags = new Set([...now.keys()].map((i) => c.objs[i].tag).filter(Boolean)), items: Item[] = c.objs.filter((o) => now.has(o.i) || (o.tag && tags.has(o.tag))).map((o) => ({ objs: [o.i], block: null, at: o.i }));
-  if (!items.length) return { data: c.data, said: new Set(), left: new Set() };
-  return rewrite(c, items, (it) => now.get(it.objs[0]) ?? emitObj(c, c.objs[it.objs[0]], IDENT), 'same', undefined, true);
+  const r = items.length ? rewrite(c, items, (it) => now.get(it.objs[0]) ?? emitObj(c, c.objs[it.objs[0]], IDENT), 'same', undefined, true) : { data: c.data, said: [], left: [] };
+  for (const n of r.said) said.add(n);
+  for (const n of r.left) left.add(n);
+  return { data: tidy(re, r.data, p.soft.map((x) => ({ m: x.m, form: remade(x.group, x.form, undefined) }))), said, left };
+};
+/**
+ * Puts the new versions of soft masks in place, and takes out the choice of patterns and masks that nothing is
+ * drawn with anymore, as whatever is in those would be kept along with it.
+ */
+const tidy = (re: ResEdit, data: Uint8Array, soft: { m: Soft; form: Ref }[]): Uint8Array => {
+  const { doc } = re, c = parseContent(doc, data, re.res, WIDE), masks = new Set(softsOf(c)), pats = new Set([...c.objs, ...c.cuts].flatMap((o): (Pat | null)[] => { const [f, l] = inks(o); return [f ? o.st.fp : null, l ? o.st.sp : null]; }));
+  const near = (a: Mat, b: Mat) => a.every((v, i) => Math.abs(v - b[i]) <= 1e-3 * (1 + Math.abs(v)));
+  const cut = c.pats.filter((x) => !pats.has(x.p)).map((x) => ({ s: x.s, e: x.e, t: '' }));
+  for (const { m, s, e } of c.softs) {
+    const now = soft.find((x) => x.m.name === m.name && near(x.m.ctm, m.ctm)), on = masks.has(m), gs = doc.dict(doc.dict(re.res.get('ExtGState'))?.get(m.name));
+    if (!gs || (on && !now)) continue;
+    const d: Dict = new Map(gs);
+    if (on) { const k: Dict = new Map(doc.dict(gs.get('SMask'))!); k.set('G', now!.form); d.set('SMask', k); } else d.delete('SMask');
+    cut.push({ s, e, t: d.size > (d.has('Type') ? 1 : 0) ? `${nameStr(re.add('ExtGState', 'PEs', d))} gs` : '' });
+  }
+  cut.push(...c.hollow);
+  if (!cut.length) return data;
+  const parts: Uint8Array[] = [];
+  let at = 0;
+  for (const x of cut.sort((a, b) => a.s - b.s)) { parts.push(data.subarray(at, x.s), latin1(` ${x.t} `)); at = x.e; }
+  return concat([...parts, data.subarray(at)]);
 };
 /** Resources without the entries that `data` has no use for. A group that has none of its own may get at names in these. */
-export const trimmed = (doc: Doc, res: Dict, data: Uint8Array): Dict => {
-  const used = namesIn(data), out: Dict = new Map(res);
-  const groups = (r: Dict, depth = 0) => { for (const [k, v] of doc.dict(r.get('XObject')) ?? []) { const f = doc.get(v); if (used.has(k) && f instanceof Stream && doc.name(f.dict.get('Subtype')) === 'Form' && !doc.dict(f.dict.get('Resources')) && depth < 5) { const n = used.size; for (const x of namesIn(doc.data(f))) used.add(x); if (used.size > n) groups(r, depth + 1); } } };
-  groups(res);
-  for (const k of ['XObject', 'Pattern', 'Properties', 'Font', 'Shading', 'ExtGState']) { const all = doc.dict(res.get(k)); if (all) out.set(k, new Map([...all].filter(([n]) => used.has(n)))); }
-  return out;
-};
+export const trimmed = (doc: Doc, res: Dict, data: Uint8Array): Dict => trimmer(doc).close(res, namesIn(data)).res;
 /** Whether any letter is still there under the areas. */
 export const leftUnder = (doc: Doc, data: Uint8Array, res: Dict | null, areas: Area[], depth = 0): boolean => {
   const c = parseContent(doc, data, res, WIDE);
-  return c.cuts.some((o) => lettersUnder(o, areas).some(Boolean)) || c.objs.some((o) => {
+  const group = (f: Stream | null, ctm: Mat): boolean => {
+    if (!f) return false;
+    const m = doc.nums(f.dict.get('Matrix')), M = mul(m.length === 6 ? (m as unknown as Mat) : IDENT, ctm);
+    if (Math.abs(M[0] * M[3] - M[1] * M[2]) < 1e-12) return false;
+    return depth > 12 || leftUnder(doc, doc.data(f), doc.dict(f.dict.get('Resources')) ?? res, areas.map((a) => moved(a, inv(M))), depth + 1);
+  };
+  return [...c.cuts, ...c.objs].some((o) => {
     if (o.type === 'text') return lettersUnder(o, areas).some(Boolean);
     const f = o.type === 'form' ? doc.get(doc.dict(res?.get('XObject'))?.get(o.name!)) : null;
-    if (!(f instanceof Stream) || depth > 12) return false;
-    const m = doc.nums(f.dict.get('Matrix')), M = mul(m.length === 6 ? (m as unknown as Mat) : IDENT, o.st.ctm);
-    if (Math.abs(M[0] * M[3] - M[1] * M[2]) < 1e-12) return false;
-    return leftUnder(doc, doc.data(f), doc.dict(f.dict.get('Resources')) ?? res, areas.map((a) => moved(a, inv(M))), depth + 1);
-  });
+    return f instanceof Stream && group(f, o.st.ctm);
+  }) || softsOf(c).some((m) => group(maskOf(doc, res, m), m.ctm));
 };
 
 // ---- comments and form fields
@@ -298,7 +374,7 @@ export const annotsUnder = (doc: Doc, page: Dict, areas: Area[]): Set<number> =>
     if (b.length !== 4) continue;
     const dx = Math.min(1, Math.abs(b[2] - b[0]) * 0.1), dy = Math.min(1, Math.abs(b[3] - b[1]) * 0.1), x0 = Math.min(b[0], b[2]) + dx, x1 = Math.max(b[0], b[2]) - dx, y0 = Math.min(b[1], b[3]) + dy, y1 = Math.max(b[1], b[3]) - dy;
     const at: number[][][] = /^(Highlight|Underline|StrikeOut|Squiggly|Link)$/.test(type) && q.length >= 8 ? Array.from({ length: q.length >> 3 }, (_, i) => { const z = bboxOf([0, 2, 4, 6].map((k) => [q[i * 8 + k], q[i * 8 + k + 1]])), h = (z[3] - z[1]) * 0.2; return [[z[0], z[1] + h], [z[2], z[1] + h], [z[2], z[3] - h], [z[0], z[3] - h]]; }) : [[[x0, y0], [x1, y0], [x1, y1], [x0, y1]]];
-    if (at.some((p) => covered(p, areas) || areas.some((a) => p.some((v) => a.every((c, i) => side(c, a[(i + 1) % a.length], v) > 0))))) out.add(r.num);
+    if (at.some((p) => covered(p, areas, 1) || areas.some((a) => p.some((v) => a.every((c, i) => side(c, a[(i + 1) % a.length], v) > 0))))) out.add(r.num);
   }
   for (let n = -1; n !== out.size;) { n = out.size; for (const r of all) { const i = doc.dict(r)?.get('IRT'); if (i instanceof Ref && out.has(i.num)) out.add(r.num); } }
   return out;

@@ -572,7 +572,7 @@ export class Doc {
    * content is really gone. `pages` lists page objects that are still in use;
    * any other page reached through bookmarks or tags is dropped.
    */
-  save(pages: Set<number>, replace?: Map<number, Obj>): Uint8Array {
+  save(pages: Set<number>, replace?: { get(n: number): Obj | undefined }): Uint8Array {
     const ids = new Map<number, number>(), order: number[] = [];
     const isLostPage = (r: Ref) => {
       if (pages.has(r.num)) return false;

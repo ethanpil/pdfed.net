@@ -38,7 +38,7 @@ const STD_EXTRA: Record<number, number> = {
 };
 const standard = () => Array.from({ length: 256 }, (_, i) => (STD_EXTRA[i] ? String.fromCharCode(STD_EXTRA[i]) : i >= 32 && i < 127 ? String.fromCharCode(i) : ''));
 
-type CMap = { spaces: [number, number, number][]; cid: Map<number, number>; ranges: [number, number, number][]; uni: Map<number, string> };
+type CMap = { vertical: boolean; spaces: [number, number, number][]; cid: Map<number, number>; ranges: [number, number, number][]; uni: Map<number, string> };
 const be = (b: Uint8Array) => b.reduce((a, x) => a * 256 + x, 0);
 const u16 = (b: Uint8Array) => {
   if (b.length === 1) return String.fromCharCode(b[0]);
@@ -47,7 +47,7 @@ const u16 = (b: Uint8Array) => {
   return s;
 };
 export const parseCMap = (data: Uint8Array): CMap => {
-  const m: CMap = { spaces: [], cid: new Map(), ranges: [], uni: new Map() };
+  const m: CMap = { vertical: false, spaces: [], cid: new Map(), ranges: [], uni: new Map() };
   const lx = new Lexer(data);
   let st: Obj[] = [];
   for (;;) {
@@ -56,6 +56,7 @@ export const parseCMap = (data: Uint8Array): CMap => {
     if (!(o instanceof Op)) { st.push(o); continue; }
     const s = (i: number) => (st[i] instanceof PStr ? (st[i] as PStr).b : new Uint8Array());
     if (o.op === 'endcodespacerange') for (let i = 0; i + 1 < st.length; i += 2) m.spaces.push([s(i).length, be(s(i)), be(s(i + 1))]);
+    else if (o.op === 'def') { if (st[0] instanceof Name && st[0].name === 'WMode' && st[1] === 1) m.vertical = true; }
     else if (o.op === 'endbfchar') for (let i = 0; i + 1 < st.length; i += 2) m.uni.set(be(s(i)), u16(s(i + 1)));
     else if (o.op === 'endbfrange') for (let i = 0; i + 2 < st.length; i += 3) {
       const a = be(s(i)), b = Math.min(be(s(i + 1)), a + 65535), t = st[i + 2];
@@ -69,6 +70,26 @@ export const parseCMap = (data: Uint8Array): CMap => {
     st = [];
   }
   return m;
+};
+
+type Known = { /** How to read the codes. */ label: string; /** Whether a code has two bytes, going by the first. */ two: (b: number) => boolean; /** What to add to get to the encoding that `label` means. */ add: number; /** Codes of one letter each, from the first to the last, with the number of the first one's glyph. */ runs: [number, number, number][] };
+/** Glyphs of half the usual width. Files list those whether they use them or not, and they have no codes of two bytes. */
+const HALF = [[231, 632], [814, 939], [8094, 8190], [13648, 13742]];
+/** Encodings for Chinese, Japanese and Korean that files use by name alone, as far as is needed to tell the letters apart. */
+export const knownCMap = (name: string): Known | null => {
+  const m = /^(.*?)-?[HV]$/.exec(name), n = m?.[1] ?? '', all = () => true, high = (b: number) => b > 0x80;
+  const u = /^Uni(GB|CNS|JIS|JISX0213|JIS2004|KS)-(UCS2|UTF16)(-HW)?$/.exec(n);
+  if (u) return { label: 'utf-16be', two: all, add: 0, runs: [[32, 126, u[3] ? (u[1] === 'KS' ? 8094 : 231) : 1]] };
+  if (!m) return null;
+  const at = ({ '90ms-RKSJ': 231, '90msp-RKSJ': 1, '90pv-RKSJ': 1, '83pv-RKSJ': 1, 'Add-RKSJ': 231, 'Ext-RKSJ': 231, 'GBK-EUC': 814, 'GBKp-EUC': 1, 'GBpc-EUC': 1, 'GB-EUC': 814, GBK2K: 1, B5pc: 1, 'ETen-B5': 13648, 'ETenms-B5': 1, 'HKscs-B5': 1, 'KSC-EUC': 8094, 'KSCms-UHC': 1, 'KSCms-UHC-HW': 8094, 'KSCpc-EUC': 1, EUC: 231 } as Record<string, number>)[n];
+  const runs: Known['runs'] = at ? [[32, 126, at]] : [];
+  if (/RKSJ$/.test(n) && at) return { label: 'shift_jis', two: (b) => (b > 0x80 && b < 0xa0) || (b > 0xdf && b < 0xfd), add: 0, runs: [...runs, [0xa0, 0xdf, 326]] };
+  if (/^GB.*(EUC|2K)$/.test(n) && at) return { label: 'gb18030', two: high, add: 0, runs };
+  if (/B5|B5pc/.test(n) && at) return { label: 'big5', two: high, add: 0, runs };
+  if (/^KSC.*(EUC|UHC)/.test(n) && at) return { label: 'euc-kr', two: high, add: 0, runs };
+  if (n === 'EUC') return { label: 'euc-jp', two: high, add: 0, runs: [...runs, [0x8ea0, 0x8edf, 326]] };
+  const old = ({ '': 'euc-jp', GB: 'gbk', KSC: 'euc-kr' } as Record<string, string>)[n];
+  return old ? { label: old, two: all, add: 0x8080, runs: [] } : null;
 };
 
 /** A character map of a TrueType font, read from offset `o`. */
@@ -121,6 +142,9 @@ export class PdfFont {
   private dw = 0;
   private uni = new Map<number, string>();
   private cmap: CMap | null = null;
+  private known: Known | null = null;
+  /** Whether it can't be told for sure which code stands for which letter, or how wide those are. */
+  unsure = false;
   private rev: Map<string, Glyph> | null = null;
   private allowed: Set<string> | null = null;
   /** Reads the embedded font to tell which characters it can show. */
@@ -145,7 +169,13 @@ export class PdfFont {
         else { const v = doc.num(w[i + 2]); for (let k = c; k <= Math.min(n as number, c + 65535); k++) this.widths.set(k, v); i += 3; }
       }
       if (enc instanceof Stream) this.cmap = parseCMap(doc.data(enc));
-      this.vertical = enc instanceof Name && /-V$|^V$/.test(enc.name);
+      this.vertical = enc instanceof Name ? /-V$|^V$/.test(enc.name) : enc instanceof Stream && (doc.num(enc.dict.get('WMode')) === 1 || !!this.cmap?.vertical);
+      const base = enc instanceof Stream ? doc.get(enc.dict.get('UseCMap')) : enc;
+      if (enc instanceof Name && !/^Identity-/.test(enc.name)) {
+        this.known = knownCMap(enc.name);
+        const { known } = this;
+        this.unsure = !known || [...this.widths].some(([c, w]) => w !== this.dw && ![...known.runs.map(([a, b, v]) => [v, v + b - a]), ...HALF].some(([a, b]) => c >= a && c <= b));
+      } else if (enc instanceof Stream) this.unsure = base instanceof Stream || (base instanceof Name && !/^Identity-/.test(base.name));
     } else {
       let base: string[] | null = null;
       const bn = enc instanceof Name ? enc.name : isDict(enc) ? doc.name(enc.get('BaseEncoding')) : '';
@@ -167,6 +197,8 @@ export class PdfFont {
         }
       }
       const fm = type === 'Type3' ? doc.nums(d.get('FontMatrix')) : null, k = fm ? (fm[0] || 0.001) * 1000 : 1;
+      const fb = fm ? doc.nums(d.get('FontBBox')) : [], hi = Math.max(fb[1] * fm?.[3]!, fb[3] * fm?.[3]!), lo = Math.min(fb[1] * fm?.[3]!, fb[3] * fm?.[3]!);
+      if (hi > 0.05 && hi < 5) { this.asc = hi; this.desc = Math.min(0, lo); } else if (k > 5) { this.asc *= Math.abs(fm?.[3] || 0.001) * 1000; this.desc *= Math.abs(fm?.[3] || 0.001) * 1000; }
       const fc = doc.num(d.get('FirstChar')), ws = doc.nums(d.get('Widths'));
       if (ws.length) {
         ws.forEach((w, i) => this.widths.set(fc + i, w * k));
@@ -206,6 +238,7 @@ export class PdfFont {
     }
   }
   private cid(code: number) {
+    if (this.known) { for (const [a, b, v] of this.known.runs) if (code >= a && code <= b) return v + code - a; return -1; }
     if (!this.cmap) return code;
     const c = this.cmap.cid.get(code);
     if (c !== undefined) return c;
@@ -213,14 +246,21 @@ export class PdfFont {
     return code;
   }
   private glyph(code: number, len: number): Glyph {
-    return { code, len, u: this.uni.get(code) ?? '\ufffd', w: this.widths.get(this.composite ? this.cid(code) : code) ?? this.dw };
+    return { code, len, u: this.uni.get(code) ?? this.read(code, len) ?? '\ufffd', w: this.widths.get(this.composite ? this.cid(code) : code) ?? this.dw };
+  }
+  /** The letter for a code of an encoding that's known by its name. */
+  private read(code: number, len: number): string | null {
+    if (!this.known) return null;
+    const c = code + (len > 1 ? this.known.add : 0), u = new TextDecoder(this.known.label).decode(len > 1 ? Uint8Array.of(c >> 8, c & 255) : Uint8Array.of(c));
+    this.uni.set(code, u);
+    return u;
   }
   decode(b: Uint8Array): Glyph[] {
     const out: Glyph[] = [];
     if (!this.composite) { for (const c of b) out.push(this.glyph(c, 1)); return out; }
     const sp = this.cmap?.spaces;
     for (let i = 0; i < b.length;) {
-      let len = Math.min(2, b.length - i);
+      let len = Math.min(this.known && !this.known.two(b[i]) ? 1 : 2, b.length - i);
       if (sp?.length) {
         for (let l = 1; l <= 4 && i + l <= b.length; l++) {
           const v = be(b.subarray(i, i + l));
@@ -237,7 +277,7 @@ export class PdfFont {
     if (!this.rev) {
       const len = this.composite ? this.cmap?.spaces[0]?.[0] ?? 2 : 1, all: [string, Glyph][] = [];
       for (const [c, x] of this.uni) {
-        const g = this.glyph(c, len);
+        const g = this.glyph(c, this.known && c < 256 && !this.known.two(c) ? 1 : len);
         if (g.w === 0 && !/\p{M}/u.test(x)) continue;
         if (!this.composite && !this.widths.has(c)) continue;
         if (this.allowed && !this.allowed.has(x)) continue;

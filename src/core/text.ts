@@ -1,7 +1,7 @@
 // Turns loose text runs into paragraphs, lays edited paragraphs out again and
 // writes them back as compact text objects.
 import { hexStr, num } from './cos';
-import { layersAt, replay, segPts, type Content, type PObj, type RGB, type Tag } from './content';
+import { artAt, layersAt, replay, segPts, type Content, type PObj, type RGB, type Tag } from './content';
 import { faceKey, familyFor, type PdfFont, type TTF } from './fonts';
 import { apply, bboxOf, graphemes, inv, mul, type Box, type Mat } from './geom';
 
@@ -71,7 +71,7 @@ export const buildBlocks = (c: Content, singleLines: boolean): Block[] => {
       continue;
     }
     if (o.tag && !tagIds.has(o.tag)) tagIds.set(o.tag, tagIds.size);
-    const key = `${Math.round(m.ang * 200)}:${m.flip}:${layersAt(o.mk).join()}:${o.st.tr === 3}:${o.tag ? tagIds.get(o.tag) : ''}`;
+    const key = `${Math.round(m.ang * 200)}:${m.flip}:${layersAt(o.mk).join()}:${artAt(o.mk)}:${o.st.tr === 3}:${o.tag ? tagIds.get(o.tag) : ''}`;
     let g = groups.get(key);
     if (!g) groups.set(key, (g = { flip: m.flip, runs: [], tag: o.tag }));
     g.runs.push(m.run);

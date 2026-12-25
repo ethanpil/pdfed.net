@@ -1106,10 +1106,9 @@ test('redaction cuts shapes and lines off at its edge', async () => {
 test('redaction paints over the pixels of pictures', async () => {
   const e = await makeEngine(), px = Array.from({ length: 40 * 40 }, (_, i) => String.fromCharCode(65 + (i % 40), 40, 200 - Math.floor(i / 40))).join('');
   const im = (d: string, n: string, raw: string) => `<</Type/XObject/Subtype/Image${d}/BitsPerComponent ${n}/Length ${raw.length}>>\nstream\n${raw}\nendstream`;
-  const b = file('q 400 0 0 400 100 200 cm /X Do Q', im('/Width 40/Height 40/ColorSpace/DeviceRGB', '8', px));
-  // Large pixels blend into their neighbours when drawn.
+  const b = file('q 40 0 0 40 100 200 cm /X Do Q', im('/Width 40/Height 40/ColorSpace/DeviceRGB', '8', px));
   edge = 0.006;
-  const { out } = await same(e, b, [200, 300, 300, 450]);
+  const { out } = await same(e, b, [110, 210, 120, 225]);
   const d = new Doc(out); let n = 0;
   for (let i = 1; i < 30; i++) { const o = d.get(new Ref(i)); if (o instanceof Stream && d.name(o.dict.get('Subtype')) === 'Image') { n++; const p = d.data(o); for (let y = 0; y < 40; y++) for (let x = 0; x < 40; x++) { const under = x >= 10 && x < 20 && y >= 15 && y < 30; expect([x, y, p[(y * 40 + x) * 3], p[(y * 40 + x) * 3 + 1]]).toEqual([x, y, under ? 0 : 65 + x, under ? 0 : 40]); } } }
   expect(n).toBe(1);
@@ -1149,6 +1148,50 @@ test('redaction gets at pictures in patterns, inline colors and annotations, and
   await mark(e, id, [90, 690, 300, 720]);
   await expect(e.redact(id)).rejects.toThrow(/Page 1 has text in a font/);
   expect(e.info(id).marks).toBe(1);
+});
+
+test('redaction leaves nothing behind in shared lists, masks, outlines and words for screen readers', async () => {
+  const e = await makeEngine(), str = (d: string, b: string) => `<<${d}/Length ${b.length}>>\nstream\n${b}\nendstream`, im = '/Type/XObject/Subtype/Image/Width 4/Height 4/BitsPerComponent 8/ColorSpace/DeviceGray', px = 'SECRETPIXELS0123';
+  const helv = '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>';
+  edge = 0.02;
+  // One list for the page and a group on it, with a font by the same name as the picture.
+  const a = await same(e, pdf({ content: 'q 200 0 0 200 100 200 cm /X Do Q /G Do', page: '/Resources 7 0 R', more: [str(im, px), str('/Type/XObject/Subtype/Form/BBox[0 0 612 792]/Resources 7 0 R', 'BT /X 20 Tf 100 600 Td (Kept) Tj ET'), '<</XObject<</X 5 0 R/G 6 0 R>>/Font<</X 8 0 R>>>>', helv] }), [90, 190, 200, 410]);
+  expect(inside(a.out)).not.toContain(px);
+  expect(words(e, a.id, 0).filter(Boolean).length + (inside(a.out).includes('Kept') ? 1 : 0)).toBeGreaterThan(0);
+  // Words that are only there as a mask, and as the outline of what's drawn.
+  const b = await same(e, pdf({ content: 'q /M gs 0 0 1 rg 80 680 300 60 re f Q', res: '/ExtGState<</M<</SMask<</Type/Mask/S/Luminosity/G 5 0 R>>>>>>', more: [str('/Type/XObject/Subtype/Form/BBox[0 0 612 792]/Group<</S/Transparency/CS/DeviceGray>>/Resources<</Font<</F 6 0 R>>>>', '1 g BT /F 30 Tf 100 700 Td (SECRET kept) Tj ET'), helv] }), [95, 690, 218, 730]);
+  expect(inside(b.out)).not.toMatch(/SECRET|534543/);
+  const c = await same(e, pdf({ content: 'q 100 700 6 20 re 106 717 10 3 re 106 708 8 3 re 200 700 6 20 re 200 700 20 3 re W n 1 0 0 rg 90 690 200 40 re f Q' }), [98, 698, 118, 722]);
+  expect(inside(c.out)).not.toMatch(/106 717|106 708/);
+  // A picture in the page itself, written without a space after the operator.
+  const d = await same(e, pdf({ content: `q 200 0 0 200 100 200 cm\nBI/W 4/H 4/BPC 8/CS/G ID ${px} EI\nQ` }), [150, 250, 200, 300]);
+  expect(inside(d.out)).not.toContain(px);
+  // A tile whose color is still chosen, though nothing is painted with it anymore.
+  const t = await same(e, pdf({ content: '/Pattern cs /P scn 100 200 50 50 re f 0 g 300 300 50 50 re f', res: '/Pattern<</P 5 0 R>>', more: [str('/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 50 50]/XStep 50/YStep 50/Matrix[1 0 0 1 100 200]/Resources<</XObject<</I 6 0 R>>>>', 'q 50 0 0 50 0 0 cm /I Do Q'), str(im, px)] }), [95, 195, 155, 255]);
+  expect(inside(t.out)).not.toContain(px);
+  edge = 2e-4;
+  // The description of a picture inside a group that numbers its content itself.
+  const g = await same(e, pdf({ content: '/G Do', res: '/XObject<</G 5 0 R>>', cat: '/MarkInfo<</Marked true>>/StructTreeRoot 6 0 R', more: [str('/Type/XObject/Subtype/Form/BBox[0 0 612 792]/StructParents 3', '/Figure <</MCID 0>> BDC 0 1 0 rg 100 100 50 50 re f EMC'), '<</Type/StructTreeRoot/K 7 0 R/ParentTree<</Nums[3[7 0 R]]>>>>', '<</S/Figure/P 6 0 R/Alt(Photo of Jane)/K<</Type/MCR/Pg 3 0 R/Stm 5 0 R/MCID 0>>>>'] }), [90, 90, 160, 160]);
+  expect(inside(g.out)).not.toContain('Jane');
+});
+test('a file has only the pictures that its own pages show', async () => {
+  const e = await makeEngine(), str = (d: string, b: string) => `<<${d}/Length ${b.length}>>\nstream\n${b}\nendstream`, im = '/Type/XObject/Subtype/Image/Width 4/Height 4/BitsPerComponent 8/ColorSpace/DeviceGray';
+  const res = '<</XObject<</A 5 0 R/B 6 0 R/G 7 0 R>>>>', { id } = e.open(pdf({ content: '/G Do', page: '/Resources 8 0 R', more: [str(im, 'PICTUREAAAAAAAAA'), str(im, 'PICTUREBBBBBBBBB'), str('/Type/XObject/Subtype/Form/BBox[0 0 612 792]/Resources 8 0 R', 'q 50 0 0 50 0 0 cm /A Do Q'), res] }));
+  const s = inside(e.save(id, [0]));
+  expect([s.includes('PICTUREA'), s.includes('PICTUREB')]).toEqual([true, false]);
+});
+test('letters of a wide script are found where they are, or not touched at all', async () => {
+  const e = await makeEngine(), run = async (enc: string, W: string, t: Buffer, box: number[]) => {
+    const { id } = e.open(pdf({ content: `BT /F 12 Tf 100 700 Td <${t.toString('hex')}> Tj ET`, res: `/Font<</F <</Type/Font/Subtype/Type0/BaseFont/MSung-Light/Encoding/${enc}/DescendantFonts[<</Type/Font/Subtype/CIDFontType0/BaseFont/MSung-Light/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 2>>/DW 1000/W[${W}]>>]>>>>` }));
+    const read = () => e.content(id, 0).items.map((i) => i.chars?.join('')).join('|'), was = read();
+    await mark(e, id, box);
+    return [was, await e.redact(id).then(() => read(), (x: Error) => x.message)];
+  };
+  const sjis = Buffer.from([0x93, 0x64, 0x98, 0x62, 0x20, 0x31, 0x32, 0x33, 0x34]); // two wide letters, a space and four digits
+  const [was, now] = await run('90ms-RKSJ-H', '231 632 500', sjis, [130, 695, 141, 712]);
+  expect([was, now.replace(/[\s|]/g, '')]).toEqual(['電話 1234', '電話34']);
+  expect((await run('UniJIS-UCS2-H', '1 95 500', Buffer.from('\u96fb\u8a71 1234', 'utf16le').swap16(), [130, 695, 141, 712])).map((x) => x.replace(/[\s|]/g, ''))).toEqual(['電話1234', '電話34']);
+  expect((await run('Unknown-H', '1 95 500', sjis, [130, 695, 141, 712]))[1]).toMatch(/can’t be told apart/);
 });
 
 test('a recovery copy has the text still being typed and leaves everything as it was', async () => {
