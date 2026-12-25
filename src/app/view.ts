@@ -302,7 +302,7 @@ const inBox = (b: Box, p: Pt, m: number) => p[0] >= b[0] - m && p[0] <= b[2] + m
 /** An object's box and a point, both measured along the object's own axes. */
 const own = (o: ItemInfo, p: Pt): [Box, Pt] => (o.F && o.fb ? [o.fb, apply(inv(o.F), ...p)] : [o.box, p]);
 /** Something behind everything else: a click selects it, but dragging over it selects what's on top. */
-const covers = (o: ItemInfo, f: Box) => (o.box[2] - o.box[0]) * (o.box[3] - o.box[1]) > (o.kind === 'path' && !o.stroke ? 0.4 : 0.9) * (f[2] - f[0]) * (f[3] - f[1]);
+const covers = (o: ItemInfo, f: Box, b = o.F && o.fb ? o.fb : o.box) => (b[2] - b[0]) * (b[3] - b[1]) > (o.kind === 'path' && !o.stroke ? 0.4 : 0.9) * (f[2] - f[0]) * (f[3] - f[1]);
 const hit = (c: PageContent, p: Pt): number => {
   const m = 3 / k();
   for (let i = c.items.length - 1; i >= 0; i--) {
@@ -518,7 +518,7 @@ const selectDown = async (ev: PointerEvent) => {
       annots: [...new Set([...base.annots, ...c.annots.filter((a) => over(a.box)).map((a) => a.id)])],
     };
     overlay();
-  }, (_, cancelled) => { marquee = null; if (!moved && !cancelled) t.sel = full && !add ? { page: e.i, items: [i], annots: [] } : base; emit('sel'); overlay(); }, up);
+  }, (_, cancelled) => { marquee = null; if (!moved && !cancelled) t.sel = full ? { ...base, items: [...base.items, i] } : base; emit('sel'); overlay(); }, up);
 };
 
 // ---- drawing tools

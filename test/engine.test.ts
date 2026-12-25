@@ -858,3 +858,14 @@ test('table columns and lists stay in step when one of their lines gets longer o
   o = items(e, id, 0)[at('Market')];
   expect(o.lines).toHaveLength(4);
 });
+
+test('split words and wrapped sentences aren’t taken for table cells or lists', async () => {
+  const e = await makeEngine(), F = '/Font<</F <</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>';
+  const read = (...l: string[]) => words(e, e.open(file(l.map((t, i) => `BT /F 10 Tf 50 ${700 - 12 * i} Td (${t}) Tj ET`).join('\n'), image, F)).id, 0);
+  expect(read('interna-', 'tional')).toEqual(['interna-tional']);
+  expect(read('1, 2, 3, 4, 5,', '6, 7, 8')).toEqual(['1, 2, 3, 4, 5, 6, 7, 8']);
+  expect(read('Short one.', 'The meeting was held by the United', 'States on Monday.')).toEqual(['Short one.\nThe meeting was held by the United States on Monday.']);
+  expect(read('all of the', 'responsibilities', 'notwithstanding', 'the above')).toEqual(['all of the responsibilities notwithstanding the above']);
+  expect(read('Shares', 'Price', 'Amount')).toEqual(['Shares\nPrice\nAmount']);
+  expect(read('0.00', '-', '60.13')).toEqual(['0.00\n-\n60.13']);
+});

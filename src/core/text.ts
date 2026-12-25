@@ -257,18 +257,22 @@ const lineBreaks = (b: Block, rows: Row[], firstWord: number[], left: number, ri
   const text = rows.map(() => ''), { align } = b;
   let k = 0;
   for (const q of b.chars) { text[k] += q.u; if (q.br) k++; }
+  // In a narrow paragraph, long words can fill lines of their own. In a column, all lines are like that.
+  const column = text.every(cell);
   const out = rows.slice(1).map((_, i) => {
     const row = rows[i], room = align === 1 ? 2 * (right - row.u1) : align === 2 ? row.u0 - left : right - row.u1;
     if (/^[•◦▪‣·●○■–]/.test(text[i + 1])) return 1;
     // Cells of a table column: single words or plain numbers under each other. Some scripts don't put spaces between words at all.
-    if (align !== 3 && cell(text[i]) && cell(text[i + 1])) return 1;
+    if (align !== 3 && !midway.test(text[i]) && (column || !/\p{L}/u.test(text[i] + text[i + 1])) && cell(text[i]) && cell(text[i + 1])) return 1;
     return (align === 3 ? room > 0.5 * size : room > firstWord[i + 1] + 0.3 * size) ? 1 : 0;
   });
-  // In a list, the longest line has no room to spare, but that alone doesn't mean it wrapped.
+  // In a list, the longest line has no room to spare, but that alone doesn't mean it wrapped. Lines ending in a full stop are sentences, not a list.
   const soft = out.indexOf(0);
-  if (align !== 3 && out.length > 1 && soft >= 0 && soft === out.lastIndexOf(0) && !/[-,;]\s*$/.test(text[soft]) && /^[\p{Lu}\p{N}$€£(]/u.test(text[soft + 1])) out[soft] = 1;
+  if (align !== 3 && out.length > 1 && soft >= 0 && soft === out.lastIndexOf(0) && !midway.test(text[soft]) && !text.some((t) => /[.!?]\s*$/.test(t)) && /^[\p{Lu}\p{N}$€£(]/u.test(text[soft + 1])) out[soft] = 1;
   return out;
 };
+/** Ends in the middle of something: a word split by a dash, or a comma. A dash of its own is an empty cell. */
+const midway = /(\S[-\u2010\u2013\u2014]|[,;])\s*$/;
 const cell = (t: string) => { t = t.trim(); return t.length < 32 && !noSpaces.test(t) && (!t.includes(' ') || !/\p{L}/u.test(t)); };
 const noSpaces = /[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/;
 
