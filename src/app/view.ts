@@ -701,6 +701,8 @@ export const insert = async (str: string): Promise<void> => {
   if (x.pend) x.len += more;
   placeTa(); emit('text'); overlay();
 };
+/** The words picked in the text being edited. */
+export const pickedText = () => (text ? text.st.chars.slice(Math.min(text.a, text.b), Math.max(text.a, text.b)).join('') : '');
 /** Hands the keyboard back to the text being edited, if there is any. */
 export const toText = () => text?.ta.focus({ preventScroll: true });
 // Buttons and empty spots around the page don't take it away in the first place.
@@ -739,7 +741,6 @@ const move = (dir: 'l' | 'r' | 'u' | 'd' | 'home' | 'end' | 'top' | 'bot', shift
   if (!shift) x.a = x.b;
   placeTa(); emit('text'); overlay();
 };
-const picked = () => { const x = text!; return x.st.chars.slice(Math.min(x.a, x.b), Math.max(x.a, x.b)).join(''); };
 const makeTa = () => {
   const ta = h('textarea', { id: 'ta', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Edit text' });
   const mac = /Mac|iP/.test(navigator.platform);
@@ -770,8 +771,8 @@ const makeTa = () => {
     else { if (!ctl) e.stopPropagation(); return; }
     e.preventDefault(); e.stopPropagation();
   });
-  ta.addEventListener('copy', (e) => { e.clipboardData!.setData('text/plain', picked()); e.preventDefault(); });
-  ta.addEventListener('cut', (e) => { e.clipboardData!.setData('text/plain', picked()); e.preventDefault(); if (text!.a !== text!.b) void insert(''); });
+  ta.addEventListener('copy', (e) => { e.clipboardData!.setData('text/plain', pickedText()); e.preventDefault(); });
+  ta.addEventListener('cut', (e) => { e.clipboardData!.setData('text/plain', pickedText()); e.preventDefault(); if (text!.a !== text!.b) void insert(''); });
   ta.addEventListener('paste', (e) => { e.preventDefault(); e.stopPropagation(); const v = e.clipboardData!.getData('text/plain'); if (v) void insert(v); });
   return ta;
 };

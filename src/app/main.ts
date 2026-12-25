@@ -7,7 +7,7 @@ import { $, btn, closeMenu, dialog, field, h, icon, menuOpen, redraw, showMenu, 
 import { readImage } from './images';
 import { pickedPages, toolKeys } from './panels';
 import { api, idleApi, PasswordError } from './rpc';
-import { applyT, beginText, confirmCrop, crop, cropSelected, endCrop, endText, fit, goPage, insert, overlay, pageSize, reveal, rotateBy, selBox, selectAt, setFinds, setTool, setZoom, showSel, showTab, spot, startCrop, text, textSpot, toText } from './view';
+import { applyT, beginText, confirmCrop, crop, cropSelected, endCrop, endText, fit, goPage, insert, overlay, pageSize, pickedText, reveal, rotateBy, selBox, selectAt, setFinds, setTool, setZoom, showSel, showTab, spot, startCrop, text, textSpot, toText } from './view';
 
 const mac = /Mac|iP/.test(navigator.platform), C = mac ? '⌘' : 'Ctrl+', S = mac ? '⇧' : 'Shift+';
 const id = () => app.cur!.info.id;
@@ -141,6 +141,36 @@ const copy = async () => { const t = app.cur; await busy(); if (!t?.sel.items.le
 const cut = async () => { const t = app.cur; showSel(); if (t && (await copy())) void edit((d) => api.remove(d.info.id, t.sel.page, t.sel.items, [])); };
 /** Onto the page in view, also when what was copied is still selected on another one. */
 const paste = () => { const t = app.cur; if (!t) return; const on = t.info.pages[t.page].id; if (app.tool !== 'select') setTool('select'); void edit((d) => { const p = pageNo(d, on); return api.paste(d.info.id, p < 0 ? d.page : p); }); };
+/** Cut or copy from the toolbar and the Edit menu, which also work on the words picked while editing text. */
+const clip = async (away: boolean) => {
+  if (!text) return void (await (away ? cut() : copy()));
+  const v = pickedText();
+  if (!v) return;
+  try { await navigator.clipboard.writeText(v); } catch { return toast(`Your browser didn’t allow that. Press ${C}${away ? 'X' : 'C'} instead.`, 'error'); }
+  if (away && pickedText() === v) await insert('');
+};
+const erase = () => { if (text) { if (pickedText()) void insert(''); } else del(); };
+/** What was pasted, by any means: a picture, one of our own objects, or words. */
+const put = (f: File | undefined, s: string) => {
+  const t = app.cur;
+  if (!t) return;
+  if (text) { if (s) void insert(s); }
+  else if (f) void placeImage(f);
+  else if (clipText && (!s || s === clipText)) paste();
+  else if (s) { setTool('text'); void beginText(t.page, null, null, textSpot(t, t.page)).then(() => insert(s)); }
+};
+/** Paste from a button. Browsers may ask first, or refuse. */
+const pasteAny = async () => {
+  let f: File | undefined, s = '';
+  try {
+    for (const i of await navigator.clipboard.read()) {
+      const im = i.types.find((x) => x.startsWith('image/'));
+      if (im) f ??= new File([await i.getType(im)], 'Pasted image', { type: im });
+      if (i.types.includes('text/plain')) s ||= (await (await i.getType('text/plain')).text()).replace(/\r\n/g, '\n');
+    }
+  } catch { if (text || !clipText) return toast(`Your browser didn’t allow that. Press ${C}V to paste.`, 'error'); }
+  if (f || s || clipText) put(f, s); else toast('Nothing to paste.');
+};
 const selectAll = async () => { const t = app.cur; if (!t) return; await endText(); if (app.tool !== 'select') setTool('select'); const c = await settled(t, () => t.page); if (c) { t.sel = { page: t.page, items: c.items.flatMap((o, i) => (o.hidden ? [] : [i])), annots: c.annots.map((a) => a.id) }; emit('sel'); } };
 const oneItem = (kind?: string) => { const t = app.cur; if (!t || t.sel.items.length !== 1 || t.sel.annots.length) return null; const o = cached(t, t.sel.page)?.items[t.sel.items[0]]; return o && (!kind || o.kind === kind) ? o : null; };
 /** The same once the page has been read again after an edit. */
@@ -277,16 +307,17 @@ const objectMenu = (): MenuItem[] => { const t = app.cur, off = !t?.sel.items.le
   ...(k === 'text' ? [{ label: 'Edit text', run: () => cmd('editText') }, '-' as const] : []), ...(k === 'image' ? [{ label: 'Crop image', run: cropSelected }, { label: 'Replace image…', run: () => cmd('replaceImage') }, { label: 'Reset crop', run: () => cmd('resetCrop'), off: !oneItem()?.clipped }, '-' as const] : []), ...(k === 'form' ? [{ label: 'Split group', run: () => cmd('ungroup') }, '-' as const] : []),
   { label: 'Bring to front', key: `${S}${C}]`, run: () => arrange('front'), off }, { label: 'Bring forward', key: `${C}]`, run: () => arrange('forward'), off }, { label: 'Send backward', key: `${C}[`, run: () => arrange('backward'), off }, { label: 'Send to back', key: `${S}${C}[`, run: () => arrange('back'), off }, '-',
   { label: 'Rotate right 90°', run: () => rot(1), off: any }, { label: 'Rotate left 90°', run: () => rot(-1), off: any }, '-',
-  { label: 'Cut', key: `${C}X`, run: cut, off }, { label: 'Copy', key: `${C}C`, run: copy, off }, { label: 'Paste', key: `${C}V`, run: paste, off: !clipText }, { label: 'Duplicate', key: `${C}D`, run: () => cmd('duplicate'), off }, { label: 'Delete', key: 'Del', run: del, off: any }]; };
+  { label: 'Cut', key: `${C}X`, run: () => clip(true), off: off && !text }, { label: 'Copy', key: `${C}C`, run: () => clip(false), off: off && !text }, { label: 'Paste', key: `${C}V`, run: pasteAny, off: !t }, { label: 'Duplicate', key: `${C}D`, run: () => cmd('duplicate'), off }, { label: 'Delete', key: 'Del', run: erase, off: any && !text }]; };
 const keysDialog = () => dialog('Keyboard shortcuts', [h('div', { class: 'keys' }, ...([['Select', 'V'], ['Text', 'T'], ['Hand (or hold Space)', 'H'], ['Rectangle', 'R'], ['Ellipse', 'O'], ['Line', 'L'], ['Arrow', 'A'], ['Pen', 'P'], ['Highlight', 'K'], ['Underline', 'U'], ['Strikethrough', 'S'], ['Sticky note', 'N'], ['Add image', 'I'], ['Crop', 'C'], ['Undo', `${C}Z`], ['Redo', `${C}${S}Z`], ['Save', `${C}S`], ['Find', `${C}F`], ['Bring forward', `${C}]`], ['Send backward', `${C}[`], ['Nudge', 'Arrow keys'], ['Nudge 10 points', 'Shift+arrows'], ['Duplicate while moving', 'Alt+drag'], ['Move in a straight line', 'Shift+drag'], ['Turn off snapping', `${C}drag`], ['Zoom', `${C}scroll`]] as const).map(([a, b]) => h('div', null, a, h('kbd', null, b))))], 'Close', { wide: true, only: true });
 const about = () => dialog('About PDFed', [h('p', null, 'PDFed edits PDFs entirely inside your browser. Files are never uploaded: there is no server, no account and no tracking, and it keeps working offline after your first visit.'), h('p', null, 'Built with PDFium, the PDF engine used in Chrome, and open fonts under the SIL Open Font License.')], 'Close', { only: true });
+const toolbar = (hide: boolean) => { $('#actions').hidden = hide; store('toolbar', hide ? '0' : '1'); };
 const theme = (v?: string) => { const l = v ? v === 'light' : !document.documentElement.classList.contains('light'); document.documentElement.classList.toggle('light', l); store('theme', l ? 'light' : 'dark'); drawActions(); };
 const MENUS: Record<string, () => MenuItem[]> = {
   File: () => { const off = !app.cur; return [{ label: 'New…', run: newDoc }, { label: 'Open…', key: `${C}O`, run: open }, '-', { label: 'Save', key: `${C}S`, run: () => save(), off }, { label: 'Save as…', key: `${C}${S}S`, run: () => save(true), off }, { label: 'Export page as image', run: exportPng, off }, { label: 'Print…', key: `${C}P`, run: print, off }, '-', { label: 'Document properties…', run: properties, off }, { label: 'Close', run: () => closeTab(app.cur!), off }]; },
   Edit: () => { const t = app.cur, off = !t; return [{ label: 'Undo', key: `${C}Z`, run: () => history('undo'), off: !t?.info.canUndo && !text }, { label: 'Redo', key: `${C}${S}Z`, run: () => history('redo'), off: !t?.info.canRedo && !text }, '-', ...objectMenu().slice(-5), '-', { label: 'Select all', key: `${C}A`, run: selectAll, off }, { label: 'Find…', key: `${C}F`, run: find, off }, '-', { label: 'Comment author name…', run: async () => { const r = await dialog('Comment author name', [h('p', null, 'Shown on comments you add. It’s stored only in this browser and in PDFs you save.'), field('Name', h('input', { name: 'n', value: app.author }))], 'Save'); if (r) { app.author = r.data.n.trim(); store('author', app.author); } } }]; },
   Object: () => [{ label: 'Add image…', key: 'I', run: () => cmd('addImage'), off: !app.cur }, '-', ...objectMenu().slice(0, -6)],
   Page: () => [...insertItems().map((x) => (x === '-' ? x : { ...x, label: `Insert ${x.label.toLowerCase().replace('pdf', 'PDF')}` })), { label: 'Add page numbers…', run: numbers, off: !app.cur }, '-', ...pageItems()],
-  View: () => { const off = !app.cur; return [{ label: 'Zoom in', key: `${C}+`, run: () => setZoom(app.cur!.zoom * 1.25), off }, { label: 'Zoom out', key: `${C}−`, run: () => setZoom(app.cur!.zoom / 1.25), off }, { label: 'Actual size', key: `${C}1`, run: () => setZoom(1), off }, { label: 'Fit page', key: `${C}0`, run: () => fit('page'), off }, { label: 'Fit width', key: `${C}2`, run: () => fit('width'), off }, '-', { label: 'Pages panel', run: () => { const p = $('#pages'); p.hidden = !p.hidden; }, on: !$('#pages').hidden }, { label: 'Group text into paragraphs', on: !app.singleLines, run: async () => { await endText(); app.singleLines = !app.singleLines; for (const t of app.tabs) { t.info = await api.setSingleLines(t.info.id, app.singleLines); t.sel = noSel(t.page); } emit('doc', 'sel'); toast(app.singleLines ? 'Text is now edited one line at a time.' : 'Lines are now grouped into paragraphs.'); } }, { label: 'Light theme', on: document.documentElement.classList.contains('light'), run: () => theme() }]; },
+  View: () => { const off = !app.cur; return [{ label: 'Zoom in', key: `${C}+`, run: () => setZoom(app.cur!.zoom * 1.25), off }, { label: 'Zoom out', key: `${C}−`, run: () => setZoom(app.cur!.zoom / 1.25), off }, { label: 'Actual size', key: `${C}1`, run: () => setZoom(1), off }, { label: 'Fit page', key: `${C}0`, run: () => fit('page'), off }, { label: 'Fit width', key: `${C}2`, run: () => fit('width'), off }, '-', { label: 'Toolbar', run: () => toolbar(!$('#actions').hidden), on: !$('#actions').hidden }, { label: 'Pages panel', run: () => { const p = $('#pages'); p.hidden = !p.hidden; }, on: !$('#pages').hidden }, { label: 'Group text into paragraphs', on: !app.singleLines, run: async () => { await endText(); app.singleLines = !app.singleLines; for (const t of app.tabs) { t.info = await api.setSingleLines(t.info.id, app.singleLines); t.sel = noSel(t.page); } emit('doc', 'sel'); toast(app.singleLines ? 'Text is now edited one line at a time.' : 'Lines are now grouped into paragraphs.'); } }, { label: 'Light theme', on: document.documentElement.classList.contains('light'), run: () => theme() }]; },
   Help: () => [{ label: 'Keyboard shortcuts', run: keysDialog }, { label: 'About PDFed', run: about }],
 };
 const bar = $('.menubar');
@@ -295,7 +326,21 @@ const names = Object.keys(MENUS);
 const openMenu = (n: string) => { const b = bar.querySelector<HTMLElement>(`[data-m="${n}"]`)!, r = b.getBoundingClientRect(); showMenu(MENUS[n](), r.left, r.bottom + 2, (d) => openMenu(names[(names.indexOf(n) + d + names.length) % names.length])); b.classList.add('open'); };
 for (const n of names) bar.append(h('button', { type: 'button', 'data-m': n, 'aria-haspopup': 'menu', onclick: (e: MouseEvent) => { if ((e.currentTarget as Element).classList.contains('open')) closeMenu(); else openMenu(n); }, onpointerenter: () => { if (menuOpen()) openMenu(n); } }, n));
 
-const drawActions = () => { const t = app.cur; redraw($('#actions'), btn('rotl', `Undo (${C}Z)`, () => history('undo'), { disabled: !t?.info.canUndo && !text }), btn('rotr', `Redo (${C}${S}Z)`, () => history('redo'), { disabled: !t?.info.canRedo && !text }), btn('search', `Find (${C}F)`, find, { disabled: !t }), btn('sun', 'Switch light or dark theme', () => theme()), h('button', { type: 'button', class: 'b', onclick: open }, 'Open'), h('button', { type: 'button', class: 'b pri', disabled: !t, onclick: () => save() }, 'Save')); };
+const zoomItems = (): MenuItem[] => { const z = app.cur!.zoom; return [...[0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4].map((v) => ({ label: `${v * 100}%`, on: Math.abs(z - v) < 0.005, run: () => setZoom(v) })), '-', { label: 'Fit width', key: `${C}2`, run: () => fit('width') }, { label: 'Fit page', key: `${C}0`, run: () => fit('page') }]; };
+const drawActions = () => {
+  const t = app.cur, off = { disabled: !t }, none = { disabled: !text && !t?.sel.items.length }, bar = $('#actions');
+  const named = (ic: string, name: string, key: string, on: () => unknown, p = {}) => h('button', { type: 'button', class: 'tx', title: key ? `${name} (${key})` : name, 'aria-label': name, onclick: () => void on(), ...p }, icon(ic), h('span', null, name));
+  const x = bar.scrollLeft;
+  redraw(bar,
+    named('new', 'New', '', newDoc), named('open', 'Open', `${C}O`, open), named('save', 'Save', `${C}S`, () => save(), off), named('print', 'Print', `${C}P`, print, off), h('hr'),
+    btn('rotl', `Undo (${C}Z)`, () => history('undo'), { disabled: !t?.info.canUndo && !text }), btn('rotr', `Redo (${C}${S}Z)`, () => history('redo'), { disabled: !t?.info.canRedo && !text }), h('hr'),
+    btn('cut', `Cut (${C}X)`, () => clip(true), none), btn('copy', `Copy (${C}C)`, () => clip(false), none), btn('paste', `Paste (${C}V)`, pasteAny, off), btn('trash', 'Delete (Del)', erase, { disabled: !text && !sel() }), h('hr'),
+    btn('zoomout', `Zoom out (${C}−)`, () => setZoom(app.cur!.zoom / 1.25), off),
+    h('button', { type: 'button', class: 'tx pc', title: 'Zoom level', 'aria-label': 'Zoom level', 'aria-haspopup': 'menu', disabled: !t, onclick: (e: MouseEvent) => { const r = (e.currentTarget as Element).getBoundingClientRect(); showMenu(zoomItems(), r.left, r.bottom + 2); } }, t ? `${Math.round(t.zoom * 100)}%` : '100%'),
+    btn('zoomin', `Zoom in (${C}+)`, () => setZoom(app.cur!.zoom * 1.25), off), btn('fitw', `Fit width (${C}2)`, () => fit('width'), off), btn('fitp', `Fit page (${C}0)`, () => fit('page'), off), h('hr'),
+    btn('search', `Find (${C}F)`, find, off), h('span', { class: 'grow' }), btn('sun', 'Switch light or dark theme', () => theme()));
+  bar.scrollLeft = x;
+};
 const drawChrome = () => {
   const t = app.cur;
   drawActions();
@@ -305,7 +350,7 @@ const drawChrome = () => {
   $('#tabs').replaceChildren(...app.tabs.map((x) => h('div', { class: `tab${x === t ? ' on' : ''}` }, h('button', { type: 'button', role: 'tab', 'aria-selected': String(x === t), title: x.name, onclick: async () => { if (x !== app.cur) { await endText(); show(x); } } }, (x.info.dirty ? '• ' : '') + x.name), btn('close', `Close ${x.name}`, () => closeTab(x)))));
 };
 on(['doc', 'tabs'], drawChrome);
-on(['text'], drawActions);
+on(['text', 'sel', 'zoom'], drawActions);
 const drawStatus = () => {
   const t = app.cur, st = $('#status');
   if (st.contains(document.activeElement) && document.activeElement?.tagName === 'INPUT' && (document.activeElement as HTMLInputElement).type === 'range') { const z = st.querySelector('.z') as HTMLInputElement | null; if (z && t) z.value = Math.round(t.zoom * 100) + '%'; return; }
@@ -313,7 +358,7 @@ const drawStatus = () => {
   const n = t.info.pages.length, pg = h('input', { value: String(t.page + 1), 'aria-label': 'Page number', inputmode: 'numeric', onchange: () => goPage(Math.max(0, Math.min(n - 1, (parseInt(pg.value, 10) || 1) - 1))) }), z = h('input', { class: 'z', value: Math.round(t.zoom * 100) + '%', 'aria-label': 'Zoom', onchange: () => setZoom((parseFloat(z.value) || 100) / 100) });
   for (const i of [pg, z]) i.addEventListener('keydown', (e) => { if (!e.ctrlKey && !e.metaKey) e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); i.blur(); toText(); } });
   redraw(st, btn('up', 'Previous page', () => goPage(Math.max(0, t.page - 1))), btn('down', 'Next page', () => goPage(Math.min(n - 1, t.page + 1))), h('span', null, 'Page'), pg, h('span', null, `of ${n}`), h('span', { class: 'grow' }, HINT[app.tool]),
-    h('button', { type: 'button', class: 'ib', style: 'width:auto;padding:0 8px', onclick: () => fit('width') }, 'Fit width'), h('button', { type: 'button', class: 'ib', style: 'width:auto;padding:0 8px', onclick: () => fit('page') }, 'Fit page'), h('input', { type: 'range', min: '-3', max: '4', step: '0.05', value: String(Math.log2(t.zoom)), 'aria-label': 'Zoom slider', oninput: (e: Event) => setZoom(2 ** +(e.target as HTMLInputElement).value), onchange: toText }), z);
+    h('input', { type: 'range', min: '-3', max: '4', step: '0.05', value: String(Math.log2(t.zoom)), 'aria-label': 'Zoom slider', oninput: (e: Event) => setZoom(2 ** +(e.target as HTMLInputElement).value), onchange: toText }), z);
 };
 const HINT: Record<Tool, string> = { select: 'Click to select. Drag to move. Double-click text to edit it, or an image to crop it.', text: 'Click text to edit it, or click an empty spot to add text.', hand: 'Drag to move around the page.', rect: 'Drag to draw a box. Hold Shift for a square.', ellipse: 'Drag to draw. Hold Shift for a circle.', line: 'Drag to draw. Hold Shift for straight angles.', arrow: 'Drag from the tail to the tip.', ink: 'Drag to draw freehand.', highlight: 'Drag across text to highlight it.', underline: 'Drag across text to underline it.', strike: 'Drag across text to strike it out.', note: 'Click where the note should go.', crop: 'Drag the handles, then choose Crop.' };
 on(['page', 'zoom', 'tabs', 'tool', 'doc'], drawStatus);
@@ -367,12 +412,8 @@ document.addEventListener('copy', (e) => { if (!typingNow() && app.cur?.sel.item
 document.addEventListener('cut', (e) => { if (!typingNow() && app.cur?.sel.items.length) { e.preventDefault(); void cut(); } });
 document.addEventListener('paste', (e) => {
   if (typingNow() || !app.cur) return;
-  const f = [...(e.clipboardData?.files ?? [])].find((x) => x.type.startsWith('image/')), s = (e.clipboardData?.getData('text/plain') ?? '').replace(/\r\n/g, '\n'); // Windows changes line breaks
   e.preventDefault();
-  if (f) void placeImage(f);
-  else if (clipText && (!s || s === clipText)) paste();
-  else if (s) { const t = app.cur; setTool('text'); void beginText(t.page, null, null, textSpot(t, t.page)).then(() => insert(s)); }
-  else if (clipText) paste();
+  put([...(e.clipboardData?.files ?? [])].find((x) => x.type.startsWith('image/')), (e.clipboardData?.getData('text/plain') ?? '').replace(/\r\n/g, '\n')); // Windows changes line breaks
 });
 let depth = 0;
 const files = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes('Files');
@@ -395,6 +436,7 @@ $('#scroll').addEventListener('contextmenu', (e) => { if (!app.cur || text) retu
 window.addEventListener('beforeunload', (e) => { if (app.tabs.some((t) => t.info.dirty) || text) e.preventDefault(); });
 (window as unknown as { launchQueue?: { setConsumer: (f: (p: { files: FileSystemFileHandle[] }) => void) => void } }).launchQueue?.setConsumer(async (p) => { for (const f of p.files) await openFile(await f.getFile(), f); });
 
+toolbar(store('toolbar') === '0');
 theme(store('theme') ?? 'dark');
 drawChrome(); drawStatus();
 if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});

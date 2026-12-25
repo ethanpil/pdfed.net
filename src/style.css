@@ -16,7 +16,13 @@ button:disabled{opacity:.4;cursor:default}
 .menubar button{padding:4px 9px;height:26px}
 .menubar button:hover,.menubar .open{background:var(--raise)}
 .title{flex:1;text-align:center;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.actions{display:flex;gap:4px;align-items:center}
+.actions{display:flex;align-items:center;gap:2px;flex:none;height:38px;padding:0 8px;background:var(--chrome);border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}
+.actions[hidden]{display:none}
+.actions hr{flex:none;width:1px;height:20px;border:0;background:var(--soft);margin:0 6px}
+.actions .ib{width:32px;height:30px}
+.actions .tx{display:flex;align-items:center;gap:6px;flex:none;height:30px;padding:0 9px;white-space:nowrap}
+.actions .tx:hover:not(:disabled){background:var(--raise)}
+.actions .pc{justify-content:center;width:58px;padding:0;font-variant-numeric:tabular-nums}
 .ib{display:grid;place-items:center;width:28px;height:26px;flex:none}
 .ib:hover:not(:disabled){background:var(--raise)}
 .ib.on{background:var(--acc);color:var(--accfg)}
@@ -142,5 +148,6 @@ dialog footer{display:flex;gap:8px;margin-top:16px}.grow{flex:1}
 #toast.show{opacity:1;transform:translate(-50%,0)}#toast.error{background:#a3261f}
 #drop{position:fixed;inset:0;background:#000a;display:none;place-items:center;z-index:90;font-size:22px;color:#fff;pointer-events:none}
 #drop.show{display:grid}
+@media (max-width:1100px){.actions .tx span{display:none}.actions .tx:not(.pc){padding:0 7px}}
 @media (max-width:900px){.pages{display:none}.dock{width:224px}.title{display:none}}
 @media (max-width:640px){.dock{display:none}.menubar .logo span{display:none}.menubar button{padding:4px 6px}}

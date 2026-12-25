@@ -12,9 +12,9 @@ const browser = await pw[kind].launch();
 let bad = 0;
 const ok = (n, v, x = '') => { if (!v) bad++; console.log(v ? 'ok  ' : 'FAIL', n, v ? '' : x); };
 /** A separate browser profile with the sample open, so the parts below can run side by side. */
-const start = async (init) => {
+const start = async (init, own = false) => {
 const srv = serve(), base = `http://localhost:${srv.address().port}/pdfed.net/`;
-const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 }, deviceScaleFactor: 1, acceptDownloads: true });
+const ctx = await (own ? await pw[kind].launch() : browser).newContext({ viewport: { width: 1360, height: 860 }, deviceScaleFactor: 1, acceptDownloads: true });
 const page = await ctx.newPage(), errs = [];
 page.on('pageerror', (e) => errs.push('pageerror ' + e.message));
 page.on('console', (m) => m.type() === 'error' && errs.push('console ' + m.text()));
@@ -371,5 +371,29 @@ await page.locator('.tab', { hasText: 't.pdf' }).locator('button').first().click
 ok('working on one file while another opens keeps them apart', [...(await listed()), ...second].join() === 'First file!,Second file', [await listed(), second]);
 clean('opening late', errs);
 };
-await Promise.all([text(), images(), shapes(), saving(), pages(), across(), panel(), late()].map((p) => p.catch((e) => ok('ran to the end', false, e.stack))));
+const toolbar = async () => {
+const { ctx, page, errs, snap, idle, spot, heading, objects, open, listed, menu } = await start(undefined, true); // the clipboard is shared within a browser
+await ctx.grantPermissions(['clipboard-read', 'clipboard-write']);
+const bar = (n) => page.locator('#actions').getByRole('button', { name: n }), zoom = async () => parseInt(await bar('Zoom level').innerText(), 10);
+const all = ['New', 'Open', 'Save', 'Print', 'Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Delete', 'Zoom out', 'Zoom in', 'Fit width', 'Fit page', 'Find'];
+ok('the toolbar has the usual buttons', (await Promise.all(all.map((n) => bar(n).first().count()))).every((n) => n === 1));
+ok('buttons without a purpose are off', (await bar('Cut').isDisabled()) && (await bar('Undo').isDisabled()) && !(await bar('Save').isDisabled()));
+const z = await zoom(); await bar('Zoom in').click(); await idle(); ok('zooms in', (await zoom()) > z, await zoom());
+await bar('Zoom out').click(); await idle(); ok('zooms out', Math.abs((await zoom()) - z) <= 1, await zoom());
+await bar('Zoom level').click(); await menu('150%'); ok('a zoom level can be picked', (await zoom()) === 150, await zoom());
+await bar('Fit page').click(); await idle(500);
+// Copy, cut, paste and delete, for objects and for words
+const n = await objects(), first = page.locator('#panel .ob', { hasText: 'A small kitchen' });
+await first.click(); await idle(); await bar('Copy').click(); await idle(400); await bar('Paste').click(); await idle(800);
+ok('copies and pastes an object', (await objects()) === n + 1, await objects());
+await bar('Cut').click(); await idle(700); ok('cuts it', (await objects()) === n, await objects());
+await bar('Paste').click(); await idle(800); await bar('Delete').click(); await idle(700); ok('deletes it', (await objects()) === n, await objects());
+await open(words('Cut these words', 500)); await page.mouse.dblclick(...(await spot(130, 285))); await idle(700);
+await page.keyboard.press('Control+a'); await bar('Cut').click(); await idle(500); await page.keyboard.type('Now '); await bar('Paste').click(); await idle(600); await page.keyboard.type('!'); await idle(300); await page.keyboard.press('Escape'); await idle(700);
+ok('works on words while editing text', (await listed()).join() === 'Now Cut these words!', await listed());
+await page.locator('[data-m="View"]').click(); await menu('Toolbar'); ok('the toolbar can be hidden', !(await page.locator('#actions').isVisible())); await page.locator('[data-m="View"]').click(); await menu('Toolbar');
+await page.setViewportSize({ width: 760, height: 700 }); await idle(400); await snap('18-narrow'); ok('the page doesn’t scroll sideways in a small window', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+clean('toolbar', errs); await ctx.browser().close();
+};
+await Promise.all([toolbar(), text(), images(), shapes(), saving(), pages(), across(), panel(), late()].map((p) => p.catch((e) => ok('ran to the end', false, e.stack))));
 await browser.close(); console.log(bad ? `${bad} failed` : 'all passed'); process.exit(bad ? 1 : 0);
