@@ -820,18 +820,24 @@ export class Engine {
 
   // ---- reading
   /** All text in paint order, with what is inside groups where the group is. */
-  private readBlocks(s: DocState, q: Parsed, M: Mat, depth = 0): ReadBlock[] {
+  private readBlocks(s: DocState, q: Parsed, seen = new Map<Stream, ReadBlock[]>(), left = { n: 20000 }, depth = 0): ReadBlock[] {
     const away = this.away(s, q), xo = s.doc.dict(q.res?.get('XObject'));
     return q.items.flatMap((it) => {
       const o = q.c.objs[it.objs[0]];
       if (away(o)) return [];
-      if (it.block) return it.block.chars.length && it.block.lines.length ? [placed({ m: it.block.m, chars: it.block.chars.map((c) => c.u), lines: it.block.lines }, M)] : [];
+      if (it.block) return it.block.chars.length && it.block.lines.length ? [placed({ m: it.block.m, chars: it.block.chars.map((c) => c.u), lines: it.block.lines }, IDENT)] : [];
       const f = o.type === 'form' && depth < 6 ? s.doc.get(xo?.get(o.name!)) : null;
-      if (!(f instanceof Stream)) return [];
+      if (!(f instanceof Stream) || left.n <= 0) return [];
+      // A symbol can be drawn thousands of times, so what it says is only looked up once.
+      const put = (bs: ReadBlock[]) => { const all = bs.slice(0, left.n); left.n -= all.length; return all.map((b) => placed(b, o.st.ctm)); }, was = seen.get(f);
+      if (was) return put(was);
+      seen.set(f, []);
       try {
         const mt = s.doc.nums(f.dict.get('Matrix')), bb = s.doc.nums(f.dict.get('BBox')), res = s.doc.dict(f.dict.get('Resources')) ?? q.res;
         const c = parseContent(s.doc, s.doc.data(f), res, bb.length === 4 ? bboxOf([[bb[0], bb[1]], [bb[2], bb[3]]]) : [-1e6, -1e6, 1e6, 1e6]);
-        return this.readBlocks(s, { rev: 0, c, items: itemsOf(c, false), res }, mul(mul(mt.length === 6 ? (mt as unknown as Mat) : IDENT, o.st.ctm), M), depth + 1);
+        const bs = this.readBlocks(s, { rev: 0, c, items: itemsOf(c, false), res }, seen, left, depth + 1).map((b) => placed(b, mt.length === 6 ? (mt as unknown as Mat) : IDENT));
+        seen.set(f, bs);
+        return put(bs);
       } catch { return []; }
     });
   }
@@ -839,7 +845,7 @@ export class Engine {
     const s = this.ds(id), page = this.indexOf(id, pid), rev = s.rev.get(pid) ?? 0, hit = s.read.get(pid);
     if (hit?.rev === rev) return hit;
     let r: ReadPage = { rev, blocks: [] };
-    try { r = { rev, blocks: this.readBlocks(s, this.parse(s, page), IDENT) }; } catch { /* a damaged page has nothing to read */ }
+    try { r = { rev, blocks: this.readBlocks(s, this.parse(s, page)) }; } catch { /* a damaged page has nothing to read */ }
     s.read.delete(pid); s.read.set(pid, r);
     if (s.read.size > 12) s.read.delete(s.read.keys().next().value!);
     return r;

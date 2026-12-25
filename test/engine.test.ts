@@ -934,3 +934,12 @@ test('text can be read across pages, table rows and groups', async () => {
   e.undo(id);
   expect(e.comments(id)).toEqual([]);
 });
+
+test('a group drawn very often is read once', async () => {
+  const e = await makeEngine(), F = '/Font<</F <</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>';
+  const { id } = e.open(file('q 1 0 0 1 5 5 cm /X Do Q '.repeat(30000), form('BT /F 12 Tf 10 10 Td (Tree) Tj ET ' + '0 0 m 9 9 l S '.repeat(300)), F)), at = performance.now();
+  const { blocks } = e.read(id, e.info(id).pages[0].id);
+  expect(blocks.length).toBe(20000);
+  expect(blocks[7].m.slice(4)).toEqual([15, 15]);
+  expect(performance.now() - at).toBeLessThan(4000);
+});

@@ -53,10 +53,15 @@ const quadsOf = (blocks: ReadBlock[], a: { b: number; c: number }, z: { b: numbe
 export let picked: { t: Tab; a: Pos; b: Pos; text: string | null } | null = null;
 const before = (t: Tab, a: Pos, b: Pos) => { const i = pageNo(t, a.pid) - pageNo(t, b.pid); return i ? i < 0 : a.b !== b.b ? a.b < b.b : a.c <= b.c; };
 export const unpickText = () => { if (picked) { picked = null; emit('sel'); overlay(); } };
+const fetchWords = (x: NonNullable<typeof picked>) => {
+  const revs = x.t.info.pages.map((p) => `${p.id}:${p.rev}`).join();
+  x.text = null;
+  void api.textBetween(x.t.info.id, x.a, x.b).then((s) => { if (revs === x.t.info.pages.map((p) => `${p.id}:${p.rev}`).join()) x.text = s; }, () => {});
+};
 const settlePick = () => {
   const x = picked;
   emit('sel');
-  if (x) void api.textBetween(x.t.info.id, x.a, x.b).then((s) => { x.text = s; }, () => {});
+  if (x) fetchWords(x);
 };
 extras.push((t, e) => {
   const x = picked;
@@ -128,7 +133,8 @@ on(['tool'], () => {
 on(['doc', 'tabs'], () => {
   const x = picked;
   if (!x) return;
-  if (x.t !== app.cur || pageNo(x.t, x.a.pid) < 0 || pageNo(x.t, x.b.pid) < 0) { unpickText(); return; }
+  if (x.t !== app.cur || pageNo(x.t, x.a.pid) < 0 || pageNo(x.t, x.b.pid) < 0 || !before(x.t, x.a, x.b)) { unpickText(); return; }
+  fetchWords(x);
   // Marks leave the words as they are, other edits may not.
   for (const p of [x.a, x.b]) {
     const was = words(x.t, p.pid)?.blocks[p.b]?.chars.join('');
