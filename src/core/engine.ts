@@ -6,11 +6,12 @@ import { addAnnot, listAnnots, removeAnnots, shapeOps, updateAnnot, type AnnotIn
 import { isClipped, layersAt, parseContent, type Content, type PObj, type RGB } from './content';
 import { angleOf, cleaned, emitItem, emitObj, frameOf, importer, inherited, inlineContent, itemBox, itemsOf, pageBoxOf, pageData, PageEdit, paintOp, rewrite, type Item, type Over } from './edit';
 import { FAMILIES, faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
-import { apply, fromView, graphemes, IDENT, intersect, mul, quads, toView, union, type Box, type Mat } from './geom';
+import { apply, bboxOf, fromView, graphemes, IDENT, intersect, mul, quads, toView, union, type Box, type Mat } from './geom';
 import { addLayer, dropWording, hider, importPages, isHider, layerOf, layers, newPage, pageRefs, rotationOf, setLayers, setPages, switchedOff, trimPages, type LayerInfo } from './pages';
+import { placed, wording, type Pos, type ReadBlock, type ReadPage } from './read';
 import { addStyle, fallbackFace, layout, loosen, makeChar, plain, standIns, writeBlock, type Align, type Block, type Ch, type Style } from './text';
 
-export type { Align };
+export type { Align, Pos, ReadBlock, ReadPage };
 export type PageInfo = { id: number; rev: number; box: Box; rot: number };
 export type DocInfo = { id: number; pages: PageInfo[]; canUndo: boolean; canRedo: boolean; layers: LayerInfo[]; dirty: boolean; signed: boolean; wasEncrypted: boolean };
 export type TextStyle = { family: string; bold: boolean; italic: boolean; under: boolean; size: number; rgb: RGB; label: string };
@@ -47,6 +48,7 @@ class DocState {
   form = 0; formInfo = 0;
   open = new Map<number, number>();
   parsed = new Map<number, Parsed>();
+  read = new Map<number, ReadPage>();
   single = false;
   savedVi = 0;
   signed = false; wasEncrypted = false;
@@ -271,7 +273,7 @@ export class Engine {
     const fonts = fd ? [...fd.keys()].filter((k) => q.c.fonts.has(k)).map((k) => ({ res: k, name: q.c.fonts.get(k)!.name })) : [];
     return { rev, items, annots, fonts };
   }
-  setSingleLines(id: number, v: boolean) { const s = this.ds(id); s.single = v; s.parsed.clear(); this.bump(s, null); return this.info(s); }
+  setSingleLines(id: number, v: boolean) { const s = this.ds(id); s.single = v; s.parsed.clear(); s.read.clear(); this.bump(s, null); return this.info(s); }
 
   // ---- transactions
   private bump(s: DocState, ids: number[] | null) { for (const n of ids ?? s.pages.map((r) => r.num)) s.rev.set(n, ++s.tick); }
@@ -814,6 +816,45 @@ export class Engine {
     // Lines of text can group differently once some of them are hidden, and then the old numbers mean nothing.
     const gone = new Set(hide ? items : []), same = this.parse(s, page).items.length === now.length;
     return { ...r, sel: same ? { page, items: sel.filter((i) => !gone.has(i)) } : hide ? { page, items: [] } : r.sel };
+  }
+
+  // ---- reading
+  /** All text in paint order, with what is inside groups where the group is. */
+  private readBlocks(s: DocState, q: Parsed, M: Mat, depth = 0): ReadBlock[] {
+    const away = this.away(s, q), xo = s.doc.dict(q.res?.get('XObject'));
+    return q.items.flatMap((it) => {
+      const o = q.c.objs[it.objs[0]];
+      if (away(o)) return [];
+      if (it.block) return it.block.chars.length && it.block.lines.length ? [placed({ m: it.block.m, chars: it.block.chars.map((c) => c.u), lines: it.block.lines }, M)] : [];
+      const f = o.type === 'form' && depth < 6 ? s.doc.get(xo?.get(o.name!)) : null;
+      if (!(f instanceof Stream)) return [];
+      try {
+        const mt = s.doc.nums(f.dict.get('Matrix')), bb = s.doc.nums(f.dict.get('BBox')), res = s.doc.dict(f.dict.get('Resources')) ?? q.res;
+        const c = parseContent(s.doc, s.doc.data(f), res, bb.length === 4 ? bboxOf([[bb[0], bb[1]], [bb[2], bb[3]]]) : [-1e6, -1e6, 1e6, 1e6]);
+        return this.readBlocks(s, { rev: 0, c, items: itemsOf(c, false), res }, mul(mul(mt.length === 6 ? (mt as unknown as Mat) : IDENT, o.st.ctm), M), depth + 1);
+      } catch { return []; }
+    });
+  }
+  read(id: number, pid: number): ReadPage {
+    const s = this.ds(id), page = this.indexOf(id, pid), rev = s.rev.get(pid) ?? 0, hit = s.read.get(pid);
+    if (hit?.rev === rev) return hit;
+    let r: ReadPage = { rev, blocks: [] };
+    try { r = { rev, blocks: this.readBlocks(s, this.parse(s, page), IDENT) }; } catch { /* a damaged page has nothing to read */ }
+    s.read.delete(pid); s.read.set(pid, r);
+    if (s.read.size > 12) s.read.delete(s.read.keys().next().value!);
+    return r;
+  }
+  /** What is written from `a` up to `b`, which can be on different pages. */
+  textBetween(id: number, a: Pos, b: Pos): string {
+    const s = this.ds(id), i = this.indexOf(id, a.pid), j = this.indexOf(id, b.pid);
+    return wording(s.pages.slice(i, j + 1).map((r) => ({ blocks: this.read(id, r.num).blocks, from: r.num === a.pid ? a : undefined, to: r.num === b.pid ? b : undefined })));
+  }
+  /** Marks text on one or more pages in one step. */
+  markText(id: number, a: Pos, b: Pos, spec: Omit<AnnotSpec, 'geo'>): EditResult {
+    const s = this.ds(id), i = this.indexOf(id, a.pid), j = this.indexOf(id, b.pid), on = s.pages.slice(i, j + 1);
+    const marks = on.map((r) => { const { blocks } = this.read(id, r.num); return { r, geo: blocks.flatMap((x, n) => (r.num === a.pid && n < a.b) || (r.num === b.pid && n > b.b) ? [] : quads(x, r.num === a.pid && n === a.b ? a.c : 0, r.num === b.pid && n === b.b ? b.c : Infinity)) }; }).filter((m) => m.geo.length);
+    if (!marks.length) return { info: this.info(s) };
+    return this.tx(s, marks.map((m) => m.r.num), () => { for (const { r, geo } of marks) { const pe = new PageEdit(s.doc, r, s.embeds); addAnnot(s.doc, pe.page, r, { ...spec, geo }); } });
   }
 
   // ---- search, metadata and saving

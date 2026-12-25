@@ -6,6 +6,7 @@ import { cmd, register } from './commands';
 import { $, btn, closeMenu, dialog, field, h, icon, menuOpen, redraw, showMenu, toast, type MenuItem } from './dom';
 import { readImage } from './images';
 import { pickedPages, toolKeys } from './panels';
+import { markPicked, pickAll, picked, pickedWords, unpickText } from './pick';
 import { api, idleApi, PasswordError } from './rpc';
 import { applyT, beginText, confirmCrop, crop, cropSelected, endCrop, endText, fit, goPage, insert, overlay, pageSize, pickedText, reveal, rotateBy, selBox, selectAt, setFinds, setTool, setZoom, showSel, showTab, spot, startCrop, text, textSpot, toText } from './view';
 
@@ -145,8 +146,15 @@ const copy = async () => { const t = app.cur; await busy(); if (!t?.sel.items.le
 const cut = async () => { const t = app.cur; showSel(); if (t && (await copy())) void edit((d) => api.remove(d.info.id, t.sel.page, t.sel.items, [])); };
 /** Onto the page in view, also when what was copied is still selected on another one. */
 const paste = () => { const t = app.cur; if (!t) return; const on = t.info.pages[t.page].id; if (app.tool !== 'select') setTool('select'); void edit((d) => { const p = pageNo(d, on); return api.paste(d.info.id, p < 0 ? d.page : p); }); };
+/** Copies the text that is selected for reading. */
+const copyText = async () => {
+  const v = await pickedWords();
+  if (!v) { toast('There is no text to copy here. If this is a scan, its words are part of the picture.'); return; }
+  try { await navigator.clipboard.writeText(v); stale = false; toast('Copied.'); } catch { toast(`Your browser didn’t allow that. Press ${C}C instead.`, 'error'); }
+};
 /** Cut or copy from the toolbar and the Edit menu, which also work on the words picked while editing text. */
 const clip = async (away: boolean) => {
+  if (picked && !text) return copyText();
   if (!text) return void (await (away ? cut() : copy()));
   const v = pickedText();
   if (!v) return;
@@ -193,7 +201,7 @@ const showAll = async () => { await endText(); void edit(async (d) => {
   return api.setHidden(d.info.id, page, off, false, off);
 }); };
 const allOff = () => { const t = app.cur, c = t && cached(t, t.sel.page); return !!t?.sel.items.length && !!c && t.sel.items.every((i) => c.items[i]?.off); };
-const selectAll = async () => { const t = app.cur; if (!t) return; await endText(); if (app.tool !== 'select') setTool('select'); const c = await settled(t, () => t.page); if (c) { t.sel = { page: t.page, items: c.items.flatMap((o, i) => (o.hidden ? [] : [i])), annots: c.annots.map((a) => a.id) }; emit('sel'); } };
+const selectAll = async () => { const t = app.cur; if (!t) return; if (app.tool === 'read') return pickAll(); await endText(); if (app.tool !== 'select') setTool('select'); const c = await settled(t, () => t.page); if (c) { t.sel = { page: t.page, items: c.items.flatMap((o, i) => (o.hidden ? [] : [i])), annots: c.annots.map((a) => a.id) }; emit('sel'); } };
 const oneItem = (kind?: string) => { const t = app.cur; if (!t || t.sel.items.length !== 1 || t.sel.annots.length) return null; const o = cached(t, t.sel.page)?.items[t.sel.items[0]]; return o && (!kind || o.kind === kind) ? o : null; };
 /** The same once the page has been read again after an edit. */
 const ready = async (t: Tab, kind?: string) => (await getContent(t, t.sel.page)) && app.cur === t && oneItem(kind);
@@ -263,6 +271,7 @@ const insertItems = (): MenuItem[] => [{ label: 'Blank page', run: () => cmd('in
 register({
   front: () => arrange('front'), back: () => arrange('back'), forward: () => arrange('forward'), backward: () => arrange('backward'),
   delete: del, rotL: () => rot(-1), rotR: () => rot(1), addImage: async () => { if (!app.cur) return; for (const f of await pick(IMG, true)) await placeImage(f); }, loadFont,
+  copyText,
   hide: () => setShown(false), show: () => setShown(true), showAll,
   duplicate: () => { const t = app.cur; showSel(); if (t?.sel.items.length) void edit(async (d) => { await api.copy(d.info.id, t.sel.page, t.sel.items); return api.paste(d.info.id, t.sel.page); }); },
   replaceImage: async () => { const t = app.cur; if (!t?.sel.items.length) return; const [f] = await pick(IMG); if (f) try { const im = await readImage(f); void edit(async () => { const { page, items: [i] } = t.sel; return i === undefined ? null : api.addImage(t.info.id, page, im, [1, 0, 0, 1, 0, 0], i); }); } catch (e) { toast((e as Error).message, 'error'); } },
@@ -331,8 +340,9 @@ const objectMenu = (): MenuItem[] => { const t = app.cur, off = !t?.sel.items.le
   { label: 'Bring to front', key: `${S}${C}]`, run: () => arrange('front'), off }, { label: 'Bring forward', key: `${C}]`, run: () => arrange('forward'), off }, { label: 'Send backward', key: `${C}[`, run: () => arrange('backward'), off }, { label: 'Send to back', key: `${S}${C}[`, run: () => arrange('back'), off }, '-',
   { label: 'Rotate right 90°', run: () => rot(1), off: any }, { label: 'Rotate left 90°', run: () => rot(-1), off: any }, '-',
   allOff() ? { label: 'Show', run: () => setShown(true) } : { label: 'Hide', key: `${C}3`, run: () => setShown(false), off }, { label: 'Show all on this page', key: `${C}${A}3`, run: showAll, off: !t }, '-',
-  { label: 'Cut', key: `${C}X`, run: () => clip(true), off: off && !text }, { label: 'Copy', key: `${C}C`, run: () => clip(false), off: off && !text }, { label: 'Paste', key: `${C}V`, run: pasteAny, off: !t }, { label: 'Duplicate', key: `${C}D`, run: () => cmd('duplicate'), off }, { label: 'Delete', key: 'Del', run: erase, off: any && !text }]; };
-const keysDialog = () => dialog('Keyboard shortcuts', [h('div', { class: 'keys' }, ...([['Select', 'V'], ['Text', 'T'], ['Hand (or hold Space)', 'H'], ['Rectangle', 'R'], ['Ellipse', 'O'], ['Line', 'L'], ['Arrow', 'A'], ['Pen', 'P'], ['Highlight', 'K'], ['Underline', 'U'], ['Strikethrough', 'S'], ['Sticky note', 'N'], ['Add image', 'I'], ['Crop', 'C'], ['Undo', `${C}Z`], ['Redo', `${C}${S}Z`], ['Save', `${C}S`], ['Find', `${C}F`], ['Bring forward', `${C}]`], ['Send backward', `${C}[`], ['Hide', `${C}3`], ['Show all on this page', `${C}${A}3`], ['Nudge', 'Arrow keys'], ['Nudge 10 points', 'Shift+arrows'], ['Duplicate while moving', 'Alt+drag'], ['Move in a straight line', 'Shift+drag'], ['Turn off snapping', `${C}drag`], ['Zoom', `${C}scroll`]] as const).map(([a, b]) => h('div', null, a, h('kbd', null, b))))], 'Close', { wide: true, only: true });
+  { label: 'Cut', key: `${C}X`, run: () => clip(true), off: off && !text }, { label: 'Copy', key: `${C}C`, run: () => clip(false), off: off && !text && !picked }, { label: 'Paste', key: `${C}V`, run: pasteAny, off: !t }, { label: 'Duplicate', key: `${C}D`, run: () => cmd('duplicate'), off }, { label: 'Delete', key: 'Del', run: erase, off: any && !text }]; };
+const textMenu = (): MenuItem[] => [{ label: 'Copy', key: `${C}C`, run: copyText, off: !picked }, '-', { label: 'Highlight', run: () => markPicked('highlight'), off: !picked }, { label: 'Underline', run: () => markPicked('underline'), off: !picked }, { label: 'Strike out', run: () => markPicked('strike'), off: !picked }, '-', { label: 'Select all text', key: `${C}A`, run: pickAll }];
+const keysDialog = () => dialog('Keyboard shortcuts', [h('div', { class: 'keys' }, ...([['Select', 'V'], ['Text', 'T'], ['Select text to copy', 'X'], ['Hand (or hold Space)', 'H'], ['Rectangle', 'R'], ['Ellipse', 'O'], ['Line', 'L'], ['Arrow', 'A'], ['Pen', 'P'], ['Highlight', 'K'], ['Underline', 'U'], ['Strikethrough', 'S'], ['Sticky note', 'N'], ['Add image', 'I'], ['Crop', 'C'], ['Undo', `${C}Z`], ['Redo', `${C}${S}Z`], ['Save', `${C}S`], ['Find', `${C}F`], ['Bring forward', `${C}]`], ['Send backward', `${C}[`], ['Hide', `${C}3`], ['Show all on this page', `${C}${A}3`], ['Nudge', 'Arrow keys'], ['Nudge 10 points', 'Shift+arrows'], ['Duplicate while moving', 'Alt+drag'], ['Move in a straight line', 'Shift+drag'], ['Turn off snapping', `${C}drag`], ['Zoom', `${C}scroll`]] as const).map(([a, b]) => h('div', null, a, h('kbd', null, b))))], 'Close', { wide: true, only: true });
 const about = () => dialog('About PDFed', [h('p', null, 'PDFed edits PDFs entirely inside your browser. Files are never uploaded: there is no server, no account and no tracking, and it keeps working offline after your first visit.'), h('p', null, 'Built with PDFium, the PDF engine used in Chrome, and open fonts under the SIL Open Font License.')], 'Close', { only: true });
 const toolbar = (hide: boolean) => { $('#actions').hidden = hide; store('toolbar', hide ? '0' : '1'); };
 const theme = (v?: string) => { const l = v ? v === 'light' : !document.documentElement.classList.contains('light'); document.documentElement.classList.toggle('light', l); store('theme', l ? 'light' : 'dark'); drawActions(); };
@@ -352,13 +362,13 @@ for (const n of names) bar.append(h('button', { type: 'button', 'data-m': n, 'ar
 
 const zoomItems = (): MenuItem[] => { const z = app.cur!.zoom; return [...[0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4].map((v) => ({ label: `${v * 100}%`, on: Math.abs(z - v) < 0.005, run: () => setZoom(v) })), '-', { label: 'Fit width', key: `${C}2`, run: () => fit('width') }, { label: 'Fit page', key: `${C}0`, run: () => fit('page') }]; };
 const drawActions = () => {
-  const t = app.cur, off = { disabled: !t }, none = { disabled: !text && !t?.sel.items.length }, bar = $('#actions');
+  const t = app.cur, off = { disabled: !t }, none = { disabled: !text && !t?.sel.items.length }, some = { disabled: none.disabled && !picked }, bar = $('#actions');
   const named = (ic: string, name: string, key: string, on: () => unknown, p = {}) => h('button', { type: 'button', class: 'tx', title: key ? `${name} (${key})` : name, 'aria-label': name, onclick: () => void on(), ...p }, icon(ic), h('span', null, name));
   const x = bar.scrollLeft;
   redraw(bar,
     named('new', 'New', '', newDoc), named('open', 'Open', `${C}O`, open), named('save', 'Save', `${C}S`, () => save(), off), named('print', 'Print', `${C}P`, print, off), h('hr'),
     btn('rotl', `Undo (${C}Z)`, () => history('undo'), { disabled: !t?.info.canUndo && !text }), btn('rotr', `Redo (${C}${S}Z)`, () => history('redo'), { disabled: !t?.info.canRedo && !text }), h('hr'),
-    btn('cut', `Cut (${C}X)`, () => clip(true), none), btn('copy', `Copy (${C}C)`, () => clip(false), none), btn('paste', `Paste (${C}V)`, pasteAny, off), btn('trash', 'Delete (Del)', erase, { disabled: !text && !sel() }), h('hr'),
+    btn('cut', `Cut (${C}X)`, () => clip(true), none), btn('copy', `Copy (${C}C)`, () => clip(false), some), btn('paste', `Paste (${C}V)`, pasteAny, off), btn('trash', 'Delete (Del)', erase, { disabled: !text && !sel() }), h('hr'),
     btn('zoomout', `Zoom out (${C}−)`, () => setZoom(app.cur!.zoom / 1.25), off),
     h('button', { type: 'button', class: 'tx pc', title: 'Zoom level', 'aria-label': 'Zoom level', 'aria-haspopup': 'menu', disabled: !t, onclick: (e: MouseEvent) => { const r = (e.currentTarget as Element).getBoundingClientRect(); showMenu(zoomItems(), r.left, r.bottom + 2); } }, t ? `${Math.round(t.zoom * 100)}%` : '100%'),
     btn('zoomin', `Zoom in (${C}+)`, () => setZoom(app.cur!.zoom * 1.25), off), btn('fitw', `Fit width (${C}2)`, () => fit('width'), off), btn('fitp', `Fit page (${C}0)`, () => fit('page'), off), h('hr'),
@@ -384,7 +394,7 @@ const drawStatus = () => {
   redraw(st, btn('up', 'Previous page', () => goPage(Math.max(0, t.page - 1))), btn('down', 'Next page', () => goPage(Math.min(n - 1, t.page + 1))), h('span', null, 'Page'), pg, h('span', null, `of ${n}`), h('span', { class: 'grow' }, HINT[app.tool]),
     h('input', { type: 'range', min: '-3', max: '4', step: '0.05', value: String(Math.log2(t.zoom)), 'aria-label': 'Zoom slider', oninput: (e: Event) => setZoom(2 ** +(e.target as HTMLInputElement).value), onchange: toText }), z);
 };
-const HINT: Record<Tool, string> = { select: 'Click to select. Drag to move. Double-click text to edit it, or an image to crop it.', text: 'Click text to edit it, or click an empty spot to add text.', hand: 'Drag to move around the page.', rect: 'Drag to draw a box. Hold Shift for a square.', ellipse: 'Drag to draw. Hold Shift for a circle.', line: 'Drag to draw. Hold Shift for straight angles.', arrow: 'Drag from the tail to the tip.', ink: 'Drag to draw freehand.', highlight: 'Drag across text to highlight it.', underline: 'Drag across text to underline it.', strike: 'Drag across text to strike it out.', note: 'Click where the note should go.', crop: 'Drag the handles, then choose Crop.' };
+const HINT: Record<Tool, string> = { read: 'Drag across text to select it, then copy or mark it.', select: 'Click to select. Drag to move. Double-click text to edit it, or an image to crop it.', text: 'Click text to edit it, or click an empty spot to add text.', hand: 'Drag to move around the page.', rect: 'Drag to draw a box. Hold Shift for a square.', ellipse: 'Drag to draw. Hold Shift for a circle.', line: 'Drag to draw. Hold Shift for straight angles.', arrow: 'Drag from the tail to the tip.', ink: 'Drag to draw freehand.', highlight: 'Drag across text to highlight it.', underline: 'Drag across text to underline it.', strike: 'Drag across text to strike it out.', note: 'Click where the note should go.', crop: 'Drag the handles, then choose Crop.' };
 on(['page', 'zoom', 'tabs', 'tool', 'doc'], drawStatus);
 
 $('#welcome').append(h('div', { class: 'wel' }, h('h1', null, 'Edit any PDF, right here in your browser'), h('p', null, 'Change text, move objects, swap images, draw, comment and rearrange pages. Files are opened on this computer and never uploaded.'),
@@ -419,7 +429,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (typing || !t || e.altKey) return;
   if (text && !tg.closest('button')) { if (e.key === 'Escape') void endText(); else toText(); return; }
-  if (e.key === 'Escape') { if (crop) { endCrop(); setTool('select'); } else if (app.tool !== 'select') setTool('select'); else void Promise.resolve(busy()).then(() => { t.sel = noSel(t.page); emit('sel'); }); return; }
+  if (e.key === 'Escape') { if (picked) unpickText(); else if (crop) { endCrop(); setTool('select'); } else if (app.tool !== 'select') setTool('select'); else void Promise.resolve(busy()).then(() => { t.sel = noSel(t.page); emit('sel'); }); return; }
   if (e.key === 'Enter' && crop && !tg.closest('button')) return run(confirmCrop);
   if (e.key === 'Enter' && oneItem('text') && !tg.closest('button')) return run(() => cmd('editText'));
   if ((e.key === 'Delete' || e.key === 'Backspace') && sel()) return run(del);
@@ -434,6 +444,11 @@ window.addEventListener('keydown', (e) => {
   if (tool && !e.shiftKey) run(() => setTool(tool));
 });
 const typingNow = () => !!document.activeElement?.closest('input,textarea,select,dialog');
+document.addEventListener('copy', (e) => {
+  if (typingNow() || !picked) return;
+  e.preventDefault();
+  if (picked.text) { e.clipboardData!.setData('text/plain', picked.text); stale = false; } else void copyText();
+});
 document.addEventListener('copy', (e) => { if (!typingNow() && app.cur?.sel.items.length) { e.preventDefault(); void copy(); } });
 document.addEventListener('cut', (e) => { if (!typingNow() && app.cur?.sel.items.length) { e.preventDefault(); void cut(); } });
 document.addEventListener('paste', (e) => {
@@ -458,7 +473,7 @@ window.addEventListener('drop', async (e) => {
     else toast(app.cur ? `${f.name} isn’t a PDF or an image.` : 'Drop a PDF to open it.', 'error');
   }
 });
-$('#scroll').addEventListener('contextmenu', (e) => { if (!app.cur || text) return; e.preventDefault(); void selectAt(e).then(() => setTimeout(() => cmd('context', e))); });
+$('#scroll').addEventListener('contextmenu', (e) => { if (!app.cur || text) return; e.preventDefault(); if (app.tool === 'read') { showMenu(textMenu(), e.clientX, e.clientY); return; } void selectAt(e).then(() => setTimeout(() => cmd('context', e))); });
 window.addEventListener('beforeunload', (e) => { if (app.tabs.some((t) => t.info.dirty) || text) e.preventDefault(); });
 (window as unknown as { launchQueue?: { setConsumer: (f: (p: { files: FileSystemFileHandle[] }) => void) => void } }).launchQueue?.setConsumer(async (p) => { for (const f of p.files) await openFile(await f.getFile(), f); });
 

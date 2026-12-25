@@ -1,7 +1,7 @@
 import type { AnnotSpec } from '../core/annots';
 import type { Bitmap, ItemInfo, PageContent, Region, TextOp, TextState, TextStyle } from '../core/engine';
 import { apply, boxMat, fromView, graphemes, IDENT, inv, mul, quads, toView, turn, union, viewPt, within, type Box, type Mat } from '../core/geom';
-import { app, busy, cached, edit, emit, getContent, noSel, on, pageNo, settle, settled, type Tab } from './app';
+import { app, busy, cached, edit, emit, getContent, noSel, on, pageNo, settle, settled, type Tab, type Tool } from './app';
 import { $, btn, h, hex, s, toast } from './dom';
 import { api, renderApi } from './rpc';
 
@@ -9,18 +9,18 @@ const PT = 96 / 72, GAP = 18, MAXPX = 14e6;
 const scroll = $('#scroll'), content = $('#content'), float = $('#float');
 const dpr = () => Math.min(3, devicePixelRatio || 1);
 
-type PageEl = {
+export type PageEl = {
   i: number; id: number; div: HTMLDivElement; base: HTMLCanvasElement; detail: HTMLCanvasElement; lift: HTMLDivElement; ov: SVGSVGElement; g: SVGGElement;
   shown: string; asked: string; dshown: string; dasked: string; job?: { cancel: () => void }; djob?: { cancel: () => void }; hold: number;
 };
-const live = new Map<number, PageEl>();
+export const live = new Map<number, PageEl>();
 let tops: number[] = [], heights: number[] = [], widths: number[] = [], total = 0, wide = 0;
 
 export const pageSize = (t: Tab, i: number): [number, number] => {
   const { box: b, rot } = t.info.pages[i], w = b[2] - b[0], q = b[3] - b[1];
   return rot % 180 ? [q, w] : [w, q];
 };
-const k = () => (app.cur?.zoom ?? 1) * PT; // CSS pixels per point
+export const k = () => (app.cur?.zoom ?? 1) * PT; // CSS pixels per point
 /** User space to view space (points, top-left origin). */
 const viewMat = (t: Tab, i: number): Mat => {
   const { box, rot } = t.info.pages[i], o = viewPt(box, rot, 0, 0), x = viewPt(box, rot, 1, 0), y = viewPt(box, rot, 0, 1);
@@ -186,14 +186,15 @@ type Pt = [number, number];
 let hover: { page: number; item: number } | null = null;
 let marquee: { page: number; a: Pt; b: Pt } | null = null;
 let guides: { page: number; l: [number, number, number, number][] } | null = null;
-let draft: { page: number; el: SVGElement[] } | null = null;
+export let draft: { page: number; el: SVGElement[] } | null = null;
 let ghost: { page: number; T: Mat } | null = null;
 export let crop: { page: number; id: number; rev: number; item: number | null; box: Box; full: Box; /** Axes the boxes are measured along. */ F: Mat } | null = null;
 export let finds: { page: number; quads: number[][] }[] = [];
 let findCur = '';
+export const setDraft = (d: typeof draft) => { draft = d; overlay(); };
 export const setFinds = (f: typeof finds, cur: string) => { finds = f; findCur = cur; overlay(); };
 const poly = (p: number[][], cls: string) => s('polygon', { points: p.map((q) => q.join(',')).join(' '), class: cls });
-const qpoly = (q: number[], cls: string, p: Record<string, unknown> = {}) => { const e = poly([[q[0], q[1]], [q[2], q[3]], [q[6], q[7]], [q[4], q[5]]], cls); for (const x in p) e.setAttribute(x, String(p[x])); return e; };
+export const qpoly = (q: number[], cls: string, p: Record<string, unknown> = {}) => { const e = poly([[q[0], q[1]], [q[2], q[3]], [q[6], q[7]], [q[4], q[5]]], cls); for (const x in p) e.setAttribute(x, String(p[x])); return e; };
 const boxPts = (b: Box, T: Mat = IDENT) => [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]].map(([x, y]) => apply(T, x, y));
 export const selBox = (t: Tab, c: PageContent | null = cached(t, t.sel.page)): Box | null => {
   if (!c) return null;
@@ -247,6 +248,9 @@ const handlesFor = (t: Tab, c: PageContent): readonly string[] => {
   if (o?.kind === 'text') return ['nw', 'ne', 'se', 'sw', ...(o.m && (F !== IDENT || (Math.abs(o.m[1]) < 1e-3 && o.m[0] > 0 && !t.info.pages[t.sel.page].rot)) ? ['w', 'e'] : []), 'rot'];
   return b[2] - b[0] < 0.01 || b[3] - b[1] < 0.01 ? [...HANDLES] : [...HANDLES, 'rot'];
 };
+/** What other parts of the app draw on a page, and what their tools do when the button goes down. */
+export const extras: ((t: Tab, e: PageEl) => SVGElement[])[] = [];
+export const toolDown: Partial<Record<Tool, (ev: PointerEvent) => void>> = {};
 export const overlay = () => {
   const t = app.cur;
   if (!t) return;
@@ -273,6 +277,7 @@ export const overlay = () => {
         }
       }
     }
+    for (const f of extras) out.push(...f(t, e));
     if (guides?.page === e.i) for (const l of guides.l) out.push(s('line', { x1: l[0], y1: l[1], x2: l[2], y2: l[3], class: 'guide' }));
     if (marquee?.page === e.i) out.push(poly(boxPts([...marquee.a, ...marquee.b] as Box), 'mq'));
     if (draft?.page === e.i) out.push(...draft.el);
@@ -281,7 +286,7 @@ export const overlay = () => {
 };
 
 // ---- pointer helpers
-const pageAt = (ev: { clientX: number; clientY: number; target?: EventTarget | null }, strict = false): { e: PageEl; p: Pt } | null => {
+export const pageAt = (ev: { clientX: number; clientY: number; target?: EventTarget | null }, strict = false): { e: PageEl; p: Pt } | null => {
   const t = app.cur, hd = (ev.target as Element | null | undefined)?.closest?.('[data-h]');
   if (!t) return null;
   let best: PageEl | null = null, bd = Infinity;
@@ -292,7 +297,7 @@ const pageAt = (ev: { clientX: number; clientY: number; target?: EventTarget | n
   }
   return best && (!strict || bd <= 0) ? { e: best, p: ptIn(best, ev) } : null;
 };
-const ptIn = (e: PageEl, ev: { clientX: number; clientY: number }): Pt => {
+export const ptIn = (e: PageEl, ev: { clientX: number; clientY: number }): Pt => {
   const t = app.cur!, r = e.div.getBoundingClientRect(), { box, rot } = t.info.pages[e.i];
   return fromView(box, rot, (ev.clientX - r.left) / k(), (ev.clientY - r.top) / k());
 };
@@ -333,7 +338,7 @@ const hitAnnot = (c: PageContent, p: Pt): number | null => {
   return null;
 };
 /** Closest caret index to a point within a text block. */
-const caretAt = (b: { m?: Mat; lines?: TextState['lines'] }, p: Pt): number => {
+export const caretAt = (b: { m?: Mat; lines?: TextState['lines'] }, p: Pt): number => {
   const [u, v] = apply(inv(b.m!), p[0], p[1]);
   let best = b.lines![0], bd = Infinity;
   for (const l of b.lines!) { const d = v > l.v + l.asc ? v - l.v - l.asc : v < l.v + l.desc ? l.v + l.desc - v : 0; if (d < bd) { bd = d; best = l; } }
@@ -346,12 +351,12 @@ const caretAt = (b: { m?: Mat; lines?: TextState['lines'] }, p: Pt): number => {
 
 // ---- selection tool
 /** Whether a page was taken off the screen, because it's no longer in the file or too far away. */
-const gone = (e: PageEl) => live.get(e.id) !== e;
+export const gone = (e: PageEl) => live.get(e.id) !== e;
 /**
  * Follows the pointer over page `on` until it is released. If it already was, while the page was still busy, `past` is where, and all of it is done at once.
  * It counts as cancelled when another file comes to the front or the page goes away.
  */
-const drag = (ev: PointerEvent, on: PageEl | null, move: (e: PointerEvent) => void, up: (e: PointerEvent, cancelled: boolean) => void, past?: PointerEvent | null) => {
+export const drag = (ev: PointerEvent, on: PageEl | null, move: (e: PointerEvent) => void, up: (e: PointerEvent, cancelled: boolean) => void, past?: PointerEvent | null) => {
   const el = scroll, t = app.cur, over = () => app.cur !== t || (!!on && gone(on));
   let at = ev;
   const to = (e: PointerEvent) => { if (!over() && (e.clientX !== at.clientX || e.clientY !== at.clientY)) { at = e; move(e); } };
@@ -563,35 +568,6 @@ const drawDown = (ev: PointerEvent) => {
     }).then(() => { draft = null; if (tool !== 'ink') setTool('select'); overlay(); });
   });
 };
-const markDown = async (ev: PointerEvent) => {
-  const a = pageAt(ev), t = app.cur!;
-  if (!a) return;
-  const { e, p } = a, type = ({ highlight: 'Highlight', underline: 'Underline', strike: 'StrikeOut' } as Record<string, AnnotSpec['type']>)[app.tool];
-  let q = p, geo: number[][] = [];
-  const colr = app.tool === 'highlight' ? app.opts.mark : app.opts.line;
-  let c = cached(t, e.i);
-  if (!c) void getContent(t, e.i).then((x) => (c = x));
-  const calc = () => {
-    geo = [];
-    const bs = (c?.items ?? []).filter((o) => o.kind === 'text' && o.lines?.length);
-    const near = (z: Pt) => { let bi = -1, bd = Infinity; bs.forEach((o, i) => { const [x, y] = own(o, z), d = Math.max(x[0] - y[0], y[0] - x[2], 0) + 2 * Math.max(x[1] - y[1], y[1] - x[3], 0); if (d < bd) { bd = d; bi = i; } }); return bi < 0 || bd > 40 ? null : { bi, ci: caretAt(bs[bi], z) }; };
-    const A = near(p), B = near(q);
-    if (A && B && inBox(...own(bs[A.bi], p), 8)) {
-      const [x, y] = A.bi < B.bi || (A.bi === B.bi && A.ci <= B.ci) ? [A, B] : [B, A];
-      for (let i = x.bi; i <= y.bi; i++) geo.push(...quads({ m: bs[i].m!, lines: bs[i].lines! }, i === x.bi ? x.ci : 0, i === y.bi ? y.ci : Infinity));
-    } else if (type === 'Highlight') {
-      const b = [Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[0], q[0]), Math.max(p[1], q[1])];
-      if (b[2] - b[0] > 2 && b[3] - b[1] > 2) geo = [[b[0], b[3], b[2], b[3], b[0], b[1], b[2], b[1]]];
-    }
-    draft = { page: e.i, el: geo.map((g) => type === 'Highlight' ? qpoly(g, '', { style: `fill:${hex(colr)};mix-blend-mode:multiply` }) : s('line', type === 'Underline' ? { x1: g[4], y1: g[5], x2: g[6], y2: g[7], style: `stroke:${hex(colr)};stroke-width:2px` } : { x1: (g[0] + g[4]) / 2, y1: (g[1] + g[5]) / 2, x2: (g[2] + g[6]) / 2, y2: (g[3] + g[7]) / 2, style: `stroke:${hex(colr)};stroke-width:2px` })) };
-    overlay();
-  };
-  drag(ev, e, (m) => { q = ptIn(e, m); calc(); }, (_, cancelled) => {
-    if (!geo.length || cancelled) { draft = null; overlay(); return; }
-    void edit(async () => { const page = pageNo(t, e.id); if (page < 0) return null; t.sel = noSel(page); return api.addAnnot(t.info.id, page, { type, geo, color: colr, fill: null, width: 1, alpha: 1, author: app.author }); }).then(() => { draft = null; overlay(); });
-  });
-};
-
 // ---- cropping
 export const endCrop = () => { crop = null; float.querySelector('.cropbar')?.remove(); overlay(); };
 const applyCrop = (all: boolean) => {
@@ -827,10 +803,10 @@ const textDown = async (ev: PointerEvent) => {
       const c = caretAt(st, p);
       x.b = c; if (!ev.shiftKey) x.a = c;
       x.goal = null;
-      if (ev.detail === 2) { const w = (i: number) => /[^\s.,;:!?()"“”]/.test(st.chars[i] ?? ' '); let i = c, j = c; while (i > 0 && w(i - 1)) i--; while (j < st.chars.length && w(j)) j++; x.a = i; x.b = j; }
-      else if (ev.detail >= 3) { const l = st.chars, i = l.lastIndexOf('\n', c - 1) + 1; let j = l.indexOf('\n', c); if (j < 0) j = l.length; x.a = i; x.b = j; }
+      if (clicks === 2) { const w = (i: number) => /[^\s.,;:!?()"“”]/.test(st.chars[i] ?? ' '); let i = c, j = c; while (i > 0 && w(i - 1)) i--; while (j < st.chars.length && w(j)) j++; x.a = i; x.b = j; }
+      else if (clicks >= 3) { const l = st.chars, i = l.lastIndexOf('\n', c - 1) + 1; let j = l.indexOf('\n', c); if (j < 0) j = l.length; x.a = i; x.b = j; }
       placeTa(); emit('text'); overlay();
-      const multi = ev.detail > 1;
+      const multi = clicks > 1;
       drag(ev, e, (m) => { if (!multi && text === x) { x.b = caretAt(x.st, ptIn(e, m)); placeTa(); emit('text'); overlay(); } }, () => x.ta.focus({ preventScroll: true }));
       return;
     }
@@ -870,8 +846,8 @@ export const setTool = (n: typeof app.tool) => {
   if (n !== app.tool) { if (crop && n !== 'crop') endCrop(); if (n !== 'text') void endText(); }
   app.tool = n; hover = null;
   const t = app.cur, wait = busy(), clear = () => { if (t) { t.sel = noSel(t.page); emit('sel'); } };
-  if (/^(rect|ellipse|line|arrow|ink|highlight|underline|strike|note|text)$/.test(n)) { if (wait) void wait.then(clear); else clear(); }
-  scroll.className = `scroll ${n === 'hand' ? 't-hand' : n === 'text' ? 't-text' : n === 'select' ? '' : 't-draw'}`;
+  if (/^(rect|ellipse|line|arrow|ink|highlight|underline|strike|note|text|read)$/.test(n)) { if (wait) void wait.then(clear); else clear(); }
+  scroll.className = `scroll ${n === 'hand' ? 't-hand' : n === 'text' || n === 'read' ? 't-text' : n === 'select' ? '' : 't-draw'}`;
   if (n === 'crop' && !crop) void cropSelected();
   emit('tool'); overlay();
 };
@@ -886,9 +862,13 @@ const pan = (ev: PointerEvent) => {
 export let noteAdded: (id: number) => void = () => {};
 export const onNote = (f: (id: number) => void) => { noteAdded = f; };
 /** Whether the button went down twice in quick succession at the same spot. */
-let twice = false, last = { at: 0, x: 0, y: 0 };
+let twice = false;
+/** How often in a row the button went down at the same spot. The browser only counts that for clicks. */
+export let clicks = 1;
+let last = { at: 0, x: 0, y: 0 };
 scroll.addEventListener('pointerdown', (ev) => {
   twice = ev.timeStamp - last.at < 500 && Math.hypot(ev.clientX - last.x, ev.clientY - last.y) < 5;
+  clicks = twice ? clicks + 1 : 1;
   last = { at: ev.timeStamp, x: ev.clientX, y: ev.clientY };
   if (!app.cur || ev.target === scroll && (ev.offsetX > scroll.clientWidth || ev.offsetY > scroll.clientHeight)) return;
   if (ev.button === 1) { ev.preventDefault(); pan(ev); return; }
@@ -901,11 +881,11 @@ scroll.addEventListener('pointerdown', (ev) => {
   if (near) touch(near.e.i);
   if (crop) return cropDown(ev);
   if (text) { void textDown(ev); return; }
+  if (toolDown[app.tool]) return toolDown[app.tool]!(ev);
   switch (app.tool) {
     case 'select': void selectDown(ev); break;
     case 'text': void textDown(ev); break;
     case 'crop': cropDown(ev); break;
-    case 'highlight': case 'underline': case 'strike': void markDown(ev); break;
     case 'note': {
       const a = pageAt(ev), t = app.cur;
       if (!a) break;

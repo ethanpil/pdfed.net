@@ -918,3 +918,19 @@ test('hidden objects stay hidden in another document', async () => {
   e.setHidden(b, 1, [1], true, []); e.setHidden(b, 1, [0, 1], false, []);
   expect(items(e, b, 1).map((i) => i.off)).toEqual([false, false]);
 });
+
+test('text can be read across pages, table rows and groups', async () => {
+  const e = await makeEngine(), F = '/Font<</F <</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>';
+  const { id } = e.open(file('BT /F 10 Tf 50 700 Td (Apples) Tj ET BT /F 10 Tf 300 700 Td (12) Tj ET q 1 0 0 1 50 400 cm /X Do Q', form('BT /F 12 Tf 10 10 Td (Inside a group) Tj ET'), F));
+  e.duplicatePages(id, [0]);
+  const [p, q] = e.info(id).pages.map((x) => x.id), { blocks } = e.read(id, p);
+  expect(blocks.map((b) => b.chars.join(''))).toEqual(['Apples', '12', 'Inside a group']);
+  // Where it is drawn, not where the group's own axes start.
+  expect([blocks[2].m[4], blocks[2].m[5]]).toEqual([60, 410]);
+  expect(e.textBetween(id, { pid: p, b: 0, c: 2 }, { pid: q, b: 0, c: 3 })).toBe('ples\t12\nInside a group\nApp');
+  const r = e.markText(id, { pid: p, b: 0, c: 2 }, { pid: q, b: 0, c: 3 }, { type: 'Highlight', color: [1, 1, 0], fill: null, width: 1, alpha: 1 });
+  expect(e.comments(id).map((x) => x.annots[0].geo.length)).toEqual([3, 1]);
+  expect(r.info.canUndo).toBe(true);
+  e.undo(id);
+  expect(e.comments(id)).toEqual([]);
+});

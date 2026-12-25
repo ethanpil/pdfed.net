@@ -5,7 +5,7 @@ import { api } from './rpc';
 
 export type Sel = { page: number; items: number[]; annots: number[] };
 export type Tab = { info: DocInfo; name: string; handle?: FileSystemFileHandle; zoom: number; sx: number; sy: number; page: number; /** The page last jumped to or clicked, and how far the view was scrolled then. */ aim?: { page: number; top: number }; content: Map<number, PageContent>; sel: Sel; psel: Set<number> };
-export type Tool = 'select' | 'text' | 'hand' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'ink' | 'highlight' | 'underline' | 'strike' | 'note' | 'crop';
+export type Tool = 'select' | 'read' | 'text' | 'hand' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'ink' | 'highlight' | 'underline' | 'strike' | 'note' | 'crop';
 type Ev = 'doc' | 'sel' | 'tool' | 'page' | 'zoom' | 'text' | 'tabs' | 'content';
 const subs: [Ev[], () => void][] = [];
 export const on = (evs: Ev[], f: () => void) => { subs.push([evs, f]); };

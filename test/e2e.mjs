@@ -418,5 +418,23 @@ await page.locator('#panel .ob').first().click(); await idle(); await bar('Copy'
 ok('pastes what was copied last when the clipboard is closed', (await listed()).join() === 'One line,One line', await listed());
 clean('toolbar', errs); await ctx.browser().close();
 };
-await Promise.all([toolbar(), text(), images(), shapes(), saving(), pages(), across(), panel(), late()].map((p) => p.catch((e) => ok('ran to the end', false, e.stack))));
+const reading = async () => {
+const { ctx, page, errs, snap, idle, spot, open, dragBy, undo } = await start(undefined, true);
+await ctx.grantPermissions(['clipboard-read', 'clipboard-write']);
+const copied = async () => { await page.keyboard.press('Control+c'); await idle(300); return page.evaluate(() => navigator.clipboard.readText()); }, marks = () => page.locator('.ov .tsel').count();
+await open(words('One small line', 700) + ' ' + words('and another one', 600), words('Second page text', 700));
+await page.keyboard.press('x'); await idle();
+await dragBy(await spot(100, 85), await spot(155, 85)); ok('dragging across text selects it', (await marks()) === 1, await marks()); ok('and copies it', /^One/.test(await copied()), await copied());
+await page.mouse.dblclick(...(await spot(180, 85))); await idle(400); ok('a double-click selects a word', (await copied()) === 'small', await copied());
+await page.mouse.click(...(await spot(180, 185)), { clickCount: 3 }); await idle(400); ok('a triple-click selects the paragraph', (await copied()) === 'and another one', await copied());
+await page.keyboard.press('Control+a'); await idle(400); ok('all pages can be copied', (await copied()) === 'One small line\nand another one\nSecond page text', await copied()); await snap('19-reading');
+await page.locator('#props').getByRole('button', { name: 'Highlight selected text' }).click(); await idle(600); await page.locator('#dtabs').getByText('Comments').click(); await idle(500);
+ok('selected text can be highlighted on every page', (await page.locator('#panel .cm').count()) === 2, await page.locator('#panel').innerText()); ok('and stays selected', (await marks()) >= 2, await marks());
+await undo(); await idle(400); ok('in one step', (await page.locator('#panel .cm').count()) === 0);
+await page.keyboard.press('Escape'); await idle(); ok('Esc lets go of the text', (await marks()) === 0);
+await page.keyboard.press('v'); await page.mouse.dblclick(...(await spot(130, 85))); await idle(900); await page.mouse.dblclick(...(await spot(180, 85))); await idle(200); await page.keyboard.type('big'); await page.keyboard.press('Escape'); await idle(600);
+ok('a double-click picks a word while editing', (await page.evaluate(() => document.querySelector('#panel').innerText)).includes('One big line') || (await (async () => { await page.locator('#dtabs').getByText('Objects').click(); await idle(300); return page.locator('#panel').innerText(); })()).includes('One big line'));
+clean('reading', errs); await ctx.browser().close();
+};
+await Promise.all([reading(), toolbar(), text(), images(), shapes(), saving(), pages(), across(), panel(), late()].map((p) => p.catch((e) => ok('ran to the end', false, e.stack))));
 await browser.close(); console.log(bad ? `${bad} failed` : 'all passed'); process.exit(bad ? 1 : 0);
