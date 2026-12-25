@@ -6,6 +6,7 @@ import { app, edit, on, pageNo, type Tab } from './app';
 import { cmd } from './commands';
 import { h } from './dom';
 import { api } from './rpc';
+import { signField } from './sign';
 import { enders, endText, goPage, k, live, pageLayers, pageSize, type PageEl } from './view';
 
 type Ctl = { f: Field; el: HTMLElement; /** What the page shows for it. */ was: string };
@@ -74,7 +75,7 @@ const make = (f: Field, e: PageEl): Ctl => {
     if (f.multi && f.kind === 'text') c.el = h('textarea', o);
     else if (f.kind === 'combo') { const id = `ff${f.id}`; c.el = h('input', { ...o, list: id }); e.div.append(h('datalist', { id, class: 'ffl' }, ...f.opts.map((x) => h('option', { value: x.l })))); }
     else c.el = h('input', { ...o, type: f.secret ? 'password' : 'text' });
-  } else c.el = h('button', { ...p, type: 'button', onclick: () => { if (f.kind === 'sign') cmd('signField', undefined, f.id); } });
+  } else c.el = h('button', { ...p, type: 'button', onclick: () => { if (f.kind === 'sign') void signField(e.id, c.f.box, !!c.f.value); } });
   c.el.addEventListener('keydown', keys(c, e));
   c.el.addEventListener('focus', () => { void endText(); });
   c.el.addEventListener('pointerdown', (x) => { if (x.button === 0) x.stopPropagation(); });

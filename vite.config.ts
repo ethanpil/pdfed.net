@@ -4,7 +4,7 @@ import { join, relative, sep } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 
 /** The fonts that every document can need. The others are kept once they have been used. */
-const BASE = /^(arimo|tinos|cousine|opensans)-/;
+const BASE = /^(arimo|tinos|cousine|opensans|humanist)-/;
 /** Write a service worker that caches the whole app for offline use. */
 const offline = (): Plugin => ({
   name: 'offline',

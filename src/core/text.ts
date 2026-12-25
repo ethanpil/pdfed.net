@@ -554,9 +554,9 @@ export const makeChar = (b: Block, u: string, si: number, faces: Faces, pi: Inde
     const s = key === st.face ? si : addStyle(b, { ...st, font: null, res: '', face: key, base: si });
     return { ...at(s, g, 2, t.adv(g) / 1000), sub: key !== st.face };
   }
-  const t = faces(want);
+  const got = [want, ...standIns(want)].find((k) => faces(k)) ?? want, t = faces(got);
   const q = t?.gid(63) ?? 0;
-  return { ...at(st.face ? si : addStyle(b, { ...st, font: null, res: '', face: want, base: si }), q, 2, (t?.adv(q) ?? 500) / 1000), sub: true };
+  return { ...at(got === st.face ? si : addStyle(b, { ...st, font: null, res: '', face: got, base: si }), q, 2, (t?.adv(q) ?? 500) / 1000), sub: true };
 };
 
 /**

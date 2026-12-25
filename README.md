@@ -8,6 +8,7 @@ A full PDF editor that runs entirely in your browser. Open a PDF, change what's 
 
 - **Text**: double-click a paragraph and type. Lines rewrap as you go, in the PDF's own font where it has the letters you need and a close match where it doesn't. Change font, size, color, alignment and spacing, or add new text.
 - **Fonts**: 34 families come with the app, among them look-alikes of Arial, Times New Roman, Courier New, Calibri, Cambria, Georgia, Garamond and Comic Sans. You can also load your own TrueType fonts.
+- **Signatures**: draw, type or load a picture of yours, keep it in the browser, and click to sign or fill a form's signature box.
 - **Images**: add, replace, move, resize, rotate, crop and delete. Turn anything with the round handle, or type an exact angle. A crop can be undone later with *Reset crop*.
 - **Shapes**: draw boxes, ellipses, lines, arrows and freehand strokes. Resize them and change their fill, line and opacity, including shapes that were already in the PDF.
 - **Order and layers**: bring objects forward or send them back with buttons, shortcuts or by dragging in the Objects panel. Show, hide, add and assign PDF layers. Hide single objects with the eye in the Objects panel.
@@ -21,7 +22,7 @@ A full PDF editor that runs entirely in your browser. Open a PDF, change what's 
 
 - Cropping or hiding an object doesn't remove it from the file, and others can show it again. Don't use a crop, the eye, or a box drawn on top to hide something confidential.
 - Forms can be filled in but not made. Totals that a form adds up by itself work; other scripts in a form don't run.
-- Signatures, redaction and text recognition for scans are not included.
+- Certificate signatures, redaction and text recognition for scans are not included.
 - Saving a changed PDF makes any digital signature in it invalid. Copies saved from a password-protected PDF have no password.
 
 ## Development

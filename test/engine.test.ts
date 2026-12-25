@@ -1032,3 +1032,21 @@ test('fonts in a PDF are matched by name', () => {
   for (const [n, f] of Object.entries(like)) expect([n, likeName(n)]).toEqual([n, f]);
   expect([faceKey('anton', true, true), faceKey('oswald', true, true), faceKey('lato', true, true)]).toEqual(['anton-regular', 'oswald-bold', 'lato-bolditalic']);
 });
+
+test('text can be edited when the look-alike of its font is out of reach', async () => {
+  const e = await makeEngine((k) => !k.startsWith('gelasio')), { id } = e.open(pdf({ content: 'BT /F 20 Tf 100 700 Td (Hi) Tj ET', res: '/Font<</F <</Type/Font/Subtype/Type1/BaseFont/Georgia/FirstChar 72/LastChar 105/Widths[500]/FontDescriptor<</Type/FontDescriptor/FontName/Georgia/Flags 34>>>>>>' }));
+  await e.textBegin(id, 0, 0, 1);
+  await e.textOp({ t: 'ins', at: 2, del: 0, text: ' Ωmega' });
+  e.textCommit();
+  expect(words(e, id, 0)).toEqual(['Hi Ωmega']);
+});
+
+test('a signature is one object, drawn or typed', async () => {
+  const e = await makeEngine(), { id } = e.create(612, 792);
+  e.addShape(id, 0, { kind: 'ink', geo: [], strokes: [[100, 100, 150, 160, 200, 100], [100, 90, 200, 90]], color: [0, 0, 0], fill: null, width: 2, alpha: 1 });
+  await e.addText(id, 0, { text: 'Ada Ωmega', family: 'greatvibes', size: 40, rgb: [0, 0, 1], m: [1, 0, 0, 1, 100, 400] });
+  expect(items(e, id, 0).map((n) => n.kind)).toEqual(['path', 'text']);
+  expect(words(e, id, 0).filter(Boolean)).toEqual(['Ada Ωmega']);
+  const j = e.open(e.save(id)).id;
+  expect(diff(e.render(id, 0, REG).data, e.render(j, 0, REG).data)).toBe(0);
+});

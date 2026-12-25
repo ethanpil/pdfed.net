@@ -11,7 +11,7 @@ import { faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
 import { apply, bboxOf, fromView, graphemes, IDENT, intersect, mul, quads, toView, union, type Box, type Mat } from './geom';
 import { addLayer, dropWording, fieldLooks, hider, importPages, isHider, layerOf, layers, newPage, pageRefs, rotationOf, setLayers, setPages, switchedOff, trimPages, type LayerInfo } from './pages';
 import { placed, wording, type Pos, type ReadBlock, type ReadPage } from './read';
-import { addStyle, facesFor, fallbackFace, layout, loosen, makeChar, plain, standIns, writeBlock, type Align, type Block, type Ch, type Style } from './text';
+import { addStyle, facesFor, fallbackFace, layout, loosen, makeChar, plain, setText, standIns, writeBlock, type Align, type Block, type Ch, type Style } from './text';
 
 export type { Align, Field, Pos, ReadBlock, ReadPage };
 export type PageInfo = { id: number; rev: number; box: Box; rot: number };
@@ -372,6 +372,13 @@ export class Engine {
       return this.append(q, `q\n${gs}${ops}Q\n`, (ops.match(/(^| )([SBf])(?= |\n)/g) ?? []).length);
     });
   }
+  /** A line of text in one go. */
+  async addText(id: number, page: number, o: { text: string; family: string; bold?: boolean; size: number; rgb: RGB; m: Mat }): Promise<EditResult> {
+    const face = faceKey(o.family, !!o.bold, false);
+    await this.need(facesFor(o.text, face));
+    const b = setText(o.text, { ...o, face, faces: (k) => this.faces.get(k) });
+    return this.editPage(id, page, (pe, q) => { const ops = writeBlock(b, (st, g) => pe.font(st, (k) => this.faces.get(k), g)); return this.append(q, ops, (ops.match(/\]TJ\n/g) ?? []).length); });
+  }
   addImage(id: number, page: number, im: ImageData2, m: Mat, replace?: number) {
     return this.editPage(id, page, (pe, q) => {
       const OC = replace === undefined ? undefined : this.ownLayer(this.ds(id), q, q.c.objs[q.items[replace].objs[0]]);
@@ -459,7 +466,12 @@ export class Engine {
   private async prep(b: Block, text = '') {
     const keys = b.styles.flatMap((s) => (s.face ? [s.face] : []));
     const odd = /[^\x20-\x7e\n]/.test(text);
-    for (const s of b.styles) if (text) { const f = fallbackFace(s); keys.push(f, ...(odd || f.startsWith('user:') ? standIns(f) : [])); }
+    for (const s of b.styles) if (text) {
+      const f = fallbackFace(s);
+      // The look-alike for a font of the document can be out of reach. One that is always there does then.
+      const got = !!s.face || (await this.need([f]).then(() => true, () => false));
+      keys.push(...(got ? [f] : []), ...(odd || !got || f.startsWith('user:') ? standIns(f) : []));
+    }
     await this.need(keys);
   }
   /** How wide a line can get before it leaves the page. */

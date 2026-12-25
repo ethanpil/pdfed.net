@@ -26,6 +26,8 @@ const viewMat = (t: Tab, i: number): Mat => {
   const { box, rot } = t.info.pages[i], o = viewPt(box, rot, 0, 0), x = viewPt(box, rot, 1, 0), y = viewPt(box, rot, 0, 1);
   return [x[0] - o[0], x[1] - o[1], y[0] - o[0], y[1] - o[1], o[0], o[1]];
 };
+/** View space back to user space. */
+export const viewToPage = (t: Tab, i: number): Mat => inv(viewMat(t, i));
 export const paint = (c: HTMLCanvasElement, b: Bitmap) => {
   c.width = b.w; c.height = b.h;
   c.getContext('2d')!.putImageData(new ImageData(b.data as Uint8ClampedArray<ArrayBuffer>, b.w, b.h), 0, 0);
@@ -251,6 +253,7 @@ const handlesFor = (t: Tab, c: PageContent): readonly string[] => {
 /** What other parts of the app draw on a page, and what their tools do when the button goes down. */
 export const extras: ((t: Tab, e: PageEl) => SVGElement[])[] = [];
 /** What they keep over a page besides that, and what they finish before a file is saved, closed or edited in another way. */
+export const toolPanels: Partial<Record<Tool, () => Node[]>> = {};
 export const pageLayers: ((t: Tab, e: PageEl) => void)[] = [];
 export const enders: (() => void)[] = [];
 export const toolDown: Partial<Record<Tool, (ev: PointerEvent) => void>> = {};
@@ -851,7 +854,7 @@ export const setTool = (n: typeof app.tool) => {
   if (n !== app.tool) { if (crop && n !== 'crop') endCrop(); if (n !== 'text') void endText(); }
   app.tool = n; hover = null;
   const t = app.cur, wait = busy(), clear = () => { if (t) { t.sel = noSel(t.page); emit('sel'); } };
-  if (/^(rect|ellipse|line|arrow|ink|highlight|underline|strike|note|text|read)$/.test(n)) { if (wait) void wait.then(clear); else clear(); }
+  if (/^(rect|ellipse|line|arrow|ink|highlight|underline|strike|note|text|read|sign)$/.test(n)) { if (wait) void wait.then(clear); else clear(); }
   scroll.className = `scroll ${n === 'hand' ? 't-hand' : n === 'text' || n === 'read' ? 't-text' : n === 'select' ? '' : 't-draw'}`;
   if (n === 'crop' && !crop) void cropSelected();
   emit('tool'); overlay();

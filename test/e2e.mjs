@@ -463,5 +463,26 @@ await page.keyboard.press('t'); await idle(); ok('fields make way for other tool
 await page.locator('[data-m=Tools]').click(); await menu('Make form permanent'); await page.getByRole('button', { name: 'Make permanent' }).last().click(); await idle(700); ok('the form can become part of the page', (await page.locator('.ff').count()) === 0 && /Group/.test(await page.locator('#panel').innerText()), await page.locator('#panel').innerText());
 clean('forms', errs); await page.context().close();
 };
-await Promise.all([reading(), forms(), toolbar(), text(), images(), shapes(), saving(), pages(), across(), panel(), late()].map((p) => p.catch((e) => ok('ran to the end', false, e.stack))));
+const signing = async () => {
+const { page, errs, snap, idle, spot, open, dragBy, undo } = await start();
+const count = () => page.evaluate(() => document.querySelectorAll('#panel [role=treeitem], #panel .li, #panel .obj').length), sel = () => page.locator('.ov .hd').count(), props = () => page.locator('#props').innerText();
+const dlg = page.locator('dialog'), use = () => dlg.getByRole('button', { name: 'Use signature' }).click();
+await open(file([words('Sign here', 740)], '/AcroForm<</Fields[@0]>>', '/Annots[@0]', ['<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/FT/Sig/T(sig)/Rect[100 300 300 350]>>']));
+await page.keyboard.press('g'); await page.mouse.click(...(await spot(200, 200))); await page.waitForSelector('.pad');
+const b = await page.locator('.pad').boundingBox(), at = (x, y) => [b.x + b.width * x, b.y + b.height * y];
+await page.mouse.move(...at(0.2, 0.7)); await page.mouse.down(); for (const [x, y] of [[0.3, 0.2], [0.35, 0.8], [0.45, 0.3], [0.5, 0.7], [0.7, 0.5]]) await page.mouse.move(...at(x, y), { steps: 4 }); await page.mouse.up();
+await dragBy(at(0.2, 0.85), at(0.8, 0.85)); await snap('21-sign'); await use(); await idle(400); ok('a drawn signature is kept', (await page.locator('.sig').count()) === 1);
+await page.mouse.click(...(await spot(200, 200))); await idle(700); ok('and placed as one object', (await sel()) > 0, await props());
+await page.keyboard.press('g'); await page.getByRole('button', { name: 'New signature' }).click(); await dlg.getByRole('tab', { name: 'Type' }).click(); await dlg.getByLabel('Your name').fill('Ada Lovelace'); await dlg.getByRole('radio').nth(1).click(); await idle(300); await snap('22-sign-type'); await use(); await idle(300);
+await page.mouse.click(...(await spot(400, 200))); await idle(900); ok('a typed one becomes text', (await sel()) > 0 && /Great ?Vibes/.test(await page.evaluate(() => [...document.querySelectorAll('#props select')].map((x) => x.selectedOptions[0]?.text).join())), await props());
+await page.keyboard.press('g'); await page.getByRole('button', { name: 'New signature' }).click(); await dlg.getByRole('tab', { name: 'Image' }).click();
+await dlg.locator('input[type=file]').setInputFiles({ name: 'a.png', mimeType: 'image/png', buffer: Buffer.from(await page.evaluate(() => { const c = document.createElement('canvas'); c.width = 400; c.height = 200; const g = c.getContext('2d'); g.fillStyle = '#e8e4dc'; g.fillRect(0, 0, 400, 200); g.lineWidth = 6; g.beginPath(); g.moveTo(100, 150); g.lineTo(200, 60); g.lineTo(300, 140); g.stroke(); return c.toDataURL().split(',')[1]; }), 'base64') });
+await dlg.locator('.shot img').waitFor(); const im = await page.evaluate(async () => { const i = document.querySelector('dialog .shot img'); await i.decode(); const c = document.createElement('canvas'); c.width = i.naturalWidth; c.height = i.naturalHeight; const g = c.getContext('2d'); g.drawImage(i, 0, 0); return [c.width, c.height, g.getImageData(2, 2, 1, 1).data[3]]; });
+ok('a photographed one loses its paper', im[0] < 220 && im[1] < 110 && im[2] === 0, im); await use(); await idle(300); await page.mouse.click(...(await spot(200, 600))); await idle(800); ok('and is placed as an image', (await sel()) > 0, await props());
+await page.locator('.ff').first().click(); await idle(900); ok('a signature box in a form is signed with a click', (await sel()) > 0); await page.mouse.move(5, 5); await snap('23-signed');
+await page.reload(); await page.waitForSelector('#actions'); await open(words('Again', 740)); await page.keyboard.press('g'); await idle(400); ok('signatures are there next time', (await page.locator('.sig').count()) === 3, await page.locator('.sig').count());
+await page.getByRole('button', { name: 'Forget this signature' }).first().click(); await idle(200); ok('and can be forgotten', (await page.locator('.sig').count()) === 2);
+clean('signing', errs); await page.context().close();
+};
+await Promise.all([signing(), reading(), forms(), toolbar(), text(), images(), shapes(), saving(), pages(), across(), panel(), late()].map((p) => p.catch((e) => ok('ran to the end', false, e.stack))));
 await browser.close(); console.log(bad ? `${bad} failed` : 'all passed'); process.exit(bad ? 1 : 0);

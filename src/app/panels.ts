@@ -6,7 +6,7 @@ import { apply, toView, fromView, IDENT, turn, within, type Mat } from '../core/
 import { app, busy, cached, edit, emit, getContent, on, pageNo, settled, store, type Tab, type Tool } from './app';
 import { $, btn, dialog, field, h, hex, icon, redraw, showMenu, unhex } from './dom';
 import { cmd, pageMenu } from './commands';
-import { applyT, cropSelected, endText, formatText, goPage, onNote, pageSize, paint, reveal, selBox, selFrame, setTool, text, textSend, textStyleNow, toText } from './view';
+import { applyT, cropSelected, endText, formatText, goPage, onNote, pageSize, paint, reveal, selBox, selFrame, setTool, text, textSend, textStyleNow, toolPanels, toText } from './view';
 import { markPicked, pickAll, picked } from './pick';
 import { api, idleApi } from './rpc';
 
@@ -133,6 +133,7 @@ const toolProps = (t: Tab): Node[] | null => {
   if (n === 'read') return picked ? [h('h3', null, 'Selected text'), row(h('button', { type: 'button', class: 'b', onclick: () => cmd('copyText') }, icon('copy'), 'Copy')),
     row(...(['highlight', 'underline', 'strike'] as const).map((m) => btn(m, { highlight: 'Highlight selected text', underline: 'Underline selected text', strike: 'Strike out selected text' }[m], () => markPicked(m))))]
     : [h('h3', null, 'Select text'), h('p', { class: 'hint' }, 'Drag across text to select it, on one page or several. Double-click for a word, triple-click for a paragraph.'), row(h('button', { type: 'button', class: 'b', onclick: () => void pickAll() }, 'Select all text'))];
+  if (toolPanels[n]) return toolPanels[n]!();
   if (n === 'note') return [h('h3', null, 'Sticky note'), h('p', { class: 'hint' }, 'Click the page to place a note, then type here.')];
   if (n === 'text' && !text) return [h('h3', null, 'Text'), ...textControls(app.text, 0, 0, [], (p) => { Object.assign(app.text, p); again(); }, null), h('p', { class: 'hint' }, 'Click text to edit it. Click an empty spot to start a new line, or drag to make a text box.')];
   void t;
@@ -345,7 +346,7 @@ list.addEventListener('keydown', (e) => {
 });
 
 // ---- tools
-const TOOLS: ([Tool, string, string, string] | null)[] = [['select', 'select', 'Select', 'V'], ['text', 'text', 'Text', 'T'], ['read', 'read', 'Select text to copy or mark', 'X'], ['hand', 'hand', 'Hand', 'H'], null, ['rect', 'rect', 'Rectangle', 'R'], ['ellipse', 'ellipse', 'Ellipse', 'O'], ['line', 'line', 'Line', 'L'], ['arrow', 'arrow', 'Arrow', 'A'], ['ink', 'ink', 'Pen', 'P'], null, ['highlight', 'highlight', 'Highlight', 'K'], ['underline', 'underline', 'Underline', 'U'], ['strike', 'strike', 'Strikethrough', 'S'], ['note', 'note', 'Sticky note', 'N'], null];
+const TOOLS: ([Tool, string, string, string] | null)[] = [['select', 'select', 'Select', 'V'], ['text', 'text', 'Text', 'T'], ['read', 'read', 'Select text to copy or mark', 'X'], ['hand', 'hand', 'Hand', 'H'], null, ['rect', 'rect', 'Rectangle', 'R'], ['ellipse', 'ellipse', 'Ellipse', 'O'], ['line', 'line', 'Line', 'L'], ['arrow', 'arrow', 'Arrow', 'A'], ['ink', 'ink', 'Pen', 'P'], null, ['highlight', 'highlight', 'Highlight', 'K'], ['underline', 'underline', 'Underline', 'U'], ['strike', 'strike', 'Strikethrough', 'S'], ['note', 'note', 'Sticky note', 'N'], null, ['sign', 'sign', 'Signature', 'G']];
 export const toolKeys = new Map(TOOLS.filter((x): x is NonNullable<typeof x> => !!x).map((x) => [x[3].toLowerCase(), x[0]]).concat([['c', 'crop']]) as [string, Tool][]);
 const drawTools = () => $('#tools').replaceChildren(...TOOLS.map((x) => x ? btn(x[1], `${x[2]} (${x[3]})`, () => setTool(x[0]), { class: app.tool === x[0] ? 'ib on' : 'ib', 'aria-pressed': String(app.tool === x[0]), disabled: !app.cur }) : h('hr')),
   btn('image', 'Add image (I)', () => cmd('addImage'), { disabled: !app.cur }), btn('crop', 'Crop image or page (C)', () => setTool('crop'), { class: app.tool === 'crop' ? 'ib on' : 'ib', disabled: !app.cur }));

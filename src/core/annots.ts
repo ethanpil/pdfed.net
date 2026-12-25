@@ -31,7 +31,7 @@ export const inkPath = (a: number[]) => {
   }
   return s;
 };
-export type ShapeSpec = AnnotStyle & { kind: 'rect' | 'ellipse' | 'line' | 'ink'; geo: number[]; heads?: [boolean, boolean] };
+export type ShapeSpec = AnnotStyle & { kind: 'rect' | 'ellipse' | 'line' | 'ink'; geo: number[]; heads?: [boolean, boolean]; /** Several lines drawn as one object, instead of `geo`. */ strokes?: number[][] };
 /** Drawing operators for a shape, shared by comments and page content. */
 export const shapeOps = (s: ShapeSpec): string => {
   const { width: w, color, fill } = s;
@@ -45,7 +45,7 @@ export const shapeOps = (s: ShapeSpec): string => {
     const [x0, y0, x1, y1] = s.geo, b: Box = [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
     return o + (s.kind === 'rect' ? `${p(b[0], b[1], b[2] - b[0], b[3] - b[1])} re ` : ellipse(b)) + (fill ? (stroke ? 'B' : 'f') : 'S') + '\n';
   }
-  if (s.kind === 'ink') return o + '1 J 1 j ' + inkPath(s.geo) + 'S\n';
+  if (s.kind === 'ink') return o + '1 J 1 j ' + (s.strokes ?? [s.geo]).map(inkPath).join('') + 'S\n';
   // An arrow is one path, so it moves, turns and changes color as one object.
   const [x0, y0, x1, y1] = s.geo, len = Math.hypot(x1 - x0, y1 - y0) || 1, ux = (x1 - x0) / len, uy = (y1 - y0) / len, h = Math.min(len, Math.max(7, w * 4.5)), hw = h * 0.6;
   const tip = (x: number, y: number, d: number) => `${p(x - d * ux * h - uy * hw, y - d * uy * h + ux * hw)} m ${p(x, y)} l ${p(x - d * ux * h + uy * hw, y - d * uy * h - ux * hw)} l `;
