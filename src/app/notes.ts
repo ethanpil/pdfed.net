@@ -42,12 +42,13 @@ const place = () => {
   });
   ta.style.height = '0'; ta.style.height = `${ta.scrollHeight}px`;
 };
+const tidy = (s: string) => s.replace(/\s+$/, '');
 const start = (t: Tab, pid: number, id: number | null, free: Free, was: string, look: Open['look']) => {
   const ta = h('textarea', { class: 'boxed', 'aria-label': free.tip ? 'Callout text' : 'Text box', spellcheck: 'false', oninput: () => { place(); overlay(); } });
   ta.value = was;
   ta.addEventListener('keydown', (e) => { if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); finish(); setTool('select'); } else if ((e.ctrlKey || e.metaKey) && /^[sp]$/i.test(e.key)) return; e.stopPropagation(); });
   for (const n of ['pointerdown', 'dblclick', 'contextmenu', 'copy', 'cut', 'paste']) ta.addEventListener(n, (e) => e.stopPropagation());
-  open = { t, pid, id, free, was, ta, look };
+  open = { t, pid, id, free, was: tidy(was), ta, look };
   place(); overlay();
   ta.focus({ preventScroll: true });
 };
@@ -56,15 +57,19 @@ const finish = () => {
   const o = open;
   if (!o) return;
   open = null;
-  const text = o.ta.value.replace(/\s+$/, ''), { t, pid, id } = o;
+  const text = tidy(o.ta.value), { t, pid, id } = o;
+  // Such as when its font can't be fetched. What was typed mustn't be lost.
+  const again = (r: unknown) => { if (r || !text || open || app.cur !== t || pageNo(t, pid) < 0) return; if (id === null) setTool(o.free.tip ? 'callout' : 'freetext'); start(t, pid, id, o.free, o.was, o.look); open!.ta.value = o.ta.value; place(); };
   o.ta.remove(); overlay();
   if (id === null) {
     if (!text) return;
     let n = -1;
     void edit(async () => { n = pageNo(t, pid); if (n < 0) return null; t.sel = noSel(n); return api.addAnnot(t.info.id, n, { type: 'FreeText', geo: [], ...o.look, free: o.free, text, author: app.author }); })
-      .then((r) => { if (r?.annot && app.cur === t && app.tool === 'select' && !open) { t.sel = { page: n, items: [], annots: [r.annot] }; emit('sel'); overlay(); } });
-  } else if (text !== o.was) void edit(async () => { const p = pageNo(t, pid); return p < 0 ? null : text ? api.updateAnnots(t.info.id, p, [id], { text }) : api.remove(t.info.id, p, [], [id]); }, !!text);
+      .then((r) => { again(r); if (r?.annot && app.cur === t && app.tool === 'select' && !open) { t.sel = { page: n, items: [], annots: [r.annot] }; emit('sel'); overlay(); } });
+  } else if (text !== o.was) void edit(async () => { const p = pageNo(t, pid); return p < 0 ? null : text ? api.updateAnnots(t.info.id, p, [id], { text }) : api.remove(t.info.id, p, [], [id]); }, !!text).then(again);
 };
+/** Whether something typed isn't on the page yet. */
+export const boxOpen = () => !!open && tidy(open.ta.value) !== open.was;
 enders.push(finish);
 document.addEventListener('pointerdown', (e) => {
   if (!open || (e.target as Element).closest('.boxed,#props,dialog,.menu')) return;

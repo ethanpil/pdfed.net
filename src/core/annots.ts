@@ -2,7 +2,7 @@
 // appearance streams so every PDF reader shows them the same way.
 import { dict, isDict, latin1, N, Name, num, Ref, Stream, strText, textStr, type Dict, type Doc, type Obj } from './cos';
 import type { RGB } from './content';
-import { buildFree, buildStamp, FREE_KEYS, moveFree, readFree, type Free, type Kit, type StampLook } from './freetext';
+import { buildFree, buildStamp, FREE_KEYS, moveFree, readFree, snug, type Free, type Kit, type StampLook } from './freetext';
 import { apply, bboxOf, boxMat, IDENT, mul, type Box, type Mat } from './geom';
 
 export type AnnotStyle = { color: RGB; fill: RGB | null; width: number; alpha: number; dash?: boolean };
@@ -136,7 +136,7 @@ export const listAnnots = (doc: Doc, page: Dict): AnnotInfo[] => doc.arr(page.ge
   const geo = type === 'Redact' && doc.nums(d.get('QuadPoints')).length < 8 ? [[box[0], box[3], box[2], box[3], box[0], box[1], box[2], box[1]]] : /^(Highlight|Underline|StrikeOut|Redact)$/.test(type) ? chunk(doc.nums(d.get('QuadPoints')), 8).map(corners) : type === 'Line' ? [doc.nums(d.get('L'))] : type === 'Ink' ? doc.arr(d.get('InkList')).map((x) => doc.nums(x)) : [box];
   const free = type === 'FreeText' ? readFree(doc, d, box) : undefined, own = free ? doc.dict(d.get('PEdT')) : null, rg = free ? /([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+RG/.exec(strText(doc.get(d.get('DA')))) : null;
   return [{
-    id: r.num, type, box: free ? boxMat([0, -free.h, free.w, 0], free.m) : box, text: strText(doc.get(d.get('Contents'))), author: strText(doc.get(d.get('T'))), date: strText(doc.get(d.get('M'))),
+    id: r.num, type, box: free ? boxMat([0, -free.h, free.w, 0], free.m) : box, text: strText(doc.get(d.get('Contents'))).replace(/\r\n?/g, '\n'), author: strText(doc.get(d.get('T'))), date: strText(doc.get(d.get('M'))),
     color: free ? color(doc, own?.get('K')) ?? (rg ? [+rg[1], +rg[2], +rg[3]] : free.ink) : color(doc, d.get('C')) ?? [0, 0, 0], fill: free ? color(doc, d.get('C')) : /^(Square|Circle|Redact)$/.test(type) ? color(doc, d.get('IC')) : null, free,
     width: bs?.has('W') ? doc.num(bs.get('W')) : 1, alpha: doc.num(d.get('CA'), 1), dash: doc.name(bs?.get('S')) === 'D', geo,
     heads: [(le[0] ?? 'None') !== 'None', (le[1] ?? 'None') !== 'None'], editable: EDITABLE.test(type) && geo.length > 0 && geo[0].length > 1 && !special(doc, d),
@@ -164,9 +164,9 @@ export const updateAnnot = (doc: Doc, info: AnnotInfo, ch: AnnotChange, kit?: Ki
   if (ch.text !== undefined) { d.set('Contents', textStr(ch.text)); d.delete('RC'); }
   if (info.free && kit && (ch.style || ch.free || ch.text !== undefined || (ch.T && !still(ch.T)) || !doc.dict(d.get('AP'))?.has('N'))) {
     const free = { ...(ch.T ? moveFree(info.free, ch.T) : info.free), ...ch.free };
-    // Without a box of its own size to keep, it is as high as its text again.
-    if (ch.free && !('h' in ch.free) && !('tip' in ch.free)) free.h = 0;
+    if (!ch.T && ch.free?.h === undefined && snug(kit, info.free, info.text)) free.h = 0;
     const n = build(doc, { ...info, ...ch.style, type: 'FreeText', text: ch.text ?? info.text, free }, kit);
+    n.delete('F');
     for (const k of FREE_KEYS) d.delete(k);
     for (const [k, v] of n) d.set(k, v);
   } else if (ch.T || ch.style) {

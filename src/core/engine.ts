@@ -807,9 +807,13 @@ export class Engine {
     return { ...r, annot: n };
   }
   async updateAnnots(id: number, page: number, ids: number[], ch: AnnotChange): Promise<EditResult> {
-    const s = this.ds(id), free = listAnnots(s.doc, s.doc.dict(s.pages[page])!).filter((a) => a.free && ids.includes(a.id));
-    await this.need(free.flatMap((a) => facesFor(ch.text ?? a.text, freeFace({ ...a.free!, ...ch.free }))));
-    return this.annotTx(s, page, (pe) => { for (const a of listAnnots(s.doc, pe.page)) if (ids.includes(a.id)) updateAnnot(s.doc, a, ch, this.kit(s)); });
+    const s = this.ds(id), of = (p: Dict) => listAnnots(s.doc, p).filter((a) => ids.includes(a.id)).map((a) => {
+      // A font the user loaded is only there until they leave.
+      if (a.free?.family.startsWith('user:') && !this.faces.has(a.free.family)) a.free.family = 'arimo';
+      return a;
+    });
+    await this.need(of(s.doc.dict(s.pages[page])!).flatMap((a) => (a.free ? [...facesFor(a.text, freeFace(a.free)), ...facesFor(ch.text ?? a.text, freeFace({ ...a.free, ...ch.free }))] : [])));
+    return this.annotTx(s, page, (pe) => { for (const a of of(pe.page)) updateAnnot(s.doc, a, ch, this.kit(s)); });
   }
 
   comments(id: number): { page: number; annots: AnnotInfo[] }[] {

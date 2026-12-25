@@ -3,6 +3,7 @@ import { shapeOps, type AnnotStyle } from './annots';
 import type { RGB } from './content';
 import { dict, latin1, N, num, PStr, Stream, strText, type Dict, type Doc, type Obj } from './cos';
 import { ResEdit } from './edit';
+import { FAMILY_LIST } from './families';
 import { faceKey, type Embedded, type TTF } from './fonts';
 import { apply, bboxOf, boxMat, IDENT, inv, mul, turn, type Box, type Mat } from './geom';
 import { setText, writeBlock } from './text';
@@ -31,10 +32,10 @@ export const leader = (f: Pick<Free, 'm' | 'w' | 'h'>, tip: [number, number]): n
 const num1 = (doc: Doc, d: Dict, k: string, or = 0) => doc.num(d.get(k), or);
 /** What a text box looks like, from our own notes about it or, if another program made or moved it, from what the standard says. */
 export const readFree = (doc: Doc, d: Dict, rect: Box): Free => {
-  const o = doc.dict(d.get('PEdT')), s = strText(doc.get(d.get('DA'))), cl = doc.nums(d.get('CL'));
+  const o = doc.dict(d.get('PEdT')), s = strText(doc.get(d.get('DA'))), cl = doc.nums(d.get('CL')), fam = o ? doc.name(o.get('F')) : '';
   const rg = /([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+rg/.exec(s), g = /([\d.]+)\s+g\b/.exec(s), q = Math.min(2, Math.max(0, num1(doc, d, 'Q'))) as 0 | 1 | 2;
   const f: Free = {
-    family: (o && doc.name(o.get('F'))) || 'arimo', bold: !!o && doc.get(o.get('B')) === true, italic: !!o && doc.get(o.get('I')) === true,
+    family: fam.startsWith('user:') || FAMILY_LIST.some((x) => x.key === fam) ? fam : 'arimo', bold: !!o && doc.get(o.get('B')) === true, italic: !!o && doc.get(o.get('I')) === true,
     size: +(/([\d.]+)\s+Tf/.exec(s)?.[1] ?? 0) || 12, ink: rg ? [+rg[1], +rg[2], +rg[3]] : g ? [+g[1], +g[1], +g[1]] : [0, 0, 0], align: q, m: IDENT, w: 0, h: 0, tip: cl.length >= 4 ? [cl[0], cl[1]] : null,
   };
   const was = o ? doc.nums(o.get('R')) : [], m = o ? doc.nums(o.get('M')) : [];
@@ -49,11 +50,17 @@ export const moveFree = (f: Free, T: Mat): Free => {
   const h = Math.abs((M[0] * M[3] - M[1] * M[2]) / sx) || 1, w = f.w * sx, H = f.h * h, t = turn(a), mid = apply(M, f.w / 2, -f.h / 2);
   return { ...f, m: mul([1, 0, 0, 1, -w / 2, H / 2], [t[0], t[1], t[2], t[3], ...mid]), w, h: H, tip: f.tip && moved ? apply(T, ...f.tip) : f.tip };
 };
+const lay = (kit: Kit, f: Free, text: string) => {
+  const b = setText(text || ' ', { face: freeFace(f), size: f.size, rgb: f.ink, faces: kit.faces, m: IDENT, width: Math.max(f.size, f.w - PAD * 2), align: f.align }), last = b.lines[b.lines.length - 1];
+  return { b, h: b.lines[0].asc - last.v - last.desc + PAD * 2 };
+};
+/** Whether the box is just as high as its text, so that it should stay that way. */
+export const snug = (kit: Kit, f: Free, text: string) => f.h < lay(kit, f, text).h + 0.5;
 export const buildFree = (doc: Doc, kit: Kit, s: AnnotStyle & { text: string; free: Free }): Dict => {
   const f = { ...s.free, w: Math.max(s.free.size + PAD * 2, s.free.w) }, res = new ResEdit(doc, kit.embeds, new Map());
-  const b = setText(s.text || ' ', { face: freeFace(f), size: f.size, rgb: f.ink, faces: kit.faces, m: IDENT, width: f.w - PAD * 2, align: f.align }), last = b.lines[b.lines.length - 1];
+  const { b, h } = lay(kit, f, s.text);
   // It grows with its text, downwards.
-  f.h = Math.max(f.h, b.lines[0].asc - last.v - last.desc + PAD * 2);
+  f.h = Math.max(f.h, h);
   b.m = mul([1, 0, 0, 1, PAD, -PAD - b.lines[0].asc], f.m);
   const w = s.width, edge = w > 0, c = [[0, 0], [f.w, 0], [f.w, -f.h], [0, -f.h]].map(([x, y]) => apply(f.m, x, y).map(num).join(' '));
   let ops = '/G0 gs\n', box = frame(f), line: number[] | null = null;

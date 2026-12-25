@@ -1386,6 +1386,18 @@ test('text boxes grow with their text and keep what they are', async () => {
   e.rotatePages(m, [0], 90); await e.updateAnnots(m, 0, [a.id], { T: turn(Math.PI / 2, 300, 300) });
   const b = get(m); expect(b.box[2] - b.box[0]).toBeCloseTo(a.box[3] - a.box[1]); expect(Math.atan2(b.free!.m[1], b.free!.m[0])).toBeCloseTo(Math.PI / 2);
 });
+test('text boxes keep a height that was chosen, and fit their text otherwise', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({})), h = (i: number) => e.content(id, 0).annots[i].free!.h;
+  const a = (await e.addAnnot(id, 0, { ...boxy({ h: 150 }), text: 'Short' })).annot!, b = (await e.addAnnot(id, 0, { ...boxy({ size: 30 }), text: 'Short' })).annot!, tall = h(1);
+  await e.updateAnnots(id, 0, [a, b], { free: { ink: [1, 0, 0], size: 10 } });
+  expect(h(0)).toBeCloseTo(150); expect(h(1)).toBeLessThan(tall - 15);
+  // Its font is gone when the file is opened again.
+  const k = e.addUserFont(new Uint8Array(readFileSync('public/fonts/arimo-bold.ttf'))).key;
+  await e.updateAnnots(id, 0, [a], { free: { family: k } });
+  const f = await makeEngine(), n = f.open(e.save(id)).id;
+  await f.updateAnnots(n, 0, [f.content(n, 0).annots[0].id], { T: [2, 0, 0, 1, 0, 0] });
+  expect(f.content(n, 0).annots[0].free).toMatchObject({ w: 300, family: 'arimo' });
+});
 test('callouts point at something', async () => {
   const e = await makeEngine(), { id } = e.open(pdf({})), n = (await e.addAnnot(id, 0, { ...boxy({ tip: [300, 500] }), text: 'Look' })).annot!, get = () => e.content(id, 0).annots[0];
   const red = (x: number, y: number) => { const v = e.render(id, 0, REG).data; let c = 0; for (let j = -6; j < 7; j++) for (let i = -6; i < 7; i++) { const p = ((792 - y + j) * 612 + x + i) * 4; if (v[p] > 150 && v[p + 1] < 120) c++; } return c; };
@@ -1395,8 +1407,9 @@ test('callouts point at something', async () => {
   await e.updateAnnots(id, 0, [n], { free: { tip: [50, 400] } }); expect(red(50, 400)).toBeGreaterThan(5); expect(red(310, 510)).toBe(0);
 });
 test('text boxes of other programs can be changed', async () => {
-  const e = await makeEngine(), { id } = e.open(pdf({ page: '/Annots[5 0 R]', more: ['<</Type/Annot/Subtype/FreeText/Rect[100 100 300 160]/RD[10 5 10 5]/DA(0 0 1 rg /Helv 14 Tf)/Q 2/C[1 1 0]/Contents(Hello)/P 3 0 R>>'] }));
+  const e = await makeEngine(), { id } = e.open(pdf({ page: '/Annots[5 0 R]', more: ['<</Type/Annot/Subtype/FreeText/Rect[100 100 300 160]/RD[10 5 10 5]/DA(0 0 1 rg /Helv 14 Tf)/Q 2/C[1 1 0]/Contents(Hello\\rthere)/P 3 0 R>>'] }));
   const a = e.content(id, 0).annots[0];
+  expect(a.text).toBe('Hello\nthere');
   expect(a.box).toEqual([110, 105, 290, 155]); expect(a.free).toMatchObject({ size: 14, ink: [0, 0, 1], align: 2 }); expect(a.fill).toEqual([1, 1, 0]);
   await e.updateAnnots(id, 0, [a.id], { text: 'Hello again' });
   const b = e.content(id, 0).annots[0];
