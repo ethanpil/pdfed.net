@@ -559,6 +559,9 @@ export class Doc {
   undo() { const v = this.versions[this.vi]; this.apply(v.prev); this.vi--; this.restore(); return v.tag; }
   redo() { const v = this.versions[++this.vi]; this.apply(v.next); this.restore(); return v.tag; }
 
+  /** Forgets what was undone. */
+  dropRedo() { this.versions.length = this.vi + 1; }
+
   /** Make a single undo step of all that came after version `vi`. `tag` makes one tag of theirs. */
   join(vi: number, tag: (tags: unknown[]) => unknown) {
     const all = this.versions.slice(vi + 1, this.vi + 1), last = all[all.length - 1];

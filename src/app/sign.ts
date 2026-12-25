@@ -163,11 +163,14 @@ toolPanels.sign = () => [
   h('p', { class: 'hint' }, cur ? 'Click the page where it should go. You can move and resize it afterwards.' : 'Draw, type or load your signature once, then click to sign.'),
 ];
 on(['tool'], () => { if (app.tool !== 'sign') hover = null; else { room = cur?.k === 'type' && cur.f === 'arimo' ? [120, 16] : [150, 60]; if (!cur || !(sigs.includes(cur) || (cur.k === 'type' && cur.f === 'arimo'))) cur = sigs[0] ?? null; } });
+/** Whether a line ends where it starts, as a frame does. */
+const closed = (d: string) => { const n: string[] = d.match(/-?[\d.]+/g) ?? [], z = n.length; return /Z/i.test(d) || (z > 3 && Math.hypot(+n[0] - +n[z - 2], +n[1] - +n[z - 1]) < 0.05); };
 /** The signature that was put in a form's box for it, which isn't what the box itself looks like. */
 export const signedIn = (c: PageContent, b: Box): number | null => {
   const area = (x: Box) => Math.max(0, x[2] - x[0]) * Math.max(0, x[3] - x[1]);
   // Also when it was made larger since, or moved a little.
-  const i = c.items.findIndex((o) => !o.hidden && area([Math.max(o.box[0], b[0]), Math.max(o.box[1], b[1]), Math.min(o.box[2], b[2]), Math.min(o.box[3], b[3])]) > 0.3 * Math.min(area(o.box), area(b)) && (o.kind === 'image' || (o.kind === 'path' && !!o.stroke && !o.fill && /C/i.test(o.d ?? '')) || (o.kind === 'text' && HANDS.some(([, l]) => (o.style?.label ?? '').replace(/^[A-Z]{6}\+/, '').startsWith(l.replace(/ /g, ''))))));
+  // A picture of the whole page, or a frame around the box, isn't one.
+  const i = c.items.findIndex((o) => !o.hidden && area(o.box) < 6 * area(b) && !(o.kind === 'path' && closed(o.d ?? '')) && area([Math.max(o.box[0], b[0]), Math.max(o.box[1], b[1]), Math.min(o.box[2], b[2]), Math.min(o.box[3], b[3])]) > 0.3 * Math.min(area(o.box), area(b)) && (o.kind === 'image' || (o.kind === 'path' && !!o.stroke && !o.fill && /C/i.test(o.d ?? '')) || (o.kind === 'text' && HANDS.some(([, l]) => (o.style?.label ?? '').replace(/^[A-Z]{6}\+/, '').startsWith(l.replace(/ /g, ''))))));
   return i < 0 ? null : i;
 };
 /** Signs in the box that a form has for it. */

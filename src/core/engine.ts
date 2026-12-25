@@ -35,6 +35,8 @@ export type ItemInfo = {
 export type PageContent = { rev: number; items: ItemInfo[]; annots: AnnotInfo[]; fonts: { res: string; name: string }[]; error?: string };
 export type Bitmap = { data: Uint8ClampedArray; w: number; h: number };
 export type Region = { scale: number; x: number; y: number; w: number; h: number };
+/** Letters missing in one edit and those in another. */
+const both = (a: string, b = '') => [...new Set(`${a} ${b}`.split(' ').filter(Boolean))].slice(0, 12).join(' ');
 export type EditResult = { info: DocInfo; sel?: { page: number; items: number[] }; annot?: number; /** Letters that no font here has. The page shows question marks for them. */ lost?: string };
 export type TextState = { chars: string[]; cs: number[]; lines: LineInfo[]; m: Mat; styles: TextStyle[]; pending: TextStyle | null; align: Align; leading: number; width: number; box: Box; subs: number; /** How many characters were inserted. */ added?: number; img?: Bitmap; region?: Region };
 export type TextOp =
@@ -722,11 +724,12 @@ export class Engine {
     }
     return n;
   }
-  textCancel() { if (this.session) this.dispose(this.session.mini); this.session = null; }
+  private textEnd() { if (this.session) this.dispose(this.session.mini); this.session = null; }
+  textCancel() { this.textEnd(); lost.clear(); }
   textCommit(): EditResult | null {
     const x = this.session;
     if (!x) return null;
-    this.textCancel();
+    this.textEnd();
     const w = this.textWriter(x);
     return w && this.editPage(x.ds.id, w.page, w.f);
   }
@@ -750,20 +753,21 @@ export class Engine {
   /** Format whole blocks without opening an editor. */
   async formatBlocks(id: number, page: number, items: number[], ops: TextOp[]): Promise<EditResult> {
     const { doc } = this.ds(id), from = doc.vi;
-    let r: EditResult = { info: this.info(id) }, sel = items.slice();
+    let r: EditResult = { info: this.info(id) }, sel = items.slice(), miss = '';
     try { for (let i = 0; i < sel.length; i++) {
       await this.textBegin(id, page, sel[i], 0.01);
       for (const o of ops) await this.textOp(o.t === 'fmt' ? { ...o, a: 0, b: this.session!.b.chars.length } : o);
       const before = this.parse(this.ds(id), page).items.length, x = this.textCommit();
-      if (x) { r = x; const d = this.parse(this.ds(id), page).items.length - before; if (d) { const was = sel[i]; sel = sel.map((v) => (v > was ? v + d : v)); } sel[i] = x.sel?.items[0] ?? sel[i]; }
+      if (x) { r = x; miss = both(miss, x.lost); const d = this.parse(this.ds(id), page).items.length - before; if (d) { const was = sel[i]; sel = sel.map((v) => (v > was ? v + d : v)); } sel[i] = x.sel?.items[0] ?? sel[i]; }
     } } catch (e) {
       // All of them or none.
       this.textCancel();
       while (doc.vi > from) this.undo(id);
+      doc.dropRedo();
       throw e;
     }
     this.join(doc, from);
-    return { ...r, info: this.info(id), sel: { page, items: sel } };
+    return { ...r, info: this.info(id), sel: { page, items: sel }, ...(miss && { lost: miss }) };
   }
 
   // ---- live previews
@@ -838,9 +842,13 @@ export class Engine {
   private looksFor(s: DocState) { return hasForm(s.doc) ? formFaces(s.doc, s.pages).flatMap((f) => facesFor('é', f)) : []; }
   private formCtx(s: DocState) { return { doc: s.doc, embeds: s.embeds, faces: (k: string) => this.faces.get(k) }; }
   /** Fills in the field that `widget` shows: words, the state of a box or button, or the choices of a list. */
+  private fieldFaces(s: DocState, widget: number, value: string | string[]) {
+    if (!s.doc.dict(new Ref(widget))) return [];
+    return [...faceOf(s.doc, new Ref(widget)).flatMap((f) => facesFor([value].flat().join('') + choices(s.doc, new Ref(widget)), f)), ...(s.doc.dict(s.doc.dict(s.doc.root)?.get('AcroForm'))?.has('CO') ? formFaces(s.doc, s.pages) : [])];
+  }
   async fillField(id: number, widget: number, value: string | string[]): Promise<EditResult> {
     const s = this.ds(id);
-    if (s.doc.dict(new Ref(widget))) await this.need([...faceOf(s.doc, new Ref(widget)).flatMap((f) => facesFor([value].flat().join('') + choices(s.doc, new Ref(widget)), f)), ...(s.doc.dict(s.doc.dict(s.doc.root)?.get('AcroForm'))?.has('CO') ? formFaces(s.doc, s.pages) : [])]);
+    await this.need(this.fieldFaces(s, widget, value));
     const touched: number[] = [];
     return this.tx(s, touched, () => { touched.push(...fillField(this.formCtx(s), s.pages, widget, value)); });
   }
@@ -1244,7 +1252,7 @@ export class Engine {
   /** Replaces the matches on a page, or only the one with the number `nth`. `missed` are those that couldn't be. */
   async replace(id: number, pid: number, query: Query, to: string, nth = -1): Promise<EditResult & { done: number; missed: number }> {
     const s = this.ds(id), page = this.indexOf(id, pid), from = s.doc.vi, all = this.hits(s, this.parse(s, page), query);
-    let done = 0, missed = 0, n = all.reduce((v, h) => v + h.at.length, 0);
+    let done = 0, missed = 0, miss = '', n = all.reduce((v, h) => v + h.at.length, 0);
     // From the end, so that the objects and matches that are left keep their numbers.
     for (const h of all.reverse()) {
       n -= h.at.length;
@@ -1261,11 +1269,11 @@ export class Engine {
           else edits.push({ a: m.a, b: m.b, text: m.pre + to, post: m.post });
         }
         for (const m of edits.reverse()) await this.textOp({ t: 'ins', at: m.a, del: m.b - m.a, text: m.text + m.post });
-        this.textCommit(); done += at.length;
+        miss = both(miss, this.textCommit()?.lost); done += at.length;
       } catch { this.textCancel(); missed += at.length; }
     }
     this.join(s.doc, from);
-    return { info: this.info(s), done, missed };
+    return { info: this.info(s), done, missed, ...(miss && { lost: miss }) };
   }
   private join(doc: Doc, vi: number) {
     doc.join(vi, (tags) => { const l = (tags as ({ touched: number[] | null } | null)[]).map((t) => t?.touched ?? null); return { touched: l.some((x) => !x) ? null : [...new Set(l.flat())] }; });
@@ -1410,13 +1418,15 @@ export class Engine {
     } finally { if (only) doc.rollback(); }
   }
   /** A copy to recover unsaved work from, with the text or comment still being typed, or null if there is none. Changes nothing. */
-  async draft(id: number, box?: { pid: number; id: number | null; spec: AnnotSpec }): Promise<Uint8Array | null> {
+  async draft(id: number, box?: { pid: number; id: number | null; spec: AnnotSpec }, field?: { id: number; v: string }): Promise<Uint8Array | null> {
     const s = this.ds(id), x = this.session, w = x?.ds === s ? this.textWriter(x) : null, on = box && s.pages.find((r) => r.num === box.pid), plain = () => (s.doc.vi === s.savedVi ? null : this.save(id));
-    if (!w && !on) return plain();
+    if (!w && !on && !field) return plain();
     const fonts = [...s.embeds];
     try {
       if (on) await this.need(facesFor(box!.spec.text ?? '', freeFace(box!.spec.free!)));
+      if (field) await this.need(this.fieldFaces(s, field.id, field.v));
       for (const [k, e] of fonts) if (!s.doc.has(e.font.num)) s.embeds.delete(k);
+      if (field) fillField(this.formCtx(s), s.pages, field.id, field.v);
       if (w) {
         const ref = s.pages[w.page], q = this.parse(s, w.page), pe = new PageEdit(s.doc, ref, s.embeds), o = w.f(pe, q);
         pe.setData(o.data);
@@ -1428,7 +1438,7 @@ export class Engine {
       }
       return this.save(id);
     } catch { s.doc.rollback(); return plain(); // better without that text than not at all
-    } finally { s.doc.rollback(); s.embeds.clear(); for (const [k, v] of fonts) s.embeds.set(k, v); }
+    } finally { s.doc.rollback(); lost.clear(); s.embeds.clear(); for (const [k, v] of fonts) s.embeds.set(k, v); }
   }
   version(id: number) { return this.ds(id).doc.vi; }
   /** `vi` is the version that was written, which may no longer be the current one. */

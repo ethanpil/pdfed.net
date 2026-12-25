@@ -1528,6 +1528,35 @@ test('says which letters no font here has, and formats all blocks or none', asyn
   const v = e.version(id);
   await expect(e.formatBlocks(id, 0, [0, 1], [{ t: 'fmt', a: 0, b: 0, patch: { family: 'nosuchfont' } }])).rejects.toThrow();
   expect(e.version(id)).toBe(v);
+  expect(e.info(id).canRedo).toBe(false);
+  expect((await e.replace(id, e.info(id).pages[0].id, { text: 'one' }, '\u540d')).lost).toBe('\u540d');
+});
+test('whole words include their accents', () => {
+  const at = (s: string, text: string) => matches([...s], { text, whole: true }).map((m) => m.a);
+  expect([at('le mod\u00e8le', 'le'), at('Vel\u00e1zquez', 'zquez'), at('caf\u00e9s', 's'), at('un caf\u00e9', 'caf\u00e9')]).toEqual([[0], [], [], [3]]);
+});
+test('forms with a decimal comma work out the right amounts', async () => {
+  const js = (s: string) => `<</S/JavaScript/JS(${s.replace(/[()\\]/g, '\\$&')})>>`, w = (t: string, y: number, x = '') => `<</Type/Annot/Subtype/Widget/F 4/FT/Tx/T(${t})/Rect[100 ${y} 300 ${y + 20}]/AA<</F ${js('AFNumber_Format(2, 2, 0, 0, "", true);')}${x}>>>>`;
+  const e = await makeEngine(), { id, pages: [{ id: pid }] } = e.open(pdf({ page: '/Annots[5 0 R 6 0 R 7 0 R]', cat: '/AcroForm<</Fields[5 0 R 6 0 R 7 0 R]/CO[7 0 R]/DA(/Helv 12 Tf 0 g)>>', more: [w('net', 600), w('rate', 560), w('tax', 520, `/C ${js('AFSimple_Calculate("PRD", new Array("net", "rate"));')}`)] }));
+  const fs = () => e.fields(id, pid).fields, [a, b] = fs();
+  await e.fillField(id, a.id, '64,50'); await e.fillField(id, b.id, '0,19');
+  expect(fs()[2].value).toBe('12.255');
+  await e.fillField(id, a.id, '12.500'); await e.fillField(id, b.id, '2');
+  expect([fs()[0].value, fs()[2].value]).toEqual(['12500', '25000']);
+  await e.fillField(id, a.id, '64,50'); await e.fillField(id, b.id, '0,19'); await e.flattenForm(id);
+  const words = e.read(id, pid).blocks.map((x) => x.chars.join('').trim());
+  expect(words[2]).toMatch(/^12,2[56]$/);
+});
+test('an answer in letters no font here has keeps its look', async () => {
+  const e = await makeEngine(), { id, pages: [{ id: pid }] } = e.open(pdf({ page: '/Annots[5 0 R]', cat: '/AcroForm<</NeedAppearances true/Fields[5 0 R]/DA(/Helv 12 Tf 0 g)>>', more: ['<</Type/Annot/Subtype/Widget/F 4/FT/Tx/T(a)/V<FEFF738B5C0F>/Rect[100 100 300 120]/AP<</N 6 0 R>>>>', form('1 0 0 rg 0 0 200 20 re f')] })), was = e.render(id, 0, REG).data;
+  const r = await e.duplicatePages(id, [0]);
+  expect([r.lost, diff(was, e.render(id, 0, REG).data)]).toEqual([undefined, 0]);
+  void pid;
+});
+test('a recovery copy has what is typed in a field, and the file stays as it was', async () => {
+  const e = await makeEngine(), { id, pages: [{ id: pid }] } = e.open(formFile()), [a] = e.fields(id, pid).fields, v = e.version(id);
+  const b = e.open((await e.draft(id, undefined, { id: a.id, v: 'half a na' }))!);
+  expect([e.fields(b.id, b.pages[0].id).fields[0].value, e.fields(id, pid).fields[0].value, e.version(id)]).toEqual(['half a na', '', v]);
 });
 test('a mirrored text box stays the right way up', () => {
   const f = { family: 'arimo', bold: false, italic: false, size: 12, ink: [0, 0, 0] as [number, number, number], align: 0 as const, w: 100, h: 20, tip: null, m: [1, 0, 0, 1, 100, 200] as Mat };

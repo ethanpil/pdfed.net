@@ -4,7 +4,7 @@ import type { RGB } from './content';
 import { ResEdit } from './edit';
 import { faceKey, type Embedded } from './fonts';
 import type { Box } from './geom';
-import { setText, textWidth, writeBlock, type Align, type Faces } from './text';
+import { setText, textWidth, writeBlock, type Align, type Faces, lost } from './text';
 
 export type FieldKind = 'text' | 'check' | 'radio' | 'combo' | 'list' | 'button' | 'sign';
 /** One place on a page where a field shows. Several can belong to the same field. */
@@ -127,13 +127,15 @@ const drawMark = (doc: Doc, d: Dict, round: boolean, on: boolean): Ref => {
 // ---- numbers that a form works out by itself
 const script = (doc: Doc, d: Dict, k: string) => str(doc, doc.dict(doc.dict(up(doc, d, 'AA'))?.get(k))?.get('JS'));
 const args = (s: string) => [...s.matchAll(/"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|(-?[\d.]+|true|false)/g)].map((m) => (m[1] ?? m[2])?.replace(/\\u([0-9a-f]{4})/gi, (_, x) => String.fromCharCode(parseInt(x, 16))).replace(/\\(.)/g, '$1') ?? m[3]);
-/** `comma` says whether that is what the field has before its decimals. Without knowing, it's a guess. */
+/** Reads a stored number. `comma` says whether that is what the field has before its decimals. Without knowing, it's a guess. A single point is before decimals in any case, as programs write what they work out that way. */
 const numberIn = (s: string, comma: boolean | null = null): number => {
   const a = /[.,]?\d[\d.,’' ]*/.exec(s)?.[0].replace(/[’' ]/g, '') ?? '', both = a.includes(',') && a.includes('.');
-  const c = both ? a.lastIndexOf(',') > a.lastIndexOf('.') : comma ?? /,\d{1,2}$/.test(a), grouped = c ? /^\d{1,3}(\.\d{3})+(,|$)/ : /^\d{1,3}(,\d{3})+(\.|$)/;
-  const n = both || grouped.test(a) ? a.split(c ? '.' : ',').join('') : a;
+  const c = both ? a.lastIndexOf(',') > a.lastIndexOf('.') : comma ?? /,\d{1,2}$/.test(a), dots = a.split('.').length > 2;
+  const n = dots || (c && both) ? a.split('.').join('') : !c && (both || /^\d{1,3}(,\d{3})+$/.test(a)) ? a.split(',').join('') : a;
   return (parseFloat(n.replace(',', '.')) || 0) * (/^[^\d]*-|^\s*\(.*\)\s*$/.test(s) ? -1 : 1);
 };
+/** What people write as 1.234 where decimals come after a comma is stored without the point. */
+const ungrouped = (s: string) => (/^\D*\d{1,3}(\.\d{3})+(,\d*)?\D*$/.test(s) ? s.replace(/(\d)\.(?=\d)/g, '$1') : s);
 /** Whether a field has a comma before its decimals, if it says so. */
 const commaIn = (doc: Doc, d: Dict): boolean | null => { const m = /AF(?:Number|Percent)_(?:Format|Keystroke)\s*\(([^)]*)\)/.exec(script(doc, d, 'F') || script(doc, d, 'K')); if (!m) return null; const s = +args(m[1])[1]; return s === 2 || s === 3; };
 /** How a field shows its value: forms can ask for so many decimals or a currency. Anything else they ask for needs scripts, which aren't run. */
@@ -202,6 +204,7 @@ export const fillField = (c: Ctx, pages: Ref[], id: number, v: string | string[]
   const { doc } = c, w = new Ref(id), f = fieldOf(doc, w), at = places(doc, pages), done = [f];
   if (!isWidget(doc, doc.dict(w))) throw new Error('This field isn’t there any more.');
   const max = doc.num(up(doc, doc.dict(w), 'MaxLen')), kind = kindOf(doc, doc.dict(w)!);
+  if (kind === 'text' && typeof v === 'string' && commaIn(doc, doc.dict(f)!)) v = ungrouped(v);
   for (const x of sameName(doc, f)) { write(c, x, kind === 'text' && max > 0 && typeof v === 'string' ? [...v].slice(0, max).join('') : v, w); if (x.num !== f.num) done.push(x); }
   const order = doc.arr(acro(doc)?.get('CO')).filter((r): r is Ref => r instanceof Ref && r.num !== f.num);
   if (order.length) {
@@ -249,8 +252,10 @@ export const drawMissing = ({ doc, embeds, faces }: Ctx, pages: Ref[]) => {
       continue;
     }
     if (kind === 'button' || (look instanceof Stream && !all)) continue;
-    const d: Dict = new Map(old), V = doc.get(up(doc, d, 'V')), list = Array.isArray(V) ? V.map((x) => str(doc, x)) : V === null ? [] : [str(doc, V)], opts = optsOf(doc, d);
+    const d: Dict = new Map(old), before = [...lost], V = doc.get(up(doc, d, 'V')), list = Array.isArray(V) ? V.map((x) => str(doc, x)) : V === null ? [] : [str(doc, V)], opts = optsOf(doc, d);
     d.set('AP', dict({ N: kind === 'check' || kind === 'radio' ? drawMark(doc, d, kind === 'radio', (doc.name(d.get('AS')) || 'Off') !== 'Off') : drawText(doc, d, embeds, faces, kind === 'text' ? shownAs(doc, d, list[0] ?? '') : opts.find((o) => o.v === list[0])?.l ?? list[0] ?? '', kind === 'list' ? opts.map((o) => ({ l: o.l, on: list.includes(o.v) })) : null) }));
+    // A look with letters that no font here has is better than question marks.
+    if (look instanceof Stream && lost.size > before.length) { lost.clear(); for (const c of before) lost.add(c); continue; }
     doc.put(r, d);
   }
 };

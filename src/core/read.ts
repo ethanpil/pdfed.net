@@ -31,7 +31,7 @@ export const wording = (pages: { blocks: ReadBlock[]; from?: Pos; to?: Pos }[]):
   return out;
 }).filter(Boolean).join('\n');
 
-const letter = /[\p{L}\p{N}_]/u;
+const letter = /[\p{L}\p{M}\p{N}_]/u;
 /** Where a word or phrase starts in a text, or only where it isn't a part of longer words. */
 export const occurrences = (text: string, word: string, whole = false): number[] => {
   const out: number[] = [], a = letter.test(word[0] ?? ''), z = letter.test(word[word.length - 1] ?? '');

@@ -80,7 +80,8 @@ const done = async () => { await endText(); await busy(); return !boxOpen() && !
 const save = async (as = false) => {
   const t = app.cur;
   if (!t) return;
-  if (!(await done()) || !(await checkMarks()) || app.cur !== t) return;
+  if (!(await done())) { if (app.cur === t) toast('Not saved. What you typed last couldn’t be put on the page.', 'error'); return; }
+  if (!(await checkMarks()) || app.cur !== t) return;
   const w = window as unknown as Picker;
   try {
     let hd = as ? undefined : t.handle;
@@ -377,17 +378,17 @@ const find = (swap = false) => {
     const t = app.cur, q = query(), put = to.value;
     await endText();
     if (!t || app.cur !== t) return;
-    let done = 0, missed = 0, ok = false;
+    let done = 0, missed = 0, ok = false, lost = '';
     await edit(async () => {
       const { id } = t.info, vi = await api.version(id);
       try {
         for (const [i, p] of [...t.info.pages].entries()) {
           const r = await api.replace(id, p.id, q, put);
-          done += r.done; missed += r.missed;
+          done += r.done; missed += r.missed; if (r.lost) lost = [...new Set([...lost.split(' '), ...r.lost.split(' ')].filter(Boolean))].slice(0, 12).join(' ');
           if (i % 10 === 9) toast(`Replacing… page ${i + 1} of ${t.info.pages.length}`);
         }
         ok = true;
-      } finally { if (app.tabs.includes(t)) settle(t, await api.joinFrom(id, vi)); }
+      } finally { if (app.tabs.includes(t)) settle(t, { ...(await api.joinFrom(id, vi)), ...(lost && { lost }) }); }
       return null;
     }, false, t);
     // Otherwise it says what went wrong already.

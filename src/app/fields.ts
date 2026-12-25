@@ -27,14 +27,17 @@ const isText = (el: HTMLElement): el is HTMLInputElement | HTMLTextAreaElement =
 const valueOf = (c: Ctl): string | string[] => (c.el instanceof HTMLSelectElement ? (c.f.kind === 'list' ? [...c.el.selectedOptions].map((o) => o.value) : c.el.value) : (c.el as HTMLInputElement).value);
 const flat = (v: string | string[]) => (Array.isArray(v) ? v.join('\n') : v);
 const fill = (id: number, v: string | string[]) => edit((d) => api.fillField(d.info.id, id, v), true);
-/** Takes over what was typed, if it's new. */
-const commit = (c: Ctl) => {
-  if (!isText(c.el) && !(c.el instanceof HTMLSelectElement)) return;
+/** What a field was changed to since it was last taken over, or null. */
+const fresh = (c: Ctl): string | string[] | null => {
   let v = valueOf(c);
   // What is typed in a list that also takes other words is a choice if it says the same.
   if (c.f.kind === 'combo' && isText(c.el) && typeof v === 'string') v = c.f.opts.find((o) => o.l === v)?.v ?? v;
-  if (flat(v) === c.was || (isText(c.el) && c.el.value === labelOf(c.f, c.was))) return;
-  const { was } = c;
+  return flat(v) === c.was || (isText(c.el) && c.el.value === labelOf(c.f, c.was)) ? null : v;
+};
+const commit = (c: Ctl) => {
+  if (!isText(c.el) && !(c.el instanceof HTMLSelectElement)) return;
+  const v = fresh(c), { was } = c;
+  if (v === null) { if (isText(c.el) && c.el.value !== labelOf(c.f, was)) c.el.value = labelOf(c.f, was); return; }
   c.was = flat(v);
   c.el.classList.add('wait');
   // What didn't get through is still new.
@@ -61,8 +64,9 @@ const focusOn = (f: Field, i: number) => {
   const el = [...live.values()].map((e) => layers.get(e)?.ctl.get(f.id)?.el).find(Boolean);
   if (el) { wanted = 0; el.focus(); } else { wanted = f.id; goPage(i); }
 };
-/** Whether something is typed in a field that isn't part of the document yet. */
-export const typing = () => { for (const e of live.values()) for (const c of layers.get(e)?.ctl.values() ?? []) if (isText(c.el) && c.el.value !== labelOf(c.f, c.was)) return true; return false; };
+/** What is typed in a field and isn't part of the document yet. */
+export const typed = (): { id: number; v: string } | null => { for (const e of live.values()) for (const c of layers.get(e)?.ctl.values() ?? []) if (isText(c.el)) { const v = fresh(c); if (v !== null) return { id: c.f.id, v: flat(v) }; } return null; };
+export const typing = () => !!typed();
 const keys = (c: Ctl, e: PageEl) => (ev: KeyboardEvent) => {
   // Keys that pick what an input method offers.
   if (ev.isComposing || ev.keyCode === 229) { ev.stopPropagation(); return; }
@@ -70,7 +74,7 @@ const keys = (c: Ctl, e: PageEl) => (ev: KeyboardEvent) => {
   if (ev.key === 'Tab') { ev.preventDefault(); commit(c); void step(c, e, ev.shiftKey ? -1 : 1); }
   else if (ev.key === 'Escape') { if (isText(c.el)) c.el.value = labelOf(c.f, c.was); c.el.blur(); }
   else if (ev.key === 'Enter' && c.el instanceof HTMLInputElement) { ev.preventDefault(); commit(c); }
-  else if (ctl && !ev.altKey && /^[zy]$/i.test(ev.key) && (!isText(c.el) || c.el.value === labelOf(c.f, c.was))) { ev.preventDefault(); cmd(ev.shiftKey || /y/i.test(ev.key) ? 'redo' : 'undo'); }
+  else if (ctl && !ev.altKey && /^[zy]$/i.test(ev.key) && (!isText(c.el) || fresh(c) === null)) { ev.preventDefault(); cmd(ev.shiftKey || /y/i.test(ev.key) ? 'redo' : 'undo'); }
   else if (ctl) return;
   ev.stopPropagation();
 };
@@ -107,7 +111,7 @@ const make = (f: Field, e: PageEl): Ctl => {
   return c;
 };
 const update = (c: Ctl, f: Field) => {
-  const busy = document.activeElement === c.el && isText(c.el) && c.el.value !== labelOf(c.f, c.was);
+  const busy = document.activeElement === c.el && isText(c.el) && fresh(c) !== null;
   c.f = f; c.was = f.value; c.next = undefined;
   if (f.kind === 'check' || f.kind === 'radio') c.el.setAttribute('aria-checked', String(f.checked));
   else if (c.el instanceof HTMLSelectElement) {

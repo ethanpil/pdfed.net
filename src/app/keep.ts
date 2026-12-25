@@ -1,10 +1,10 @@
 // What stays in this browser between visits: copies of unsaved work, and the files opened last.
-import { app, busy, emit, on, store, type Tab } from './app';
+import { app, emit, on, store, type Tab } from './app';
 import { btn, dialog, field, h, icon, redraw, toast } from './dom';
-import { typing } from './fields';
+import { typed } from './fields';
 import { boxDraft } from './notes';
 import { idleApi } from './rpc';
-import { enders, text } from './view';
+import { text } from './view';
 
 type Entry = { id: string; name: string; time: number; size: number; handle?: FileSystemFileHandle };
 type Draft = Entry & { /** The window it is open in. */ win: string; /** For files that had a password: what it takes to read the copy with it. */ lock?: { salt: Uint8Array; iv: Uint8Array } };
@@ -57,14 +57,12 @@ const left = async (): Promise<Draft[]> => { const [d, a] = await Promise.all([a
 /** What was last kept of each open file. */
 const kept = new Map<Tab, { id: string; info: unknown; st: unknown }>();
 let timer = 0, due = Infinity, going: Promise<void> | null = null, rest = 0, warned = false;
-/** What is still being typed: the text on the page, or the words in a comment. */
-const half = (t: Tab): unknown => (text?.t === t ? text.st : boxDraft(t)?.spec.text ?? null);
-const stale = (t: Tab) => { const k = kept.get(t), st = half(t); return (t === app.cur && typing()) || ((t.info.dirty || st) && (!k || k.info !== t.info || k.st !== st)); };
+/** What is still being typed: the text on the page, or the words in a comment or a field of a form. */
+const half = (t: Tab): unknown => { const f = t === app.cur ? typed() : null; return text?.t === t ? text.st : boxDraft(t)?.spec.text ?? (f && `${f.id} ${f.v}`); };
+const stale = (t: Tab) => { const k = kept.get(t), st = half(t); return ((t.info.dirty || st) && (!k || k.info !== t.info || k.st !== st)); };
 const keepOne = async (t: Tab) => {
-  // What is typed in a form goes into it first.
-  if (t === app.cur && typing()) { for (const f of enders) f(); await busy(); }
-  const { info } = t, st = half(t), box = boxDraft(t), was = kept.get(t), id = was?.id ?? newId(), t0 = performance.now();
-  const bytes = await idleApi.draft(info.id, box);
+  const { info } = t, st = half(t), box = boxDraft(t), field = t === app.cur ? typed() ?? undefined : undefined, was = kept.get(t), id = was?.id ?? newId(), t0 = performance.now();
+  const bytes = await idleApi.draft(info.id, box, field);
   rest = Math.max(rest, performance.now() + (performance.now() - t0) * 15);
   if (!app.tabs.includes(t) || !keeping()) return;
   if (!bytes) { if (was && !t.info.dirty) await letGo(t); else kept.set(t, { id, info, st }); return; }
