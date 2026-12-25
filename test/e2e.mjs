@@ -254,6 +254,13 @@ await page.mouse.move(...(await spot(270, 350))); await page.mouse.down(); await
 await page.mouse.move(700, 400, { steps: 2 }); await page.mouse.up(); await idle(600);
 ok('an object stays on its page when that is scrolled away during a drag', x0 > 210 && (await val('Distance from left, in points')) === x0, [x0, await val('Distance from left, in points')]);
 
+clean('pages', errs);
+};
+const orders = async () => {
+const { page, errs, idle, spot, heading, val, dragBy, open, listed, now, menu, wheelTo } = await start();
+/** Deletes pages one after the other, without waiting for anything. */
+const del = (...els) => page.evaluate((els) => { for (const e of els) { e.click(); document.querySelector('#pages [aria-label="Delete selected pages"]').click(); } }, els);
+const thumbEls = () => page.locator('.pg').elementHandles();
 // Commands given faster than they are carried out
 await open(...['one', 'two', 'three', 'four', 'five'].map((n) => words(`Page ${n}`, 700)));
 const ids = () => page.locator('.pg').evaluateAll((l) => l.map((e) => e.dataset.id));
@@ -291,7 +298,7 @@ ok('typing goes on behind pasted words', (await listed()).some((s) => s.includes
 await open(''); await page.locator('[data-m="Page"]').click(); await menu('Rotate page right'); await paste('A mean x\u0304 of 5'); await page.locator('#panel .ob').first().click(); await idle(400);
 ok('pasted words are upright on a turned page', (await val('Rotation in degrees, clockwise')) === 0 && (await val('Distance from left, in points')) < 80, await val('Rotation in degrees, clockwise'));
 ok('typing goes on behind letters with marks', (await listed()).join().endsWith(' of 5!'), await listed());
-clean('pages', errs);
+clean('orders', errs);
 };
 const across = async () => {
 const { page, errs, idle, spot, val, open, listed, now, menu, wheelTo } = await start();
@@ -489,5 +496,21 @@ ok('a transparent picture keeps its ink, even when confirmed at once', await pag
 await page.getByRole('button', { name: 'Forget this signature' }).first().click(); await idle(200); ok('and can be forgotten', (await page.locator('.sig').count()) === 4);
 clean('signing', errs); await page.context().close();
 };
-await Promise.all([signing(), reading(), forms(), toolbar(), text(), images(), shapes(), saving(), pages(), across(), panel(), late()].map((p) => p.catch((e) => ok('ran to the end', false, e.stack))));
+const redacting = async () => {
+const { page, errs, snap, idle, spot, open, dragBy, undo, menu } = await start();
+const said = async (q) => { await page.getByText(q).first().waitFor({ timeout: 4000 }).catch(() => {}); return (await page.locator('#props').innerText()).includes(q); };
+await open(words('Pay SECRET now', 740) + ' ' + words('Second line', 600) + ' 0 0 1 rg 100 200 300 200 re f');
+await page.keyboard.press('m'); await idle(300);
+await dragBy(await spot(100, 460), await spot(250, 530)); ok('an area can be marked', await said('Remove 1 marked area'), await page.locator('#props').innerText());
+await dragBy(await spot(140, 45), await spot(225, 45)); ok('and text by dragging across it', await said('Remove 2 marked areas')); await snap('24-marked');
+await undo(); ok('marks can be undone', await said('Remove 1 marked area')); await page.keyboard.press('Control+y'); await said('Remove 2 marked areas');
+await page.keyboard.press('Control+s'); await page.getByText('Redaction isn’t finished').waitFor(); await page.getByRole('button', { name: 'Cancel' }).click();
+await page.locator('[data-m=Tools]').click(); await menu('Apply redactions'); await page.locator('dialog').getByRole('button', { name: 'Remove', exact: true }).click(); await said('Nothing marked yet');
+await page.keyboard.press('v'); await idle(400); await page.mouse.move(5, 5); await snap('25-redacted'); const objs = await page.locator('#panel').innerText(); ok('applying takes the words out', !/SECRET/.test(objs) && /Second line/.test(objs), objs);
+const dl = page.waitForEvent('download'); await page.keyboard.press('Control+s'); const f = path.resolve('test/out/redacted.pdf'); await (await dl).saveAs(f);
+await open(fs.readFileSync(f)); await idle(500); const o2 = await page.locator('#panel').innerText(); ok('and saving keeps them out', !/SECRET/.test(o2) && /Second line/.test(o2), o2);
+clean('redacting', errs); await page.context().close();
+};
+const parts = { redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY?.split(',');
+await Promise.all(Object.entries(parts).filter(([n]) => !only || only.includes(n)).map(async ([n, f]) => { const t = Date.now(); await f().catch((e) => ok('ran to the end', false, e.stack)); if (process.env.TIMES) console.log(`ok ${n} took ${Math.round((Date.now() - t) / 1000)}s`); }));
 await browser.close(); console.log(bad ? `${bad} failed` : 'all passed'); process.exit(bad ? 1 : 0);

@@ -12,6 +12,14 @@ const ready = (async () => {
     const f = await fetch(new URL(`fonts/${key}.ttf`, base)).catch(() => null);
     if (!f?.ok) throw new Error('This font isn’t on your device yet. Connect to the internet once to get it.');
     return new Uint8Array(await f.arrayBuffer());
+  }, async (rgb, w, h, quality) => {
+    if (typeof OffscreenCanvas === 'undefined') return null;
+    const c = new OffscreenCanvas(w, h), g = c.getContext('2d');
+    if (!g) return null;
+    const d = g.createImageData(w, h), o = d.data;
+    for (let i = 0, k = 0; k < rgb.length; i += 4, k += 3) { o[i] = rgb[k]; o[i + 1] = rgb[k + 1]; o[i + 2] = rgb[k + 2]; o[i + 3] = 255; }
+    g.putImageData(d, 0, 0);
+    return new Uint8Array(await (await c.convertToBlob({ type: 'image/jpeg', quality })).arrayBuffer());
   });
 })();
 ready.catch(() => {});

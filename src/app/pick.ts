@@ -4,11 +4,12 @@ import type { Pos, ReadBlock, ReadPage } from '../core/engine';
 import { apply, inv, quads, type Box } from '../core/geom';
 import { app, edit, emit, on, pageNo, type Tab } from './app';
 import { hex, s } from './dom';
+import { redactSpec } from './redact';
 import { api } from './rpc';
 import { caretAt, clicks, drag, extras, live, overlay, pageAt, ptIn, qpoly, setDraft, setTool, toolDown } from './view';
 
 type Pt = [number, number];
-const MARKS = { highlight: 'Highlight', underline: 'Underline', strike: 'StrikeOut' } as const;
+const MARKS = { highlight: 'Highlight', underline: 'Underline', strike: 'StrikeOut', redact: 'Redact' } as const;
 export type Mark = keyof typeof MARKS;
 
 // ---- the words on each page
@@ -123,12 +124,12 @@ export const pickAll = async () => {
   overlay(); settlePick();
 };
 export const pickedWords = async (): Promise<string> => { const x = picked; return x ? (x.text ??= await api.textBetween(x.t.info.id, x.a, x.b)) : ''; };
-const spec = (m: Mark): Omit<AnnotSpec, 'geo'> => ({ type: MARKS[m], color: m === 'highlight' ? app.opts.mark : app.opts.line, fill: null, width: 1, alpha: 1, author: app.author });
+const spec = (m: Mark): Omit<AnnotSpec, 'geo'> => m === 'redact' ? redactSpec() : ({ type: MARKS[m], color: m === 'highlight' ? app.opts.mark : app.opts.line, fill: null, width: 1, alpha: 1, author: app.author });
 /** Highlights, underlines or strikes out what is selected. */
 export const markPicked = (m: Mark) => { const x = picked; if (x && x.t === app.cur) void edit((d) => api.markText(d.info.id, x.a, x.b, spec(m)), true); };
 on(['tool'], () => {
   if (!picked) return;
-  if (app.tool in MARKS) { markPicked(app.tool as Mark); setTool('read'); } else if (app.tool !== 'read') unpickText();
+  if (app.tool in MARKS) { markPicked(app.tool as Mark); if (app.tool !== 'redact') setTool('read'); } else if (app.tool !== 'read') unpickText();
 });
 on(['doc', 'tabs'], () => {
   const x = picked;
@@ -152,11 +153,11 @@ const markDown = (tool: Mark) => (ev: PointerEvent) => {
     geo = [];
     const A = nearest(blocks, p), B = nearest(blocks, q);
     if (A && B && A.d <= 8) { const [x, y] = A.b < B.b || (A.b === B.b && A.c <= B.c) ? [A, B] : [B, A]; geo = quadsOf(blocks, x, y); }
-    else if (type === 'Highlight') {
+    else if (type === 'Highlight' || type === 'Redact') {
       const b = [Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[0], q[0]), Math.max(p[1], q[1])];
       if (b[2] - b[0] > 2 && b[3] - b[1] > 2) geo = [[b[0], b[3], b[2], b[3], b[0], b[1], b[2], b[1]]];
     }
-    setDraft({ page: e.i, el: geo.map((g) => type === 'Highlight' ? qpoly(g, '', { style: `fill:${hex(colr)};mix-blend-mode:multiply` }) : s('line', type === 'Underline' ? { x1: g[4], y1: g[5], x2: g[6], y2: g[7], style: `stroke:${hex(colr)};stroke-width:2px` } : { x1: (g[0] + g[4]) / 2, y1: (g[1] + g[5]) / 2, x2: (g[2] + g[6]) / 2, y2: (g[3] + g[7]) / 2, style: `stroke:${hex(colr)};stroke-width:2px` })) });
+    setDraft({ page: e.i, el: geo.map((g) => type === 'Redact' ? qpoly(g, '', { style: 'fill:#d91a1a40;stroke:#d91a1a;stroke-width:1.5px' }) : type === 'Highlight' ? qpoly(g, '', { style: `fill:${hex(colr)};mix-blend-mode:multiply` }) : s('line', type === 'Underline' ? { x1: g[4], y1: g[5], x2: g[6], y2: g[7], style: `stroke:${hex(colr)};stroke-width:2px` } : { x1: (g[0] + g[4]) / 2, y1: (g[1] + g[5]) / 2, x2: (g[2] + g[6]) / 2, y2: (g[3] + g[7]) / 2, style: `stroke:${hex(colr)};stroke-width:2px` })) });
   };
   const read = readPage(t, e.id).then((r) => { if (r) blocks = r.blocks; });
   drag(ev, e, (m) => { q = ptIn(e, m); calc(); }, (_, cancelled) => {
@@ -164,7 +165,7 @@ const markDown = (tool: Mark) => (ev: PointerEvent) => {
     void read.then(() => {
       if (q !== p) calc();
       if (!geo.length) { setDraft(null); return; }
-      void edit(async () => { const page = pageNo(t, e.id); return page < 0 ? null : api.addAnnot(t.info.id, page, { ...spec(tool), geo }); }).then(() => setDraft(null));
+      void edit(async () => { const page = pageNo(t, e.id); return page < 0 ? null : api.addAnnot(t.info.id, page, { ...spec(tool), geo }); }, tool === 'redact').then(() => setDraft(null));
     });
   });
 };

@@ -5,7 +5,7 @@ import { api } from './rpc';
 
 export type Sel = { page: number; items: number[]; annots: number[] };
 export type Tab = { info: DocInfo; name: string; handle?: FileSystemFileHandle; zoom: number; sx: number; sy: number; page: number; /** The page last jumped to or clicked, and how far the view was scrolled then. */ aim?: { page: number; top: number }; content: Map<number, PageContent>; sel: Sel; psel: Set<number> };
-export type Tool = 'select' | 'read' | 'text' | 'hand' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'ink' | 'highlight' | 'underline' | 'strike' | 'note' | 'sign' | 'crop';
+export type Tool = 'select' | 'read' | 'text' | 'hand' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'ink' | 'highlight' | 'underline' | 'strike' | 'note' | 'redact' | 'sign' | 'crop';
 type Ev = 'doc' | 'sel' | 'tool' | 'page' | 'zoom' | 'text' | 'tabs' | 'content';
 const subs: [Ev[], () => void][] = [];
 export const on = (evs: Ev[], f: () => void) => { subs.push([evs, f]); };
@@ -24,7 +24,7 @@ export const noSel = (page = 0): Sel => ({ page, items: [], annots: [] });
 export const pageNo = (t: Tab, id: number) => t.info.pages.findIndex((p) => p.id === id);
 export const app = {
   tabs: [] as Tab[], cur: null as Tab | null, tool: 'select' as Tool, singleLines: false,
-  opts: { color: [0.86, 0.15, 0.15] as RGB, fill: null as RGB | null, width: 2, alpha: 1, dash: false, comment: false, mark: [1, 0.85, 0.1] as RGB, line: [0.86, 0.15, 0.15] as RGB },
+  opts: { color: [0.86, 0.15, 0.15] as RGB, fill: null as RGB | null, width: 2, alpha: 1, dash: false, comment: false, mark: [1, 0.85, 0.1] as RGB, line: [0.86, 0.15, 0.15] as RGB, redact: [0, 0, 0] as RGB | null },
   text: { family: 'arimo', bold: false, italic: false, under: false, size: 14, rgb: [0, 0, 0], label: '' } as TextStyle,
   fonts: [] as { key: string; label: string }[],
   author: (() => { try { return localStorage.getItem('author') ?? ''; } catch { return ''; } })(),
@@ -41,7 +41,7 @@ export const settle = (at: Tab, r: EditResult, keep = false) => {
   t.psel = new Set(picked.size ? t.info.pages.flatMap((p, i) => (picked.has(p.id) ? [i] : [])) : []);
   t.page = Math.min(t.page, r.info.pages.length - 1);
   if (r.sel) t.sel = { page: r.sel.page, items: r.sel.items, annots: keep ? t.sel.annots : r.annot ? [r.annot] : [] };
-  else if (r.annot) t.sel = { page: t.sel.page, items: [], annots: [r.annot] };
+  else if (r.annot && !keep) t.sel = { page: t.sel.page, items: [], annots: [r.annot] };
   else if (!keep) t.sel = noSel(t.page);
   emit('doc', 'sel');
 };

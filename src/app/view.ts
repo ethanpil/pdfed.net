@@ -337,7 +337,7 @@ const hitAnnot = (c: PageContent, p: Pt): number | null => {
   for (let i = c.annots.length - 1; i >= 0; i--) {
     const a = c.annots[i];
     if (!inBox(a.box, p, m)) continue;
-    if (/^(Highlight|Underline|StrikeOut)$/.test(a.type) && !a.geo.some((q) => inQuad(q, p, m))) continue;
+    if (/^(Highlight|Underline|StrikeOut|Redact)$/.test(a.type) && !a.geo.some((q) => inQuad(q, p, m))) continue;
     if ((a.type === 'Square' || a.type === 'Circle') && !a.fill) { const w = m + a.width; if (p[0] > a.box[0] + w && p[0] < a.box[2] - w && p[1] > a.box[1] + w && p[1] < a.box[3] - w) continue; }
     if (a.type === 'Line') { const [x0, y0, x1, y1] = a.geo[0], L = Math.hypot(x1 - x0, y1 - y0) || 1; if (Math.abs((x1 - x0) * (y0 - p[1]) - (x0 - p[0]) * (y1 - y0)) / L > m + a.width * 2) continue; }
     return a.id;
@@ -854,7 +854,7 @@ export const setTool = (n: typeof app.tool) => {
   if (n !== app.tool) { if (crop && n !== 'crop') endCrop(); if (n !== 'text') void endText(); }
   app.tool = n; hover = null;
   const t = app.cur, wait = busy(), clear = () => { if (t) { t.sel = noSel(t.page); emit('sel'); } };
-  if (/^(rect|ellipse|line|arrow|ink|highlight|underline|strike|note|text|read|sign)$/.test(n)) { if (wait) void wait.then(clear); else clear(); }
+  if (/^(rect|ellipse|line|arrow|ink|highlight|underline|strike|note|text|read|sign|redact)$/.test(n)) { if (wait) void wait.then(clear); else clear(); }
   scroll.className = `scroll ${n === 'hand' ? 't-hand' : n === 'text' || n === 'read' ? 't-text' : n === 'select' ? '' : 't-draw'}`;
   if (n === 'crop' && !crop) void cropSelected();
   emit('tool'); overlay();

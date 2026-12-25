@@ -1,21 +1,22 @@
 // Document engine: PDFium renders, the COS layer edits. Runs inside a worker
 // in the app and directly in Node for tests.
 import type { WrappedPdfiumModule } from '@embedpdf/pdfium';
-import { dict, Doc, latin1, N, PStr, Ref, Stream, strText, textStr, type Dict, type Obj } from './cos';
+import { concat, dict, Doc, latin1, N, num, PStr, Ref, Stream, strText, textStr, type Dict, type Obj } from './cos';
 import { addAnnot, listAnnots, removeAnnots, shapeOps, updateAnnot, type AnnotInfo, type AnnotSpec, type AnnotStyle, type ShapeSpec } from './annots';
 import { isClipped, layersAt, parseContent, type Content, type PObj, type RGB } from './content';
 import { angleOf, cleaned, emitItem, emitObj, frameOf, importer, inherited, inlineContent, itemBox, itemsOf, pageBoxOf, pageData, PageEdit, paintOp, rewrite, type Item, type Over } from './edit';
 import { choices, clearFields, drawMissing, faceOf, fillField, formFaces, hasForm, listFields, type Field } from './forms';
 import { familyOf } from './families';
 import { faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
-import { apply, bboxOf, fromView, graphemes, IDENT, intersect, mul, quads, toView, union, type Box, type Mat } from './geom';
+import { apply, bboxOf, fromView, graphemes, IDENT, intersect, inv, mul, quads, toView, union, type Box, type Mat } from './geom';
 import { addLayer, dropWording, fieldLooks, hider, importPages, isHider, layerOf, layers, newPage, pageRefs, rotationOf, setLayers, setPages, switchedOff, trimPages, type LayerInfo } from './pages';
 import { placed, wording, type Pos, type ReadBlock, type ReadPage } from './read';
+import { annotsUnder, areaOf, carryOut, dropFields, grown, inlineDict, leftUnder, plan, rowsUnder, type Area, type Picture } from './redact';
 import { addStyle, facesFor, fallbackFace, layout, loosen, makeChar, plain, setText, standIns, writeBlock, type Align, type Block, type Ch, type Style } from './text';
 
 export type { Align, Field, Pos, ReadBlock, ReadPage };
 export type PageInfo = { id: number; rev: number; box: Box; rot: number };
-export type DocInfo = { id: number; pages: PageInfo[]; canUndo: boolean; canRedo: boolean; layers: LayerInfo[]; dirty: boolean; signed: boolean; wasEncrypted: boolean; form: boolean };
+export type DocInfo = { id: number; pages: PageInfo[]; canUndo: boolean; canRedo: boolean; layers: LayerInfo[]; dirty: boolean; signed: boolean; wasEncrypted: boolean; form: boolean; /** How many areas are marked to be redacted. */ marks: number };
 export type TextStyle = { family: string; bold: boolean; italic: boolean; under: boolean; size: number; rgb: RGB; label: string };
 export type LineInfo = { s: number; e: number; v: number; xs: number[]; asc: number; desc: number };
 export type ItemInfo = {
@@ -51,6 +52,7 @@ class DocState {
   open = new Map<number, number>();
   parsed = new Map<number, Parsed>();
   read = new Map<number, ReadPage>();
+  marks = new Map<number, { rev: number; n: number }>();
   single = false;
   savedVi = 0;
   signed = false; wasEncrypted = false;
@@ -66,6 +68,12 @@ const blank = () => {
   const off = [...MINI.matchAll(/\d 0 obj/g)].map((m) => m.index!);
   return latin1(`${MINI}xref\n0 4\n0000000000 65535 f \n${off.map((o) => String(o).padStart(10, '0') + ' 00000 n \n').join('')}trailer\n<</Size 4/Root 1 0 R>>\nstartxref\n${MINI.length}\n%%EOF\n`);
 };
+/** The most pixels a picture keeps when parts of it are painted over. */
+const MAXPIX = 60e6;
+/** An upright box as a rectangle, which is drawn with sharper edges than other shapes. */
+const bboxed = (v: number[][]): string | null => { const b = bboxOf(v); return v.every(([x, y]) => Math.min(Math.abs(x - b[0]), Math.abs(x - b[2])) + Math.min(Math.abs(y - b[1]), Math.abs(y - b[3])) < 1e-3) ? `${[b[0], b[1], b[2] - b[0], b[3] - b[1]].map(num).join(' ')} re f\n` : null; };
+/** Turns red, green and blue bytes into a JPEG file, where the browser can. */
+export type Jpeg = (rgb: Uint8Array, w: number, h: number, quality: number) => Promise<Uint8Array | null>;
 export class NeedPassword extends Error { constructor(readonly kind: 'user' | 'owner', readonly wrong: boolean) { super('password'); } }
 
 export class Engine {
@@ -76,7 +84,7 @@ export class Engine {
   private session: Session | null = null;
   private clip: Clip | null = null;
   private dragMini: { key: string; ds: DocState } | null = null;
-  constructor(private p: WrappedPdfiumModule, private fetchFace: (key: string) => Promise<Uint8Array>) { p.PDFiumExt_Init(); }
+  constructor(private p: WrappedPdfiumModule, private fetchFace: (key: string) => Promise<Uint8Array>, private jpeg?: Jpeg) { p.PDFiumExt_Init(); }
 
   private ds(id: number) { const d = this.docs.get(id); if (!d) throw new Error('This document is closed.'); return d; }
   private get heap() { return (this.p.pdfium as unknown as { HEAPU8: Uint8Array }).HEAPU8; }
@@ -184,7 +192,7 @@ export class Engine {
     if (typeof s === 'number') s = this.ds(s);
     const { doc } = s;
     return {
-      id: s.id, canUndo: doc.canUndo, canRedo: doc.canRedo, dirty: doc.vi !== s.savedVi, layers: layers(doc).filter((l) => !l.own), signed: s.signed, wasEncrypted: s.wasEncrypted, form: hasForm(doc),
+      id: s.id, canUndo: doc.canUndo, canRedo: doc.canRedo, dirty: doc.vi !== s.savedVi, layers: layers(doc).filter((l) => !l.own), signed: s.signed, wasEncrypted: s.wasEncrypted, form: hasForm(doc), marks: s.pages.reduce((n, r) => n + this.marksOn(s as DocState, r), 0),
       pages: s.pages.map((r) => { const d = doc.dict(r)!; return { id: r.num, rev: (s as DocState).rev.get(r.num) ?? 0, box: pageBoxOf(doc, d), rot: rotationOf(doc, d) }; }),
     };
   }
@@ -781,6 +789,107 @@ export class Engine {
       const cat: Dict = new Map(doc.dict(doc.root)!);
       cat.delete('AcroForm'); doc.put(doc.root, cat);
     });
+  }
+
+  // ---- redaction
+  /** Counts the areas marked on a page, which only changes along with the page. */
+  private marksOn(s: DocState, r: Ref): number {
+    const rev = s.rev.get(r.num) ?? 0, hit = s.marks.get(r.num);
+    if (hit?.rev === rev) return hit.n;
+    const n = s.doc.arr(s.doc.dict(r)!.get('Annots')).filter((a) => s.doc.name(s.doc.dict(a)?.get('Subtype')) === 'Redact').length;
+    s.marks.set(r.num, { rev, n });
+    return n;
+  }
+  /** A picture with the parts under `areas` painted over, or null if it can't be read, in which case it has to go altogether. */
+  private async paintOver(s: DocState, o: PObj, body: Uint8Array, res: Dict | null, areas: Area[], fill: RGB): Promise<Picture | null> {
+    const { doc } = s, f = o.name === undefined ? null : doc.get(doc.dict(res?.get('XObject'))?.get(o.name)), src = f instanceof Stream ? f.dict : inlineDict(body);
+    if (!src) return null;
+    const both = [src, doc.dict(src.get('SMask')), doc.dict(src.get('Mask'))].filter((d): d is Dict => !!d), dim = (k: string, l: string) => Math.max(...both.map((d) => doc.num(d.get(k) ?? d.get(l))));
+    const stencil = doc.get(src.get('ImageMask') ?? src.get('IM')) === true, from = JSON.stringify([src.get('Filter') ?? src.get('F')].flat().map((x) => (x instanceof Ref ? doc.arr(x).map((y) => doc.name(y)).join() || doc.name(x) : doc.name(x))));
+    let w = dim('Width', 'W'), h = dim('Height', 'H');
+    if (!(w > 0 && h > 0)) return null;
+    const k = Math.min(1, Math.sqrt(MAXPIX / (w * h)));
+    w = Math.max(1, Math.round(w * k)); h = Math.max(1, Math.round(h * k));
+    // Drawn on its own at its own size, which gives its pixels whatever format it is in.
+    const m = new DocState(0, new Doc(blank())), pe = new PageEdit(m.doc, m.pages[0], new Map()), take = importer(doc, m.doc);
+    try {
+      let ops: string;
+      if (f instanceof Stream) {
+        const d: Dict = new Map(f.dict);
+        for (const x of ['OC', 'Interpolate', 'Metadata', 'Alternates', 'OPI', 'StructParent']) d.delete(x);
+        ops = `/${pe.add('XObject', 'I', m.doc.add(take(new Stream(d, f.raw))))} Do`;
+      } else ops = inlineContent(body, res, doc, pe, take);
+      pe.page.set('MediaBox', [0, 0, w, h]);
+      pe.setData(latin1(`q ${w} 0 0 ${h} 0 0 cm\n${ops}\nQ\n`));
+      m.doc.commit();
+      const rgb = stencil ? null : new Uint8Array(w * h * 3), alpha = new Uint8Array(w * h), band = Math.max(1, Math.floor(8e6 / w));
+      let gray = true, bits = true, clear = false;
+      for (let y = 0; y < h; y += band) {
+        const n = Math.min(band, h - y), { data } = this.draw(m, 0, { scale: 1, x: 0, y, w, h: n }, { annots: false, clear: true });
+        for (let i = 0, p = y * w; i < data.length; i += 4, p++) {
+          alpha[p] = data[i + 3];
+          if (rgb) { rgb[p * 3] = data[i]; rgb[p * 3 + 1] = data[i + 1]; rgb[p * 3 + 2] = data[i + 2]; }
+        }
+      }
+      const to = mul(inv(o.st.ctm), [w, 0, 0, -h, 0, h]), ink = fill.map((v) => Math.round(v * 255));
+      for (const a of areas) rowsUnder(areaOf(a.map(([x, y]) => apply(to, x, y))), w, h, (y, x0, x1) => {
+        for (let p = y * w + x0; p < y * w + x1; p++) { alpha[p] = 0; if (rgb) rgb.set(ink, p * 3); }
+      });
+      const base = { Type: N('XObject'), Subtype: N('Image'), Width: w, Height: h, OC: f instanceof Stream ? f.dict.get('OC') : undefined };
+      const pack = (v: (p: number) => boolean) => { const line = (w + 7) >> 3, out = new Uint8Array(line * h); for (let y = 0, p = 0; y < h; y++) for (let x = 0; x < w; x++, p++) if (v(p)) out[y * line + (x >> 3)] |= 128 >> (x & 7); return out; };
+      if (!rgb) return { dict: dict({ ...base, ImageMask: true, BitsPerComponent: 1 }), data: pack((p) => alpha[p] < 128) };
+      for (let p = 0, i = 0; p < alpha.length; p++, i += 3) {
+        if (alpha[p] < 255) clear = true;
+        if (rgb[i] !== rgb[i + 1] || rgb[i] !== rgb[i + 2]) { gray = bits = false; } else if (rgb[i] && rgb[i] !== 255) bits = false;
+      }
+      // What was painted over is only see-through if other parts are. Otherwise it's a hole that nobody asked for.
+      if (clear) { clear = false; const under = new Uint8Array(w * h); for (const a of areas) rowsUnder(areaOf(a.map(([x, y]) => apply(to, x, y))), w, h, (y, x0, x1) => under.fill(1, y * w + x0, y * w + x1)); for (let p = 0; p < alpha.length && !clear; p++) if (alpha[p] < 255 && !under[p]) clear = true; }
+      const mask = clear ? { dict: dict({ Type: N('XObject'), Subtype: N('Image'), Width: w, Height: h, BitsPerComponent: 8, ColorSpace: N('DeviceGray') }), data: alpha } : undefined;
+      if (bits) return { dict: dict({ ...base, BitsPerComponent: 1, ColorSpace: N('DeviceGray') }), data: pack((p) => rgb[p * 3] > 0), mask };
+      const jpeg = /DCT|JPX/.test(from) ? await this.jpeg?.(rgb, w, h, 0.92).catch(() => null) : null;
+      if (jpeg) return { dict: dict({ ...base, BitsPerComponent: 8, ColorSpace: N('DeviceRGB'), Filter: N('DCTDecode') }), data: jpeg, mask };
+      return { dict: dict({ ...base, BitsPerComponent: 8, ColorSpace: N(gray ? 'DeviceGray' : 'DeviceRGB') }), data: gray ? rgb.filter((_, i) => i % 3 === 0) : rgb, mask };
+    } finally { this.dispose(m); }
+  }
+  /**
+   * Removes everything under the areas marked for it: letters, parts of lines and shapes, pixels,
+   * comments, links and form fields, and what the document's tags say about them.
+   */
+  async redact(id: number, props = false): Promise<EditResult> {
+    const s = this.ds(id), { doc } = s, todo: { r: Ref; q: Parsed; p: Awaited<ReturnType<typeof plan>>; areas: Area[]; marks: AnnotInfo[] }[] = [];
+    for (let i = 0; i < s.pages.length; i++) {
+      const r = s.pages[i];
+      if (!this.marksOn(s, r)) continue;
+      const marks = listAnnots(doc, doc.dict(r)!).filter((a) => a.type === 'Redact'), areas = marks.flatMap((a) => a.geo.map((g) => areaOf([[g[4], g[5]], [g[6], g[7]], [g[2], g[3]], [g[0], g[1]]])));
+      if (!marks.length) continue;
+      let q: Parsed;
+      try { q = this.parse(s, i); } catch { throw new Error(`Page ${i + 1} is built in a way that can’t be redacted safely. Nothing was changed.`); }
+      todo.push({ r, q, areas, marks, p: await plan(doc, q.c, q.res, areas, (o, res, at, body) => this.paintOver(s, o, body, res, at, marks[0].fill ?? [1, 1, 1])) });
+    }
+    if (!todo.length) return { info: this.info(s) };
+    return this.tx(s, todo.map((x) => x.r.num), () => {
+      let fields = false;
+      for (const { r, areas, marks, p } of todo) {
+        const pe = new PageEdit(doc, r, s.embeds), gone = annotsUnder(doc, pe.page, areas), o = carryOut(p, pe);
+        if (leftUnder(doc, o.data, pe.res, areas)) throw new Error(`Some text on page ${s.pages.findIndex((x) => x.num === r.num) + 1} can’t be removed safely. Nothing was changed.`);
+        for (const n of gone) if (doc.name(doc.dict(new Ref(n))?.get('Subtype')) === 'Widget') fields = true;
+        for (const a of marks) gone.add(a.id);
+        removeAnnots(doc, pe.page, gone, s.pages);
+        // A little larger, or the edges of what was cut off would shine through.
+        const boxes = marks.flatMap((a) => (a.fill ? [`${a.fill.map(num).join(' ')} rg\n${a.geo.map((g) => { const v = grown(areaOf([[g[4], g[5]], [g[6], g[7]], [g[2], g[3]], [g[0], g[1]]]), 0.2); return bboxed(v) ?? v.map((c, i) => `${c.map(num).join(' ')} ${i ? 'l' : 'm'} `).join('') + 'h f\n'; }).join('')}`] : [])).join('');
+        pe.setData(concat([o.data, latin1(boxes ? `\nq\n${boxes}Q\n` : '\n')]));
+        for (const k of ['Metadata', 'AF']) pe.page.delete(k);
+        dropWording(doc, r, o.said, o.left);
+      }
+      if (fields) dropFields(doc);
+      if (props) this.forget(doc);
+    });
+  }
+  /** Drops the document's title, author and so on. */
+  private forget(doc: Doc) {
+    if (doc.dict(doc.info)) { if (doc.info instanceof Ref) doc.put(doc.info, new Map()); else doc.info = doc.add(new Map()); }
+    const cat = doc.dict(doc.root)!;
+    if (cat.has('Metadata') || cat.has('PieceInfo')) { const c: Dict = new Map(cat); c.delete('Metadata'); c.delete('PieceInfo'); doc.put(doc.root, c); }
   }
 
   // ---- pages

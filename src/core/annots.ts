@@ -6,13 +6,13 @@ import { apply, bboxOf, boxMat, IDENT, mul, type Box, type Mat } from './geom';
 
 export type AnnotStyle = { color: RGB; fill: RGB | null; width: number; alpha: number; dash?: boolean };
 export type AnnotSpec = AnnotStyle & {
-  type: 'Highlight' | 'Underline' | 'StrikeOut' | 'Square' | 'Circle' | 'Line' | 'Ink' | 'Text';
+  type: 'Highlight' | 'Underline' | 'StrikeOut' | 'Redact' | 'Square' | 'Circle' | 'Line' | 'Ink' | 'Text';
   /** Markup: quads of 8 numbers. Line: x1 y1 x2 y2. Ink: one array per stroke. Others: box. */
   geo: number[][]; heads?: [boolean, boolean]; text?: string; author?: string;
 };
 export type AnnotInfo = { id: number; type: string; box: Box; text: string; author: string; date: string; color: RGB; fill: RGB | null; width: number; alpha: number; dash: boolean; geo: number[][]; heads: [boolean, boolean]; editable: boolean };
 
-const EDITABLE = /^(Highlight|Underline|StrikeOut|Square|Circle|Line|Ink|Text)$/;
+const EDITABLE = /^(Highlight|Underline|StrikeOut|Redact|Square|Circle|Line|Ink|Text)$/;
 const K = 0.5523;
 const p = (...a: number[]) => a.map(num).join(' ');
 
@@ -60,7 +60,12 @@ const build = (doc: Doc, s: AnnotSpec): Dict => {
   const d = dict({ Type: N('Annot'), Subtype: N(s.type), C: [...s.color], CA: s.alpha, F: 4 });
   const mk = (kind: ShapeSpec['kind'], geo: number[]) => shapeOps({ ...s, kind, geo });
   let ops = '', pad = 0;
-  if (s.type === 'Highlight' || s.type === 'Underline' || s.type === 'StrikeOut') {
+  if (s.type === 'Redact') {
+    // Shows what will go, without hiding it yet.
+    d.set('QuadPoints', flat); pad = 1;
+    if (s.fill) d.set('IC', [...s.fill]);
+    for (const q of g) { const path = `${p(q[0], q[1])} m ${p(q[2], q[3])} l ${p(q[6], q[7])} l ${p(q[4], q[5])} l h`; ops += `${p(...s.color)} rg /G1 gs ${path} f /G0 gs ${p(...s.color)} RG 1 w ${path} S\n`; }
+  } else if (s.type === 'Highlight' || s.type === 'Underline' || s.type === 'StrikeOut') {
     d.set('QuadPoints', flat);
     for (const q of g) {
       // Quad order: top-left, top-right, bottom-left, bottom-right.
@@ -85,10 +90,10 @@ const build = (doc: Doc, s: AnnotSpec): Dict => {
     d.set('Name', N('Comment')); d.set('F', 28);
     ops = `${p(...s.color)} rg 0.25 0.22 0.1 RG 1 w ${X(1)} ${Y(5)} m ${X(1)} ${Y(19)} l ${X(19)} ${Y(19)} l ${X(19)} ${Y(5)} l ${X(9)} ${Y(5)} l ${X(5)} ${Y(1)} l ${X(5)} ${Y(5)} l h B\n${X(4)} ${Y(15)} m ${X(16)} ${Y(15)} l ${X(4)} ${Y(12)} m ${X(16)} ${Y(12)} l ${X(4)} ${Y(9)} m ${X(12)} ${Y(9)} l S\n`;
   }
-  if (s.width !== undefined && !/^(Highlight|Underline|StrikeOut|Text)$/.test(s.type)) d.set('BS', dict({ W: s.width, S: N(s.dash ? 'D' : 'S'), D: s.dash ? [s.width * 3, s.width * 2] : undefined }));
+  if (s.width !== undefined && !/^(Highlight|Underline|StrikeOut|Redact|Text)$/.test(s.type)) d.set('BS', dict({ W: s.width, S: N(s.dash ? 'D' : 'S'), D: s.dash ? [s.width * 3, s.width * 2] : undefined }));
   box = [box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad];
   const gs = dict({ ca: s.alpha, CA: s.alpha, BM: s.type === 'Highlight' ? N('Multiply') : undefined });
-  const ap = doc.add(new Stream(dict({ Type: N('XObject'), Subtype: N('Form'), BBox: box, Resources: dict({ ExtGState: dict({ G0: gs }) }) }), latin1('/G0 gs\n' + ops)));
+  const ap = doc.add(new Stream(dict({ Type: N('XObject'), Subtype: N('Form'), BBox: box, Resources: dict({ ExtGState: dict({ G0: gs, G1: s.type === 'Redact' ? dict({ ca: 0.22 }) : undefined }) }) }), latin1('/G0 gs\n' + ops)));
   d.set('Rect', box); d.set('AP', dict({ N: ap }));
   return d;
 };
@@ -124,10 +129,10 @@ export const listAnnots = (doc: Doc, page: Dict): AnnotInfo[] => doc.arr(page.ge
   if (!d || !(r instanceof Ref) || /^(Popup|Widget|Link)$/.test(type) || doc.num(d.get('F')) & 2) return [];
   const rc = doc.nums(d.get('Rect')), bs = doc.dict(d.get('BS')), le = doc.arr(d.get('LE')).map((x) => (x instanceof Name ? x.name : 'None'));
   const box: Box = [Math.min(rc[0], rc[2]), Math.min(rc[1], rc[3]), Math.max(rc[0], rc[2]), Math.max(rc[1], rc[3])];
-  const geo = /^(Highlight|Underline|StrikeOut)$/.test(type) ? chunk(doc.nums(d.get('QuadPoints')), 8).map(corners) : type === 'Line' ? [doc.nums(d.get('L'))] : type === 'Ink' ? doc.arr(d.get('InkList')).map((x) => doc.nums(x)) : [box];
+  const geo = type === 'Redact' && doc.nums(d.get('QuadPoints')).length < 8 ? [[box[0], box[3], box[2], box[3], box[0], box[1], box[2], box[1]]] : /^(Highlight|Underline|StrikeOut|Redact)$/.test(type) ? chunk(doc.nums(d.get('QuadPoints')), 8).map(corners) : type === 'Line' ? [doc.nums(d.get('L'))] : type === 'Ink' ? doc.arr(d.get('InkList')).map((x) => doc.nums(x)) : [box];
   return [{
     id: r.num, type, box, text: strText(doc.get(d.get('Contents'))), author: strText(doc.get(d.get('T'))), date: strText(doc.get(d.get('M'))),
-    color: color(doc, d.get('C')) ?? [0, 0, 0], fill: /^(Square|Circle)$/.test(type) ? color(doc, d.get('IC')) : null,
+    color: color(doc, d.get('C')) ?? [0, 0, 0], fill: /^(Square|Circle|Redact)$/.test(type) ? color(doc, d.get('IC')) : null,
     width: bs?.has('W') ? doc.num(bs.get('W')) : 1, alpha: doc.num(d.get('CA'), 1), dash: doc.name(bs?.get('S')) === 'D', geo,
     heads: [(le[0] ?? 'None') !== 'None', (le[1] ?? 'None') !== 'None'], editable: EDITABLE.test(type) && geo.length > 0 && geo[0].length > 1 && !special(doc, d),
   }];

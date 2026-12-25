@@ -217,7 +217,7 @@ export const setPages = (doc: Doc, refs: Ref[]) => {
  * Every name in a content stream. Ones that turn up inside strings or image data do no harm. Only what
  * our own tags list is passed over, as their short keys could be taken for a deleted image called A.
  */
-const namesIn = (d: Uint8Array): Set<string> => {
+export const namesIn = (d: Uint8Array): Set<string> => {
   const out = new Set<string>(), lx = new Lexer(d);
   for (let i = d.indexOf(47); i >= 0; i = d.indexOf(47, lx.p)) {
     lx.p = i;

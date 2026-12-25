@@ -34,7 +34,7 @@ export type PObj = {
 export type Tag = { W: number; L: number; A: number; B: number[]; I: number; raw: boolean };
 /** `mk` is the marked content around the range, not counting its own. */
 export type Range = { s: number; e: number; o0: number; o1: number; kind: 'q' | 'tag' | 'oc'; mk: Mark | null };
-export type Content = { data: Uint8Array; objs: PObj[]; clean: boolean; units: Range[]; badQ: number[]; open: number; end: Snap; fonts: Map<string, PdfFont> };
+export type Content = { data: Uint8Array; objs: PObj[]; clean: boolean; units: Range[]; badQ: number[]; open: number; end: Snap; fonts: Map<string, PdfFont>; /** Text that cuts out what follows, whether or not it's seen itself. */ cuts: PObj[] };
 
 const g2 = (v: number): RGB => { const x = Math.max(0, Math.min(1, v)); return [x, x, x]; };
 const cmyk = (c: number, m: number, y: number, k: number): RGB => [(1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k)];
@@ -70,7 +70,7 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
   };
   const stack: { st: GState; s: number; o0: number; mc: number; mcMin: number }[] = [];
   const mcs: { mk: Mark; pe: Tag | null; depth: number; kind: Range['kind'] | '' }[] = [];
-  const badQ: number[] = [];
+  const badQ: number[] = [], cuts: PObj[] = [];
   let clean = true, args: Obj[] = [], argStart = -1;
   let tlm: Mat | null = null, tm: Mat = IDENT, adv = 0;
   let segs: number[] = [], pathStart = -1, cx = 0, cy = 0, clipPending = '';
@@ -81,11 +81,11 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
   const snap = (): Snap => ({ lv, n: lv.log.length, tlm, adv });
   const mark = () => mcs[mcs.length - 1]?.mk ?? null;
   const pe = () => { for (let i = mcs.length - 1; i >= 0; i--) if (mcs[i].pe) return mcs[i].pe; return null; };
+  const made = (o: Omit<PObj, 'i' | 'st' | 'oc' | 'mk' | 'tag'>): PObj => { const mk = mark(); return { ...o, i: objs.length, st, oc: layersAt(mk).join('\n'), mk, tag: pe() }; };
   const push = (o: Omit<PObj, 'i' | 'st' | 'oc' | 'mk' | 'tag'>) => {
     if (!lv.depth) clean = false;
     if (st.clip) o.box = intersect(o.box, st.clip);
-    const mk = mark();
-    objs.push({ ...o, i: objs.length, st, oc: layersAt(mk).join('\n'), mk, tag: pe() });
+    objs.push(made(o));
   };
   const pt = (x: number, y: number) => { const c = st.ctm; segs.push(c[0] * x + c[2] * y + c[4], c[1] * x + c[3] * y + c[5]); cx = x; cy = y; };
   const segBox = (): Box => {
@@ -155,10 +155,14 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
     const gap = fs && tz ? `[${num(+((-x * 1000) / (fs * tz)).toFixed(3))}]TJ` : '';
     if (st.tr >= 4) clipText = true;
     else painted.push({ s, e: lx.p, t: `${before}${gap} ` });
-    if (st.tr !== 7 && glyphs.length) push({
-      type: 'text', s, e: lx.p, snap: snap(), box: bboxOf([[first, lo], [x, lo], [first, hi], [x, hi]].map(([a, b]) => apply(trm, a, b))),
-      run: { font, glyphs, adv: x, trm, body: `[${parts.map((p) => ser(p)).join('')}]TJ` }, tm, gap, pre: before,
-    });
+    if (glyphs.length) {
+      const o = {
+        type: 'text' as const, s, e: lx.p, snap: snap(), box: bboxOf([[first, lo], [x, lo], [first, hi], [x, hi]].map(([a, b]) => apply(trm, a, b))),
+        run: { font, glyphs, adv: x, trm, body: `[${parts.map((p) => ser(p)).join('')}]TJ` }, tm, gap, pre: before,
+      };
+      if (st.tr >= 4) cuts.push(made(o));
+      if (st.tr !== 7) push(o);
+    }
     adv += x;
     tm = mul([1, 0, 0, 1, x, 0], tm);
   };
@@ -318,7 +322,7 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
     args = []; argStart = -1;
   }
   if (stack.length || lv.depth) clean = false;
-  return { data, objs, clean, units, badQ, open: stack.length, end: { lv, n: lv.log.length, tlm: null, adv: 0 }, fonts };
+  return { data, objs, clean, units, badQ, open: stack.length, end: { lv, n: lv.log.length, tlm: null, adv: 0 }, fonts, cuts };
 };
 
 // State operators collapse to the shortest equivalent sequence. Logs only ever

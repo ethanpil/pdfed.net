@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { constants, deflateSync } from 'node:zlib';
 import { expect, test } from 'vitest';
 import type { ShapeSpec } from '../src/core/annots';
-import { Doc, Name, PStr, Ref, Stream, toLatin1, type Obj } from '../src/core/cos';
+import { Doc, Name, PStr, Ref, ser, Stream, toLatin1, type Obj } from '../src/core/cos';
 import type { Engine, ItemInfo } from '../src/core/engine';
 import { decodeStream } from '../src/core/filters';
 import { allFaces, FAMILY_LIST, faceKey, likeName } from '../src/core/families';
@@ -1049,4 +1049,86 @@ test('a signature is one object, drawn or typed', async () => {
   expect(words(e, id, 0).filter(Boolean)).toEqual(['Ada Ωmega']);
   const j = e.open(e.save(id)).id;
   expect(diff(e.render(id, 0, REG).data, e.render(j, 0, REG).data)).toBe(0);
+});
+
+/** Everything in a file as text, with its streams unpacked. */
+const inside = (bytes: Uint8Array) => { const d = new Doc(bytes); let s = ''; for (let n = 1; n < 400; n++) { const o = d.get(new Ref(n)); if (o instanceof Stream) s += ser(o.dict) + Buffer.from(d.data(o)).toString('latin1'); else if (o !== null) s += ser(o); s += '\n'; } return s; };
+const mark = (e: Engine, id: number, ...boxes: number[][]) => e.addAnnot(id, 0, { type: 'Redact', color: [1, 0, 0], fill: [0, 0, 0], width: 1, alpha: 1, geo: boxes.map(([a, b, c, d]) => [a, d, c, d, a, b, c, b]) });
+/** Redacting has to look the same as drawing black boxes on top, apart from their very edges. */
+let edge = 2e-4;
+const same = async (e: Engine, bytes: Uint8Array, ...boxes: number[][]) => {
+  const a = e.open(bytes.slice()).id, b = e.open(bytes.slice()).id;
+  for (const [x0, y0, x1, y1] of boxes) e.addShape(a, 0, shape(0, { geo: [x0 - 0.2, y0 - 0.2, x1 + 0.2, y1 + 0.2], fill: [0, 0, 0], width: 0, alpha: 1 }));
+  mark(e, b, ...boxes); await e.redact(b);
+  const out = e.save(b), c = e.open(out).id;
+  expect(diff(e.render(a, 0, REG).data, e.render(b, 0, REG).data)).toBeLessThan(edge);
+  expect(diff(e.render(b, 0, REG).data, e.render(c, 0, REG).data)).toBe(0);
+  return { id: c, out };
+};
+test('redaction takes letters out of the file and leaves the others in place', async () => {
+  const e = await makeEngine(), F = '/Font<</F <</Type/Font/Subtype/Type1/BaseFont/Courier>>>>';
+  const bytes = pdf({ content: 'BT /F 20 Tf 2 Tc 5 Tw 100 700 Td [(Pay ) -500 (SECRET now)] TJ 0 -20 Td (Next line) Tj ET /Span <</ActualText (Pay SECRET now)>> BDC BT /F 10 Tf 100 300 Td (SECRET) Tj ET EMC', res: F });
+  // Courier is 12 wide at 20 points, plus 2, and 5 more after a space.
+  const { id, out } = await same(e, bytes, [170, 697, 254, 714], [90, 295, 200, 310]);
+  expect(words(e, id, 0).filter(Boolean).join('|').replace(/\s+/g, ' ')).toMatch(/^Pay ?\|? ?now.*Next line$/);
+  expect(inside(out)).not.toMatch(/SECRET|534543|524554/i);
+  expect(inside(out)).toMatch(/Next line/);
+});
+test('redaction reaches into groups, turned pages of text and our own text', async () => {
+  const e = await makeEngine(), F = '/Font<</F <</Type/Font/Subtype/Type1/BaseFont/Courier>>>>';
+  const body = `BT /F 10 Tf 10 10 Td (AB HIDDEN CD) Tj ET 0 0 5 5 re f`;
+  const g = file('q 0 2 -2 0 300 100 cm /X Do Q', `<</Type/XObject/Subtype/Form/BBox[0 0 200 200]/Resources<<${F}>>/Length ${body.length}>>\nstream\n${body}\nendstream`);
+  // The group is turned by 90 degrees: HIDDEN runs up from 100 + 2 * (10 + 18) for 6 letters of 12.
+  const { out } = await same(e, g, [262, 156, 282, 228]);
+  expect(inside(out)).not.toMatch(/HIDDEN|48494444/);
+  const { id } = e.create(612, 792);
+  await addText(e, id, 0, 'Keep this. Remove that. Keep the rest.');
+  const all = e.find(id, 0, 'Remove that')[0];
+  mark(e, id, [all[4], all[5], all[2], all[3]]);
+  await e.redact(id);
+  const j = e.open(e.save(id)).id;
+  expect(words(e, j, 0).filter(Boolean).join(' ').replace(/\s+/g, ' ')).toBe('Keep this. . Keep the rest.');
+  e.undo(id);
+  expect(words(e, id, 0).filter(Boolean)).toEqual(['Keep this. Remove that. Keep the rest.']);
+});
+test('redaction takes letters out of text that other things show through', async () => {
+  const e = await makeEngine(), res = '/Font<</F <</Type/Font/Subtype/Type1/BaseFont/Courier>>>>';
+  const { out } = await same(e, pdf({ res, content: 'q 7 Tr BT /F 50 Tf 100 600 Td (SEE SECRET TOO) Tj ET 1 0 0 rg 0 590 612 30 re f 0 0 1 rg 0 610 612 60 re f Q 0 g 0 0 50 50 re f' }), [220, 595, 398, 640]);
+  expect(inside(out)).not.toMatch(/SECRET|534543/);
+});
+test('redaction cuts shapes and lines off at its edge', async () => {
+  const e = await makeEngine();
+  const bytes = pdf({ content: `0 0 1 rg 1 0 0 RG 4 w 100 100 200 200 re B 0 1 0 rg 300 500 m 500 500 l 400 700 l h 350 550 m 450 550 l 400 620 l h f* q 2 0 0 2 0 0 cm 50 200 m 100 260 150 140 250 200 c S Q 0.5 g 0 400 612 40 re f 123.25 151.5 m 131.75 151.5 l S` });
+  const { out } = await same(e, bytes, [120, 140, 180, 220], [380, 520, 420, 640], [150, 380, 260, 430]);
+  expect(inside(out)).not.toMatch(/123\.25|131\.75/);
+});
+test('redaction paints over the pixels of pictures', async () => {
+  const e = await makeEngine(), px = Array.from({ length: 40 * 40 }, (_, i) => String.fromCharCode(65 + (i % 40), 40, 200 - Math.floor(i / 40))).join('');
+  const im = (d: string, n: string, raw: string) => `<</Type/XObject/Subtype/Image${d}/BitsPerComponent ${n}/Length ${raw.length}>>\nstream\n${raw}\nendstream`;
+  const b = file('q 400 0 0 400 100 200 cm /X Do Q', im('/Width 40/Height 40/ColorSpace/DeviceRGB', '8', px));
+  // Large pixels blend into their neighbours when drawn.
+  edge = 0.006;
+  const { out } = await same(e, b, [200, 300, 300, 450]);
+  const d = new Doc(out); let n = 0;
+  for (let i = 1; i < 30; i++) { const o = d.get(new Ref(i)); if (o instanceof Stream && d.name(o.dict.get('Subtype')) === 'Image') { n++; const p = d.data(o); for (let y = 0; y < 40; y++) for (let x = 0; x < 40; x++) { const under = x >= 10 && x < 20 && y >= 15 && y < 30; expect([x, y, p[(y * 40 + x) * 3], p[(y * 40 + x) * 3 + 1]]).toEqual([x, y, under ? 0 : 65 + x, under ? 0 : 40]); } } }
+  expect(n).toBe(1);
+  // A stencil in the current color, one written into the page, and one that is covered as a whole.
+  await same(e, file('1 0 0 rg q 100 100 -100 100 300 200 cm /X Do Q', im('/Width 8/Height 8/ImageMask true', '1', '\xf0\x0f\xf0\x0f\xcc\x33\xaa\x55')), [280, 250, 320, 330]);
+  await same(e, pdf({ content: 'q 200 0 0 200 100 200 cm BI /W 4 /H 4 /BPC 8 /CS /G ID 0@P`p0@P`p0@P`p0 EI Q' }), [150, 250, 200, 300]);
+  const w = await same(e, b, [90, 190, 510, 610]);
+  expect(inside(w.out)).not.toMatch(/\/Image/);
+  edge = 2e-4;
+});
+test('redaction takes comments, links and answers in forms with it', async () => {
+  const e = await makeEngine(), { id } = e.open(formFile());
+  const f = e.fields(id, e.info(id).pages[0].id).fields, t = f.find((x) => x.kind === 'text')!;
+  await e.fillField(id, t.id, 'Top secret');
+  e.addAnnot(id, 0, { type: 'Text', color: [1, 1, 0], fill: null, width: 1, alpha: 1, geo: [[t.box[0] + 5, t.box[1], t.box[0] + 25, t.box[1] + 20]], text: 'Private note' });
+  expect(e.info(id).marks).toBe(0);
+  mark(e, id, t.box);
+  expect(e.info(id).marks).toBe(1);
+  expect((await e.redact(id, true)).info.marks).toBe(0);
+  const s = inside(e.save(id));
+  expect(s).not.toMatch(/Top secret|Private note|\/Redact/);
+  expect(e.fields(id, e.info(id).pages[0].id).fields.length).toBe(f.length - 1);
 });

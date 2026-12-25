@@ -131,7 +131,7 @@ const toolProps = (t: Tab): Node[] | null => {
   ];
   if (/^(highlight|underline|strike)$/.test(n)) return [h('h3', null, { highlight: 'Highlight', underline: 'Underline', strike: 'Strikethrough' }[n as 'highlight']), row(color('Color', n === 'highlight' ? o.mark : o.line, (c) => { if (n === 'highlight') o.mark = c!; else o.line = c!; })), h('p', { class: 'hint' }, 'Drag across text to mark it.')];
   if (n === 'read') return picked ? [h('h3', null, 'Selected text'), row(h('button', { type: 'button', class: 'b', onclick: () => cmd('copyText') }, icon('copy'), 'Copy')),
-    row(...(['highlight', 'underline', 'strike'] as const).map((m) => btn(m, { highlight: 'Highlight selected text', underline: 'Underline selected text', strike: 'Strike out selected text' }[m], () => markPicked(m))))]
+    row(...(['highlight', 'underline', 'strike', 'redact'] as const).map((m) => btn(m, { highlight: 'Highlight selected text', underline: 'Underline selected text', strike: 'Strike out selected text', redact: 'Mark selected text for redaction' }[m], () => markPicked(m))))]
     : [h('h3', null, 'Select text'), h('p', { class: 'hint' }, 'Drag across text to select it, on one page or several. Double-click for a word, triple-click for a paragraph.'), row(h('button', { type: 'button', class: 'b', onclick: () => void pickAll() }, 'Select all text'))];
   if (toolPanels[n]) return toolPanels[n]!();
   if (n === 'note') return [h('h3', null, 'Sticky note'), h('p', { class: 'hint' }, 'Click the page to place a note, then type here.')];
@@ -248,7 +248,7 @@ const drawLayers = (t: Tab) => {
     h('button', { type: 'button', class: 'b', onclick: async () => { const n = await ask('Rename layer', l.name); if (n) void edit(() => api.renameLayer(id, l.id, n), true); } }, 'Rename'))) : [h('p', { class: 'empty' }, 'This PDF has no layers. Create one to group objects you want to show or hide together. To change what’s in front, use the Objects tab.')]));
   panel.onscroll = null;
 };
-const KIND: Record<string, [string, string]> = { Highlight: ['Highlight', 'highlight'], Underline: ['Underline', 'underline'], StrikeOut: ['Strikethrough', 'strike'], Square: ['Rectangle', 'rect'], Circle: ['Ellipse', 'ellipse'], Line: ['Line', 'line'], Ink: ['Drawing', 'ink'], Text: ['Note', 'note'], FreeText: ['Text box', 'text'], Stamp: ['Stamp', 'image'] };
+const KIND: Record<string, [string, string]> = { Highlight: ['Highlight', 'highlight'], Underline: ['Underline', 'underline'], StrikeOut: ['Strikethrough', 'strike'], Square: ['Rectangle', 'rect'], Circle: ['Ellipse', 'ellipse'], Line: ['Line', 'line'], Ink: ['Drawing', 'ink'], Text: ['Note', 'note'], Redact: ['Marked for redaction', 'redact'], FreeText: ['Text box', 'text'], Stamp: ['Stamp', 'image'] };
 const when = (d: string) => { const m = /D:(\d{4})(\d\d)(\d\d)/.exec(d); return m ? new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString() : ''; };
 const drawComments = async (t: Tab) => {
   const all = await idleApi.comments(t.info.id).catch(() => []);
@@ -346,7 +346,7 @@ list.addEventListener('keydown', (e) => {
 });
 
 // ---- tools
-const TOOLS: ([Tool, string, string, string] | null)[] = [['select', 'select', 'Select', 'V'], ['text', 'text', 'Text', 'T'], ['read', 'read', 'Select text to copy or mark', 'X'], ['hand', 'hand', 'Hand', 'H'], null, ['rect', 'rect', 'Rectangle', 'R'], ['ellipse', 'ellipse', 'Ellipse', 'O'], ['line', 'line', 'Line', 'L'], ['arrow', 'arrow', 'Arrow', 'A'], ['ink', 'ink', 'Pen', 'P'], null, ['highlight', 'highlight', 'Highlight', 'K'], ['underline', 'underline', 'Underline', 'U'], ['strike', 'strike', 'Strikethrough', 'S'], ['note', 'note', 'Sticky note', 'N'], null, ['sign', 'sign', 'Signature', 'G']];
+const TOOLS: ([Tool, string, string, string] | null)[] = [['select', 'select', 'Select', 'V'], ['text', 'text', 'Text', 'T'], ['read', 'read', 'Select text to copy or mark', 'X'], ['hand', 'hand', 'Hand', 'H'], null, ['rect', 'rect', 'Rectangle', 'R'], ['ellipse', 'ellipse', 'Ellipse', 'O'], ['line', 'line', 'Line', 'L'], ['arrow', 'arrow', 'Arrow', 'A'], ['ink', 'ink', 'Pen', 'P'], null, ['highlight', 'highlight', 'Highlight', 'K'], ['underline', 'underline', 'Underline', 'U'], ['strike', 'strike', 'Strikethrough', 'S'], ['note', 'note', 'Sticky note', 'N'], null, ['redact', 'redact', 'Mark for redaction', 'M'], ['sign', 'sign', 'Signature', 'G']];
 export const toolKeys = new Map(TOOLS.filter((x): x is NonNullable<typeof x> => !!x).map((x) => [x[3].toLowerCase(), x[0]]).concat([['c', 'crop']]) as [string, Tool][]);
 const drawTools = () => $('#tools').replaceChildren(...TOOLS.map((x) => x ? btn(x[1], `${x[2]} (${x[3]})`, () => setTool(x[0]), { class: app.tool === x[0] ? 'ib on' : 'ib', 'aria-pressed': String(app.tool === x[0]), disabled: !app.cur }) : h('hr')),
   btn('image', 'Add image (I)', () => cmd('addImage'), { disabled: !app.cur }), btn('crop', 'Crop image or page (C)', () => setTool('crop'), { class: app.tool === 'crop' ? 'ib on' : 'ib', disabled: !app.cur }));
