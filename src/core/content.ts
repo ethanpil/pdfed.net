@@ -322,8 +322,9 @@ const write = (data: Uint8Array, f: Fold, skip?: (k: string) => boolean) => {
 };
 const TEXTKEYS = /^(Tc|Tw|Tz|TL|Tf|Tr|Ts)$/;
 /** All state in force at a snapshot, as one operator sequence from a clean state. */
-export const replay = (c: Content, sn: Snap, text: boolean, positioned = true) =>
-  write(c.data, fold(sn.lv, sn.n, false), (k) => (!text && TEXTKEYS.test(k)) || (!positioned && /^(cm|clip)#/.test(k)));
+export const replay = (c: Content, sn: Snap, text: boolean, positioned = true, clipped = true) =>
+  write(c.data, fold(sn.lv, sn.n, false), (k) => (!text && TEXTKEYS.test(k)) || (!positioned && /^(cm|clip)#/.test(k)) || (!clipped && k.startsWith('clip#')));
+export const isClipped = (sn: Snap) => { for (const k of fold(sn.lv, sn.n, false).out.keys()) if (k.startsWith('clip#')) return true; return false; };
 
 export const leave = (sn: Snap) => (sn.tlm ? 'ET ' : '') + 'Q '.repeat(sn.lv.depth);
 export const reenter = (c: Content, sn: Snap) => {

@@ -79,6 +79,6 @@ export const showMenu = (items: MenuItem[], x: number, y: number, side?: (d: num
     e.preventDefault(); e.stopPropagation();
   };
 };
-addEventListener('pointerdown', (e) => { if (menuEl && !menuEl.contains(e.target as Node) && !(e.target as Element).closest?.('.menubar')) closeMenu(); }, true);
+window.addEventListener('pointerdown', (e) => { if (menuEl && !menuEl.contains(e.target as Node) && !(e.target as Element).closest?.('.menubar')) closeMenu(); }, true);
 export const hex = (c: readonly number[]) => '#' + c.map((v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, '0')).join('');
 export const unhex = (x: string): [number, number, number] => [1, 3, 5].map((i) => parseInt(x.slice(i, i + 2), 16) / 255) as [number, number, number];

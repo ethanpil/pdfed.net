@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; frame-src blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>PDFed: edit PDFs in your browser</title>
+<meta name="description" content="A full PDF editor that runs entirely in your browser. Edit text, images, shapes, layers and pages. Your files never leave your computer.">
+<meta name="theme-color" content="#2b2b2d">
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="manifest" href="./manifest.webmanifest">
+</head>
+<body>
+<header class="top"><nav class="menubar" aria-label="Main menu"></nav><div class="title" id="title"></div><div class="actions" id="actions"></div></header>
+<main>
+  <aside class="tools" id="tools" role="toolbar" aria-label="Tools" aria-orientation="vertical"></aside>
+  <aside class="pages" id="pages" aria-label="Pages"></aside>
+  <section class="center">
+    <div class="tabs" id="tabs" role="tablist" aria-label="Open documents"></div>
+    <div class="stage" id="stage"><div class="scroll" id="scroll" tabindex="-1"><div class="content" id="content"></div></div><div id="welcome"></div><div id="float"></div></div>
+  </section>
+  <aside class="dock" id="dock" aria-label="Properties and objects"><div id="props"></div><div class="dtabs" id="dtabs" role="tablist"></div><div id="panel"></div></aside>
+</main>
+<footer class="status" id="status"></footer>
+<div id="toast" role="status" aria-live="polite"></div>
+<div id="drop"><p>Drop to open</p></div>
+<script type="module" src="/src/app/main.ts"></script>
+</body>
+</html>

@@ -101,7 +101,7 @@ const paintOp = (op: string, o: Over) => {
   if (!fill && !stroke) return 'n';
   return (close && stroke ? 'h ' : '') + (fill && stroke ? 'B' : fill ? 'f' : 'S') + (eo && fill ? '*' : '');
 };
-export const emitObj = (c: Content, o: PObj, T: Mat, over: Over = {}, pe: PageEdit | null = null): string => {
+export const emitObj = (c: Content, o: PObj, T: Mat, over: Over = {}, pe: PageEdit | null = null, clipped = true): string => {
   let body: string;
   if (o.type === 'text') body = `BT ${o.tm!.map(num).join(' ')} Tm ${o.run!.body} ET`;
   else if (o.type === 'path') {
@@ -109,7 +109,7 @@ export const emitObj = (c: Content, o: PObj, T: Mat, over: Over = {}, pe: PageEd
     body = `${src} ${paintOp(o.paint!, over)}`;
   } else body = toLatin1(c.data.subarray(o.s, o.e));
   const t = T === IDENT || T.every((v, i) => Math.abs(v - IDENT[i]) < 1e-7) ? '' : `${T.map(num).join(' ')} cm\n`;
-  return `q\n${t}${replay(c, o.snap, o.type === 'text')}${overOps(over, pe, o)}${body}\nQ\n`;
+  return `q\n${t}${replay(c, o.snap, o.type === 'text', true, clipped)}${overOps(over, pe, o)}${body}\nQ\n`;
 };
 
 const tagOps = (b: Block, k: number) => {

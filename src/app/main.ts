@@ -1,0 +1,340 @@
+import '../style.css';
+import type { TextOp } from '../core/engine';
+import type { Mat } from '../core/geom';
+import { app, cached, edit, emit, getContent, noSel, on, settle, store, type Tab, type Tool } from './app';
+import { cmd, register } from './commands';
+import { $, btn, closeMenu, dialog, field, h, icon, menuOpen, showMenu, toast, type MenuItem } from './dom';
+import { readImage } from './images';
+import { pickedPages, toolKeys } from './panels';
+import { api, idleApi, PasswordError } from './rpc';
+import { applyT, beginText, confirmCrop, crop, cropSelected, endCrop, endText, fit, goPage, overlay, pageSize, reveal, selBox, selectAt, setFinds, setTool, setZoom, showTab, spot, startCrop, text } from './view';
+
+const mac = /Mac|iP/.test(navigator.platform), C = mac ? '⌘' : 'Ctrl+', S = mac ? '⇧' : 'Shift+';
+const id = () => app.cur!.info.id;
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+// ---- opening and saving
+const withPassword = async <T>(name: string, f: (pw: string) => Promise<T>): Promise<T | null> => {
+  for (let pw = ''; ;) {
+    try { return await f(pw); } catch (e) {
+      if (!(e instanceof PasswordError)) throw e;
+      const r = await dialog(e.kind === 'user' ? 'This PDF is locked' : 'Editing is restricted', [
+        h('p', null, e.wrong ? 'That password didn’t work. Try again.' : e.kind === 'user' ? `Enter the password for ${name}.` : `The author of ${name} has restricted editing. Enter the permissions password to edit it.`),
+        field('Password', h('input', { type: 'password', name: 'pw', autocomplete: 'off', required: true }))], 'Open');
+      if (!r) return null;
+      pw = r.data.pw;
+    }
+  }
+};
+const show = (t: Tab | null) => { app.cur = t; showTab(); emit('tabs', 'doc', 'sel', 'page', 'zoom', 'tool'); };
+const addTab = (t: Tab) => { app.tabs.push(t); if (app.tool !== 'select') setTool('select'); show(t); fit(innerWidth < 900 ? 'width' : 'page'); if (app.cur!.zoom < 0.6) fit('width'); if (t.zoom > 1.5) setZoom(1.5); goPage(0); };
+export const openFile = async (f: File, handle?: FileSystemFileHandle) => {
+  await endText();
+  toast(`Opening ${f.name}…`);
+  try {
+    const info = await withPassword(f.name, async (pw) => api.open(new Uint8Array(await f.arrayBuffer()), pw));
+    if (!info) { toast('Not opened.'); return; }
+    addTab({ info, name: f.name, handle, zoom: 1, sx: 0, sy: 0, page: 0, content: new Map(), sel: noSel(), psel: new Set() });
+    toast(info.signed ? 'This PDF is digitally signed. Saving changes will invalidate the signature.' : info.wasEncrypted ? 'Unlocked. The copy you save won’t be password protected.' : `Opened ${f.name}`);
+  } catch (e) { toast((e as Error).message, 'error'); }
+};
+const isPdf = (f: File) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
+const pick = (accept: string, multiple = false): Promise<File[]> => new Promise((res) => {
+  const i = h('input', { type: 'file', accept, multiple, style: 'display:none', onchange: () => { res([...(i.files ?? [])]); i.remove(); }, oncancel: () => { res([]); i.remove(); } });
+  document.body.append(i); i.click();
+});
+type Picker = { showOpenFilePicker?: (o: unknown) => Promise<FileSystemFileHandle[]>; showSaveFilePicker?: (o: unknown) => Promise<FileSystemFileHandle> };
+const TYPES = [{ description: 'PDF', accept: { 'application/pdf': ['.pdf'] } }];
+const open = async () => {
+  const w = window as unknown as Picker;
+  if (w.showOpenFilePicker) {
+    try { for (const x of await w.showOpenFilePicker({ types: TYPES, multiple: true })) await openFile(await x.getFile(), x); return; } catch (e) { if ((e as Error).name === 'AbortError') return; }
+  }
+  for (const f of await pick('.pdf,application/pdf', true)) await openFile(f);
+};
+const download = (b: Blob, name: string) => { const u = URL.createObjectURL(b), a = h('a', { href: u, download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); };
+const save = async (as = false) => {
+  const t = app.cur;
+  if (!t) return;
+  await endText();
+  const w = window as unknown as Picker;
+  try {
+    let hd = as ? undefined : t.handle;
+    if (!hd && w.showSaveFilePicker) { try { hd = await w.showSaveFilePicker({ suggestedName: t.name, types: TYPES }); } catch (e) { if ((e as Error).name === 'AbortError') return; } }
+    const bytes = await edit(async () => null, true).then(() => api.save(t.info.id)), blob = new Blob([bytes as BlobPart], { type: 'application/pdf' });
+    if (hd) {
+      try { const o = await hd.createWritable(); await o.write(blob); await o.close(); t.handle = hd; t.name = hd.name; } catch (e) { if ((e as Error).name === 'NotAllowedError') { toast('Not saved. Your browser needs permission to write to this file.', 'error'); return; } throw e; }
+    } else download(blob, t.name);
+    t.info = await api.markSaved(t.info.id);
+    emit('tabs', 'doc'); toast(hd ? `Saved ${t.name}` : `Downloaded ${t.name}`);
+  } catch (e) { toast(`Couldn’t save: ${(e as Error).message}`, 'error'); }
+};
+const closeTab = async (t: Tab) => {
+  if (t === app.cur) await endText();
+  if (t.info.dirty) {
+    const r = await dialog(`Save changes to ${t.name}?`, [h('p', null, 'If you close without saving, your changes will be lost.')], 'Save', { alt: 'Close without saving' });
+    if (!r) return;
+    if (r.action === 'ok') { show(t); await save(); if (t.info.dirty) return; }
+  }
+  void api.close(t.info.id);
+  const i = app.tabs.indexOf(t);
+  app.tabs.splice(i, 1);
+  endCrop();
+  if (app.cur === t) show(app.tabs[Math.min(i, app.tabs.length - 1)] ?? null); else emit('tabs');
+};
+const SIZES: Record<string, [string, number, number]> = { letter: ['Letter (8.5 × 11 in)', 612, 792], a4: ['A4 (210 × 297 mm)', 595.28, 841.89], legal: ['Legal (8.5 × 14 in)', 612, 1008], a3: ['A3 (297 × 420 mm)', 841.89, 1190.55], a5: ['A5 (148 × 210 mm)', 419.53, 595.28] };
+const sizeFields = () => { const us = /^en-(US|CA)|^es-MX/.test(navigator.language); return [field('Size', h('select', { name: 'size' }, ...Object.entries(SIZES).map(([k, v]) => h('option', { value: k, selected: k === (us ? 'letter' : 'a4') }, v[0])))), field('Orientation', h('select', { name: 'o' }, h('option', { value: 'p' }, 'Portrait'), h('option', { value: 'l' }, 'Landscape')))]; };
+const sizeOf = (d: Record<string, string>): [number, number] => { const [, w, q] = SIZES[d.size]; return d.o === 'l' ? [q, w] : [w, q]; };
+const newDoc = async () => { const r = await dialog('New document', sizeFields(), 'Create'); if (r) addTab({ info: await api.create(...sizeOf(r.data)), name: 'Untitled.pdf', zoom: 1, sx: 0, sy: 0, page: 0, content: new Map(), sel: noSel(), psel: new Set() }); };
+
+// ---- images
+const IMG = 'image/png,image/jpeg,image/webp,image/gif,image/bmp,image/svg+xml,image/avif';
+const placeImage = async (f: Blob, at?: { page: number; p: [number, number] } | null) => {
+  const t = app.cur;
+  if (!t) return;
+  try {
+    const im = await readImage(f), page = at?.page ?? t.page, { box, rot } = t.info.pages[page], [w, q] = pageSize(t, page);
+    const s = Math.min(0.75, (w * 0.6) / im.w, (q * 0.6) / im.h), W = im.w * s, H = im.h * s, cx = at?.p[0] ?? (box[0] + box[2]) / 2, cy = at?.p[1] ?? (box[1] + box[3]) / 2;
+    const r = (rot * Math.PI) / 180, co = Math.round(Math.cos(r)), si = Math.round(Math.sin(r));
+    const m: Mat = [W * co, W * si, -H * si, H * co, cx - (W * co - H * si) / 2, cy - (W * si + H * co) / 2];
+    setTool('select');
+    await edit(() => api.addImage(t.info.id, page, im, m));
+  } catch (e) { toast((e as Error).message, 'error'); }
+};
+const loadFont = async () => {
+  const [f] = await pick('.ttf,font/ttf');
+  if (!f) return;
+  try { const r = await api.addUserFont(new Uint8Array(await f.arrayBuffer())); if (!app.fonts.some((x) => x.key === r.key)) app.fonts.push(r); toast(`${r.label} added. Pick it from the font list.`); emit('tool', 'text', 'sel'); } catch (e) { toast((e as Error).message, 'error'); }
+};
+
+// ---- selection commands
+const sel = () => { const t = app.cur; return t && (t.sel.items.length || t.sel.annots.length) ? t : null; };
+const arrange = (how: 'front' | 'back' | 'forward' | 'backward') => { const t = app.cur; if (t?.sel.items.length) void edit(() => api.arrange(id(), t.sel.page, t.sel.items, how)); };
+const rot = (d: number) => { const t = sel(), b = t && selBox(t); if (b) { const x = (b[0] + b[2]) / 2, y = (b[1] + b[3]) / 2; void applyT(d > 0 ? [0, -1, 1, 0, x - y, y + x] : [0, 1, -1, 0, x + y, y - x]); } };
+const del = () => { const t = sel(); if (t) void edit(() => api.remove(id(), t.sel.page, t.sel.items, t.sel.annots)); };
+let clipText = '';
+const copy = async () => { const t = app.cur; if (!t?.sel.items.length) return false; clipText = (await api.copy(id(), t.sel.page, t.sel.items)) || 'PDFed object'; try { await navigator.clipboard.writeText(clipText); } catch { /* internal clipboard still works */ } return true; };
+const paste = () => { const t = app.cur; if (t) { if (app.tool !== 'select') setTool('select'); void edit(() => api.paste(id(), t.sel.items.length ? t.sel.page : t.page)); } };
+const selectAll = async () => { const t = app.cur; if (!t) return; if (app.tool !== 'select') setTool('select'); const c = await getContent(t, t.page); if (c) { t.sel = { page: t.page, items: c.items.flatMap((o, i) => (o.hidden ? [] : [i])), annots: c.annots.map((a) => a.id) }; emit('sel'); } };
+const oneItem = (kind?: string) => { const t = app.cur; if (!t || t.sel.items.length !== 1 || t.sel.annots.length) return null; const o = cached(t, t.sel.page)?.items[t.sel.items[0]]; return o && (!kind || o.kind === kind) ? o : null; };
+const history = async (k: 'undo' | 'redo') => { if (text) { const x = await import('./view'); void x.textSend({ t: k } as TextOp); return; } endCrop(); void edit((t) => (k === 'undo' ? t.info.canUndo : t.info.canRedo) ? api[k](t.info.id) : Promise.resolve(null)); };
+
+// ---- page commands
+const pages = () => pickedPages(app.cur!);
+const goAfter = (p: Promise<unknown>, n: number) => void p.then((r) => { if (r && app.cur) { app.cur.psel = new Set([n]); goPage(n); emit('page'); } });
+const insertFile = async () => {
+  const t = app.cur;
+  if (!t) return;
+  let at = Math.max(...pages()) + 1;
+  const first = at;
+  for (const f of await pick('.pdf,application/pdf', true)) {
+    try {
+      const r = await withPassword(f.name, async (pw) => api.insertFile(t.info.id, at, new Uint8Array(await f.arrayBuffer()), pw));
+      if (r) { at += r.info.pages.length - t.info.pages.length; settle(t, r); }
+    } catch (e) { toast(`${f.name}: ${(e as Error).message}`, 'error'); }
+  }
+  if (at > first) { goPage(first); toast(`Added ${plural(at - first, 'page')}.`); }
+};
+const extract = async () => { const t = app.cur!, p = pages(); await endText(); try { download(new Blob([(await api.save(t.info.id, p)) as BlobPart], { type: 'application/pdf' }), t.name.replace(/\.pdf$/i, '') + `-pages-${p.length > 1 ? `${p[0] + 1}-${p[p.length - 1] + 1}` : p[0] + 1}.pdf`); toast(`Saved ${plural(p.length, 'page')} as a new PDF.`); } catch (e) { toast((e as Error).message, 'error'); } };
+const exportPng = async () => {
+  const t = app.cur!, i = pages()[0], [w, q] = pageSize(t, i), s = Math.min(200 / 72, Math.sqrt(4e7 / (w * q)));
+  await endText();
+  const b = await api.render(t.info.id, i, { scale: s, x: 0, y: 0, w: w * s, h: q * s }), c = h('canvas');
+  (await import('./view')).paint(c, b);
+  c.toBlob((x) => x && download(x, t.name.replace(/\.pdf$/i, '') + `-page-${i + 1}.png`), 'image/png');
+};
+const print = async () => {
+  const t = app.cur!;
+  await endText();
+  const u = URL.createObjectURL(new Blob([(await api.save(t.info.id)) as BlobPart], { type: 'application/pdf' }));
+  document.getElementById('printer')?.remove();
+  const f = h('iframe', { id: 'printer', src: u, title: 'Print', style: 'position:fixed;width:1px;height:1px;right:0;bottom:0;border:0;opacity:0' });
+  f.onload = () => { try { f.contentWindow!.focus(); f.contentWindow!.print(); } catch { window.open(u); } };
+  document.body.append(f);
+};
+const numbers = async () => {
+  const r = await dialog('Add page numbers', [field('Format', h('select', { name: 'f' }, h('option', { value: '{n}' }, '1'), h('option', { value: 'Page {n}' }, 'Page 1'), h('option', { value: '{n} / {total}' }, '1 / 10'), h('option', { value: 'Page {n} of {total}' }, 'Page 1 of 10'))),
+    field('Position', h('select', { name: 'p' }, ...['Bottom center', 'Bottom right', 'Bottom left', 'Top center', 'Top right', 'Top left'].map((x) => h('option', null, x)))), field('Start at', h('input', { name: 's', type: 'number', value: '1', required: true })), field('Font size', h('input', { name: 'z', type: 'number', value: '10', min: '4', max: '72', required: true }))], 'Add numbers');
+  if (r) void edit(() => api.numberPages(id(), { start: +r.data.s, format: r.data.f, pos: r.data.p.split(' ')[1] as 'left', top: r.data.p.startsWith('Top'), size: +r.data.z }));
+};
+const properties = async () => {
+  const m = await api.meta(id()), f = (n: string) => field(n, h('input', { name: n, value: m[n] }));
+  const r = await dialog('Document properties', [f('Title'), f('Author'), f('Subject'), f('Keywords')], 'Save');
+  if (r) void edit(() => api.setMeta(id(), { ...m, ...r.data }), true);
+};
+const pageItems = (): MenuItem[] => { const n = app.cur ? pages().length : 0, off = !app.cur, w = n > 1 ? `${n} pages` : 'page'; return [
+  { label: `Duplicate ${w}`, run: () => cmd('pageDuplicate'), off }, { label: `Rotate ${w} right`, run: () => cmd('pageRotR'), off }, { label: `Rotate ${w} left`, run: () => cmd('pageRotL'), off }, { label: 'Crop page…', run: () => cmd('pageCrop'), off }, { label: 'Reset crop', run: () => { const p = pages(); void edit(() => api.cropPages(id(), p, null)); }, off }, '-',
+  { label: 'Move up', run: () => { const p = pages(); if (p[0] > 0) goAfter(edit(() => api.movePages(id(), p, p[0] - 1)), p[0] - 1); }, off }, { label: 'Move down', run: () => { const p = pages(), z = p[p.length - 1]; if (z < app.cur!.info.pages.length - 1) goAfter(edit(() => api.movePages(id(), p, z + 2)), p[0] + 1); }, off }, '-',
+  { label: `Save ${w} as new PDF`, run: extract, off }, { label: 'Export page as image', run: exportPng, off }, '-', { label: `Delete ${w}`, run: () => cmd('pageDelete'), off }]; };
+const insertItems = (): MenuItem[] => [{ label: 'Blank page', run: () => cmd('insertBlank'), off: !app.cur }, { label: 'Pages from another PDF…', run: insertFile, off: !app.cur }];
+
+register({
+  front: () => arrange('front'), back: () => arrange('back'), forward: () => arrange('forward'), backward: () => arrange('backward'),
+  delete: del, rotL: () => rot(-1), rotR: () => rot(1), addImage: async () => { if (!app.cur) return; for (const f of await pick(IMG, true)) await placeImage(f); }, loadFont,
+  duplicate: () => { const t = app.cur; if (t?.sel.items.length) void edit(async () => { await api.copy(id(), t.sel.page, t.sel.items); return api.paste(id(), t.sel.page); }); },
+  replaceImage: async () => { const t = app.cur, i = t?.sel.items[0]; if (!t || i === undefined) return; const p = t.sel.page, [f] = await pick(IMG); if (f) try { const im = await readImage(f); void edit(() => api.addImage(t.info.id, p, im, [1, 0, 0, 1, 0, 0], i)); } catch (e) { toast((e as Error).message, 'error'); } },
+  resetCrop: () => { const t = app.cur; if (oneItem()) void edit(() => api.cropItem(id(), t!.sel.page, t!.sel.items[0], null)); },
+  ungroup: () => { const t = app.cur; if (oneItem('form')) void edit(() => api.ungroup(id(), t!.sel.page, t!.sel.items[0])); },
+  editText: () => { const t = app.cur; if (oneItem('text')) void beginText(t!.sel.page, t!.sel.items[0], null); },
+  pageDelete: () => { const p = pages(); if (p.length >= app.cur!.info.pages.length) { toast('A PDF needs at least one page.', 'error'); return; } app.cur!.psel = new Set(); void edit(() => api.deletePages(id(), p)).then((r) => r && toast(`Deleted ${plural(p.length, 'page')}. Undo to bring ${p.length > 1 ? 'them' : 'it'} back.`)); },
+  pageRotR: () => { const p = pages(); void edit(() => api.rotatePages(id(), p, 90), true); }, pageRotL: () => { const p = pages(); void edit(() => api.rotatePages(id(), p, -90), true); },
+  pageDuplicate: () => { const p = pages(); goAfter(edit(() => api.duplicatePages(id(), p)), p[p.length - 1] + 1); },
+  pageCrop: () => { const t = app.cur!; t.sel = noSel(t.page); setTool('crop'); startCrop(t.page, null, t.info.pages[t.page].box); },
+  insertBlank: () => { const t = app.cur!, p = pages(), at = p[p.length - 1] + 1, b = t.info.pages[at - 1], sw = b.rot % 180; goAfter(edit(() => api.insertBlank(id(), at, sw ? b.box[3] - b.box[1] : b.box[2] - b.box[0], sw ? b.box[2] - b.box[0] : b.box[3] - b.box[1])), at); },
+  insertMenu: (e) => showMenu(insertItems(), e!.clientX, e!.clientY), pageMenu: (e) => showMenu([...insertItems().map((x) => (x === '-' ? x : { ...x, label: `Insert ${x.label.toLowerCase().replace('pdf', 'PDF')}` })), '-', ...pageItems()], e!.clientX, e!.clientY),
+  context: (e) => { if (app.cur) showMenu(objectMenu(), e!.clientX, e!.clientY); },
+});
+
+// ---- find
+let findBar: HTMLElement | null = null;
+const find = () => {
+  if (!app.cur) return;
+  if (findBar) { findBar.querySelector('input')!.select(); findBar.querySelector('input')!.focus(); return; }
+  const count = h('span', null, ''), inp = h('input', { type: 'search', placeholder: 'Find text', 'aria-label': 'Find text' });
+  let hits: { page: number; quads: number[][] }[] = [], flat: [number, number][] = [], cur = -1, run = 0;
+  const jump = (d: number) => { if (!flat.length) return; cur = (cur + d + flat.length) % flat.length; const [p, i] = flat[cur], q = hits.find((x) => x.page === p)!.quads[i]; count.textContent = `${cur + 1} of ${flat.length}`; setFinds(hits, `${p}:${i}`); reveal(p, [Math.min(q[0], q[4]), Math.min(q[1], q[5]), Math.max(q[2], q[6]), Math.max(q[1], q[5])]); };
+  const go = async () => {
+    const q = inp.value.trim(), t = app.cur, me = ++run;
+    hits = []; flat = []; cur = -1; setFinds([], ''); count.textContent = '';
+    if (!q || !t) return;
+    for (let k = 0; k < t.info.pages.length; k++) {
+      const p = (t.page + k) % t.info.pages.length, quads = await idleApi.find(t.info.id, p, q).catch(() => []);
+      if (me !== run || app.cur !== t) return;
+      if (quads.length) { const first = !flat.length; hits.push({ page: p, quads }); flat.push(...quads.map((_, i): [number, number] => [p, i])); if (first) jump(1); else { count.textContent = `${cur + 1} of ${flat.length}`; overlay(); } }
+    }
+    if (!flat.length) count.textContent = 'No matches';
+  };
+  let tm = 0;
+  inp.addEventListener('input', () => { clearTimeout(tm); tm = window.setTimeout(go, 220); });
+  const close = () => { run++; findBar?.remove(); findBar = null; setFinds([], ''); };
+  inp.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); jump(e.shiftKey ? -1 : 1); } else if (e.key === 'Escape') close(); });
+  findBar = h('div', { class: 'bar', role: 'search' }, inp, count, btn('up', 'Previous match', () => jump(-1)), btn('down', 'Next match', () => jump(1)), btn('close', 'Close find', close));
+  $('#float').append(findBar); inp.focus();
+  on(['tabs'], close);
+};
+
+// ---- menus
+const objectMenu = (): MenuItem[] => { const t = app.cur, off = !t?.sel.items.length, any = !sel(), k = oneItem()?.kind; return [
+  ...(k === 'text' ? [{ label: 'Edit text', run: () => cmd('editText') }, '-' as const] : []), ...(k === 'image' ? [{ label: 'Crop image', run: cropSelected }, { label: 'Replace image…', run: () => cmd('replaceImage') }, { label: 'Reset crop', run: () => cmd('resetCrop'), off: !oneItem()?.clipped }, '-' as const] : []), ...(k === 'form' ? [{ label: 'Split group', run: () => cmd('ungroup') }, '-' as const] : []),
+  { label: 'Bring to front', key: `${S}${C}]`, run: () => arrange('front'), off }, { label: 'Bring forward', key: `${C}]`, run: () => arrange('forward'), off }, { label: 'Send backward', key: `${C}[`, run: () => arrange('backward'), off }, { label: 'Send to back', key: `${S}${C}[`, run: () => arrange('back'), off }, '-',
+  { label: 'Rotate right 90°', run: () => rot(1), off: any }, { label: 'Rotate left 90°', run: () => rot(-1), off: any }, '-',
+  { label: 'Cut', key: `${C}X`, run: async () => { if (await copy()) del(); }, off }, { label: 'Copy', key: `${C}C`, run: copy, off }, { label: 'Paste', key: `${C}V`, run: paste, off: !clipText }, { label: 'Duplicate', key: `${C}D`, run: () => cmd('duplicate'), off }, { label: 'Delete', key: 'Del', run: del, off: any }]; };
+const keysDialog = () => dialog('Keyboard shortcuts', [h('div', { class: 'keys' }, ...([['Select', 'V'], ['Text', 'T'], ['Hand (or hold Space)', 'H'], ['Rectangle', 'R'], ['Ellipse', 'O'], ['Line', 'L'], ['Arrow', 'A'], ['Pen', 'P'], ['Highlight', 'K'], ['Underline', 'U'], ['Strikethrough', 'S'], ['Sticky note', 'N'], ['Add image', 'I'], ['Crop', 'C'], ['Undo', `${C}Z`], ['Redo', `${C}${S}Z`], ['Save', `${C}S`], ['Find', `${C}F`], ['Bring forward', `${C}]`], ['Send backward', `${C}[`], ['Nudge', 'Arrow keys'], ['Nudge 10 points', 'Shift+arrows'], ['Duplicate while moving', 'Alt+drag'], ['Move in a straight line', 'Shift+drag'], ['Turn off snapping', `${C}drag`], ['Zoom', `${C}scroll`]] as const).map(([a, b]) => h('div', null, a, h('kbd', null, b))))], 'Close', { wide: true, only: true });
+const about = () => dialog('About PDFed', [h('p', null, 'PDFed edits PDFs entirely inside your browser. Files are never uploaded: there is no server, no account and no tracking, and it keeps working offline after your first visit.'), h('p', null, 'Built with PDFium, the PDF engine used in Chrome, and open fonts under the SIL Open Font License.')], 'Close', { only: true });
+const theme = (v?: string) => { const l = v ? v === 'light' : !document.documentElement.classList.contains('light'); document.documentElement.classList.toggle('light', l); store('theme', l ? 'light' : 'dark'); drawActions(); };
+const MENUS: Record<string, () => MenuItem[]> = {
+  File: () => { const off = !app.cur; return [{ label: 'New…', run: newDoc }, { label: 'Open…', key: `${C}O`, run: open }, '-', { label: 'Save', key: `${C}S`, run: () => save(), off }, { label: 'Save as…', key: `${C}${S}S`, run: () => save(true), off }, { label: 'Export page as image', run: exportPng, off }, { label: 'Print…', key: `${C}P`, run: print, off }, '-', { label: 'Document properties…', run: properties, off }, { label: 'Close', run: () => closeTab(app.cur!), off }]; },
+  Edit: () => { const t = app.cur, off = !t; return [{ label: 'Undo', key: `${C}Z`, run: () => history('undo'), off: !t?.info.canUndo && !text }, { label: 'Redo', key: `${C}${S}Z`, run: () => history('redo'), off: !t?.info.canRedo && !text }, '-', ...objectMenu().slice(-5), '-', { label: 'Select all', key: `${C}A`, run: selectAll, off }, { label: 'Find…', key: `${C}F`, run: find, off }, '-', { label: 'Comment author name…', run: async () => { const r = await dialog('Comment author name', [h('p', null, 'Shown on comments you add. It’s stored only in this browser and in PDFs you save.'), field('Name', h('input', { name: 'n', value: app.author }))], 'Save'); if (r) { app.author = r.data.n.trim(); store('author', app.author); } } }]; },
+  Object: () => [{ label: 'Add image…', key: 'I', run: () => cmd('addImage'), off: !app.cur }, '-', ...objectMenu().slice(0, -6)],
+  Page: () => [...insertItems().map((x) => (x === '-' ? x : { ...x, label: `Insert ${x.label.toLowerCase().replace('pdf', 'PDF')}` })), { label: 'Add page numbers…', run: numbers, off: !app.cur }, '-', ...pageItems()],
+  View: () => { const off = !app.cur; return [{ label: 'Zoom in', key: `${C}+`, run: () => setZoom(app.cur!.zoom * 1.25), off }, { label: 'Zoom out', key: `${C}−`, run: () => setZoom(app.cur!.zoom / 1.25), off }, { label: 'Actual size', key: `${C}1`, run: () => setZoom(1), off }, { label: 'Fit page', key: `${C}0`, run: () => fit('page'), off }, { label: 'Fit width', key: `${C}2`, run: () => fit('width'), off }, '-', { label: 'Pages panel', run: () => { const p = $('#pages'); p.hidden = !p.hidden; }, on: !$('#pages').hidden }, { label: 'Group text into paragraphs', on: !app.singleLines, run: async () => { await endText(); app.singleLines = !app.singleLines; for (const t of app.tabs) { t.info = await api.setSingleLines(t.info.id, app.singleLines); t.sel = noSel(t.page); } emit('doc', 'sel'); toast(app.singleLines ? 'Text is now edited one line at a time.' : 'Lines are now grouped into paragraphs.'); } }, { label: 'Light theme', on: document.documentElement.classList.contains('light'), run: () => theme() }]; },
+  Help: () => [{ label: 'Keyboard shortcuts', run: keysDialog }, { label: 'About PDFed', run: about }],
+};
+const bar = $('.menubar');
+bar.append(h('span', { class: 'logo' }, h('img', { src: './icon.svg', alt: '' }), h('span', null, 'PDFed')));
+const names = Object.keys(MENUS);
+const openMenu = (n: string) => { const b = bar.querySelector<HTMLElement>(`[data-m="${n}"]`)!, r = b.getBoundingClientRect(); showMenu(MENUS[n](), r.left, r.bottom + 2, (d) => openMenu(names[(names.indexOf(n) + d + names.length) % names.length])); b.classList.add('open'); };
+for (const n of names) bar.append(h('button', { type: 'button', 'data-m': n, 'aria-haspopup': 'menu', onclick: (e: MouseEvent) => { if ((e.currentTarget as Element).classList.contains('open')) closeMenu(); else openMenu(n); }, onpointerenter: () => { if (menuOpen()) openMenu(n); } }, n));
+
+const drawActions = () => { const t = app.cur; $('#actions').replaceChildren(btn('rotl', `Undo (${C}Z)`, () => history('undo'), { disabled: !t?.info.canUndo && !text }), btn('rotr', `Redo (${C}${S}Z)`, () => history('redo'), { disabled: !t?.info.canRedo && !text }), btn('search', `Find (${C}F)`, find, { disabled: !t }), btn('sun', 'Switch light or dark theme', () => theme()), h('button', { type: 'button', class: 'b', onclick: open }, 'Open'), h('button', { type: 'button', class: 'b pri', disabled: !t, onclick: () => save() }, 'Save')); };
+const drawChrome = () => {
+  const t = app.cur;
+  drawActions();
+  $('#welcome').hidden = !!t;
+  document.title = t ? `${t.info.dirty ? '• ' : ''}${t.name} - PDFed` : 'PDFed: edit PDFs in your browser';
+  $('#title').textContent = t ? `${t.name}${t.info.dirty ? ' (edited)' : ''}` : '';
+  $('#tabs').replaceChildren(...app.tabs.map((x) => h('div', { class: `tab${x === t ? ' on' : ''}` }, h('button', { type: 'button', role: 'tab', 'aria-selected': String(x === t), title: x.name, onclick: async () => { if (x !== app.cur) { await endText(); endCrop(); show(x); } } }, (x.info.dirty ? '• ' : '') + x.name), btn('close', `Close ${x.name}`, () => closeTab(x)))));
+};
+on(['doc', 'tabs'], drawChrome);
+on(['text'], drawActions);
+const drawStatus = () => {
+  const t = app.cur, st = $('#status');
+  if (st.contains(document.activeElement) && document.activeElement?.tagName === 'INPUT' && (document.activeElement as HTMLInputElement).type === 'range') { const z = st.querySelector('.z') as HTMLInputElement | null; if (z && t) z.value = Math.round(t.zoom * 100) + '%'; return; }
+  if (!t) { st.replaceChildren(h('span', { class: 'grow' }, 'Your files stay on this computer.')); return; }
+  const n = t.info.pages.length, pg = h('input', { value: String(t.page + 1), 'aria-label': 'Page number', inputmode: 'numeric', onchange: () => goPage(Math.max(0, Math.min(n - 1, (parseInt(pg.value, 10) || 1) - 1))) }), z = h('input', { class: 'z', value: Math.round(t.zoom * 100) + '%', 'aria-label': 'Zoom', onchange: () => setZoom((parseFloat(z.value) || 100) / 100) });
+  for (const i of [pg, z]) i.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') i.blur(); });
+  st.replaceChildren(btn('up', 'Previous page', () => goPage(Math.max(0, t.page - 1))), btn('down', 'Next page', () => goPage(Math.min(n - 1, t.page + 1))), h('span', null, 'Page'), pg, h('span', null, `of ${n}`), h('span', { class: 'grow' }, HINT[app.tool]),
+    h('button', { type: 'button', class: 'ib', style: 'width:auto;padding:0 8px', onclick: () => fit('width') }, 'Fit width'), h('button', { type: 'button', class: 'ib', style: 'width:auto;padding:0 8px', onclick: () => fit('page') }, 'Fit page'), h('input', { type: 'range', min: '-3', max: '4', step: '0.05', value: String(Math.log2(t.zoom)), 'aria-label': 'Zoom slider', oninput: (e: Event) => setZoom(2 ** +(e.target as HTMLInputElement).value) }), z);
+};
+const HINT: Record<Tool, string> = { select: 'Click to select. Drag to move. Double-click text to edit it, or an image to crop it.', text: 'Click text to edit it, or click an empty spot to add text.', hand: 'Drag to move around the page.', rect: 'Drag to draw a box. Hold Shift for a square.', ellipse: 'Drag to draw. Hold Shift for a circle.', line: 'Drag to draw. Hold Shift for straight angles.', arrow: 'Drag from the tail to the tip.', ink: 'Drag to draw freehand.', highlight: 'Drag across text to highlight it.', underline: 'Drag across text to underline it.', strike: 'Drag across text to strike it out.', note: 'Click where the note should go.', crop: 'Drag the handles, then choose Crop.' };
+on(['page', 'zoom', 'tabs', 'tool', 'doc'], drawStatus);
+
+$('#welcome').append(h('div', { class: 'wel' }, h('h1', null, 'Edit any PDF, right here in your browser'), h('p', null, 'Change text, move objects, swap images, draw, comment and rearrange pages. Files are opened on this computer and never uploaded.'),
+  h('button', { type: 'button', class: 'zone', onclick: open }, icon('open'), h('b', null, 'Open a PDF'), h('span', null, 'or drop one anywhere on this window')), h('div', { class: 'alt' }, h('button', { type: 'button', class: 'b', onclick: newDoc }, 'New blank document'), h('button', { type: 'button', class: 'b', onclick: async () => { try { const r = await fetch('./sample.pdf'); if (!r.ok) throw new Error(); await openFile(new File([await r.blob()], 'Sample.pdf', { type: 'application/pdf' })); } catch { toast('The sample couldn’t be loaded.', 'error'); } } }, 'Try the sample'))));
+
+// ---- keyboard, clipboard and drag and drop
+window.addEventListener('keydown', (e) => {
+  const tg = e.target as HTMLElement, typing = !!tg.closest?.('input,textarea,select,dialog'), ctl = e.ctrlKey || e.metaKey, key = e.key.toLowerCase(), t = app.cur;
+  if (tg.closest?.('dialog') || menuOpen()) return;
+  const run = (f: () => unknown) => { e.preventDefault(); void f(); };
+  if (ctl && !e.altKey) {
+    if (key === 'o') return run(open);
+    if (!t) return;
+    if (key === 's') return run(() => save(e.shiftKey));
+    if (key === 'p') return run(print);
+    if (key === 'f') return run(find);
+    if (key === '=' || key === '+') return run(() => setZoom(t.zoom * 1.25));
+    if (key === '-') return run(() => setZoom(t.zoom / 1.25));
+    if (key === '0') return run(() => fit('page'));
+    if (key === '1') return run(() => setZoom(1));
+    if (key === '2') return run(() => fit('width'));
+    if (typing) return;
+    if (key === 'z') return run(() => history(e.shiftKey ? 'redo' : 'undo'));
+    if (key === 'y') return run(() => history('redo'));
+    if (key === 'a') return run(selectAll);
+    if (key === 'd') return run(() => cmd('duplicate'));
+    if (e.code === 'BracketRight') return run(() => arrange(e.shiftKey ? 'front' : 'forward'));
+    if (e.code === 'BracketLeft') return run(() => arrange(e.shiftKey ? 'back' : 'backward'));
+    return;
+  }
+  if (typing || !t || e.altKey) return;
+  if (e.key === 'Escape') { if (crop) { endCrop(); setTool('select'); } else if (app.tool !== 'select') setTool('select'); else { t.sel = noSel(t.page); emit('sel'); } return; }
+  if (e.key === 'Enter' && crop) return run(confirmCrop);
+  if (e.key === 'Enter' && oneItem('text') && !tg.closest('button')) return run(() => cmd('editText'));
+  if ((e.key === 'Delete' || e.key === 'Backspace') && sel()) return run(del);
+  if (e.key === 'PageDown') return run(() => goPage(Math.min(t.info.pages.length - 1, t.page + 1)));
+  if (e.key === 'PageUp') return run(() => goPage(Math.max(0, t.page - 1)));
+  if (/^Arrow/.test(e.key) && sel() && !crop) {
+    const d = e.shiftKey ? 10 : 1, r = (t.info.pages[t.sel.page].rot * Math.PI) / 180, co = Math.round(Math.cos(r)), si = Math.round(Math.sin(r)), x = e.key === 'ArrowLeft' ? -d : e.key === 'ArrowRight' ? d : 0, y = e.key === 'ArrowUp' ? d : e.key === 'ArrowDown' ? -d : 0;
+    return run(() => applyT([1, 0, 0, 1, x * co - y * si, x * si + y * co]));
+  }
+  if (key === 'i') return run(() => cmd('addImage'));
+  const tool = toolKeys.get(key);
+  if (tool && !e.shiftKey) run(() => setTool(tool));
+});
+const typingNow = () => !!document.activeElement?.closest('input,textarea,select,dialog');
+document.addEventListener('copy', (e) => { if (!typingNow() && app.cur?.sel.items.length) { e.preventDefault(); void copy(); } });
+document.addEventListener('cut', (e) => { if (!typingNow() && app.cur?.sel.items.length) { e.preventDefault(); void copy().then((x) => x && del()); } });
+document.addEventListener('paste', (e) => {
+  if (typingNow() || !app.cur) return;
+  const f = [...(e.clipboardData?.files ?? [])].find((x) => x.type.startsWith('image/')), s = e.clipboardData?.getData('text/plain') ?? '';
+  e.preventDefault();
+  if (f) void placeImage(f);
+  else if (clipText && (!s || s === clipText)) paste();
+  else if (s) { const t = app.cur, b = t.info.pages[t.page].box; setTool('text'); void beginText(t.page, null, null, { m: [1, 0, 0, 1, b[0] + 72, b[3] - 90], width: b[2] - b[0] - 144 }).then(async () => (await import('./view')).textSend({ t: 'ins', at: 0, del: 0, text: s })); }
+  else if (clipText) paste();
+});
+let depth = 0;
+const files = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes('Files');
+window.addEventListener('dragenter', (e) => { if (files(e)) { depth++; $('#drop').classList.add('show'); } });
+window.addEventListener('dragleave', (e) => { if (files(e) && --depth <= 0) { depth = 0; $('#drop').classList.remove('show'); } });
+window.addEventListener('dragover', (e) => { if (files(e)) e.preventDefault(); });
+window.addEventListener('drop', async (e) => {
+  depth = 0; $('#drop').classList.remove('show');
+  if (!files(e)) return;
+  e.preventDefault();
+  const at = spot(e), hs = [...e.dataTransfer!.items].filter((i) => i.kind === 'file').map((i) => ({ f: i.getAsFile(), h: (i as unknown as { getAsFileSystemHandle?: () => Promise<FileSystemFileHandle> }).getAsFileSystemHandle?.() }));
+  for (const { f, h: hp } of hs) {
+    if (!f) continue;
+    if (isPdf(f)) await openFile(f, await hp?.catch(() => undefined));
+    else if (f.type.startsWith('image/') && app.cur) await placeImage(f, at);
+    else toast(app.cur ? `${f.name} isn’t a PDF or an image.` : 'Drop a PDF to open it.', 'error');
+  }
+});
+$('#scroll').addEventListener('contextmenu', (e) => { if (!app.cur || text) return; e.preventDefault(); selectAt(e); setTimeout(() => cmd('context', e)); });
+window.addEventListener('beforeunload', (e) => { if (app.tabs.some((t) => t.info.dirty) || text) e.preventDefault(); });
+(window as unknown as { launchQueue?: { setConsumer: (f: (p: { files: FileSystemFileHandle[] }) => void) => void } }).launchQueue?.setConsumer(async (p) => { for (const f of p.files) await openFile(await f.getFile(), f); });
+
+theme(store('theme') ?? 'dark');
+drawChrome(); drawStatus();
+if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});

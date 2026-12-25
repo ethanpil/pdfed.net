@@ -3,13 +3,14 @@
 import type { WrappedPdfiumModule } from '@embedpdf/pdfium';
 import { dict, Doc, latin1, N, PStr, Ref, Stream, strText, textStr, type Dict, type Obj } from './cos';
 import { addAnnot, listAnnots, removeAnnots, shapeOps, updateAnnot, type AnnotInfo, type AnnotSpec, type AnnotStyle, type ShapeSpec } from './annots';
-import { parseContent, type Content, type RGB } from './content';
-import { cleaned, emitItem, importer, inherited, inlineContent, itemBox, itemsOf, pageBoxOf, pageData, PageEdit, rewrite, type Item, type Over, type Place } from './edit';
+import { isClipped, parseContent, type Content, type RGB } from './content';
+import { cleaned, emitItem, emitObj, importer, inherited, inlineContent, itemBox, itemsOf, pageBoxOf, pageData, PageEdit, rewrite, type Item, type Over, type Place } from './edit';
 import { FAMILIES, faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
 import { fromView, graphemes, IDENT, quads, toView, union, type Box, type Mat } from './geom';
 import { addLayer, importPages, layers, newPage, pageRefs, rotationOf, setLayers, setPages, type LayerInfo } from './pages';
 import { addStyle, fallbackFace, layout, loosen, loosenAll, makeChar, plain, writeBlock, type Align, type Block, type Ch, type Style } from './text';
 
+export type { Align };
 export type PageInfo = { id: number; rev: number; box: Box; rot: number };
 export type DocInfo = { id: number; pages: PageInfo[]; canUndo: boolean; canRedo: boolean; layers: LayerInfo[]; dirty: boolean; signed: boolean; wasEncrypted: boolean };
 export type TextStyle = { family: string; bold: boolean; italic: boolean; under: boolean; size: number; rgb: RGB; label: string };
@@ -17,7 +18,7 @@ export type LineInfo = { s: number; e: number; v: number; xs: number[]; asc: num
 export type ItemInfo = {
   kind: 'text' | 'path' | 'image' | 'form' | 'shading'; box: Box; hidden: boolean; oc: number;
   d?: string; fill?: RGB | null; stroke?: RGB | null; lw?: number; alpha: number;
-  m?: Mat; chars?: string[]; lines?: LineInfo[]; style?: TextStyle; align?: Align; leading?: number; width?: number;
+  m?: Mat; chars?: string[]; lines?: LineInfo[]; style?: TextStyle; align?: Align; leading?: number; width?: number; clipped?: boolean;
 };
 export type PageContent = { rev: number; items: ItemInfo[]; annots: AnnotInfo[]; fonts: { res: string; name: string }[]; error?: string };
 export type Bitmap = { data: Uint8ClampedArray; w: number; h: number };
@@ -221,7 +222,7 @@ export class Engine {
         const main = [...cnt].sort((x, y) => y[1] - x[1])[0]?.[0] ?? 0;
         return { ...base, kind: 'text', m: b.m, chars: b.chars.map((c) => c.u), lines: b.lines, style: this.styleInfo(b.styles[main]), align: b.align, leading: b.leading, width: b.width };
       }
-      if (o.type !== 'path') return { ...base, kind: o.type };
+      if (o.type !== 'path') return { ...base, kind: o.type, clipped: isClipped(o.snap) };
       const fill = /^[fFBb]/.test(o.paint!) ? o.st.fill ?? [0.5, 0.5, 0.5] : null, stroke = /^[SsBb]/.test(o.paint!) ? o.st.stroke ?? [0.5, 0.5, 0.5] : null;
       const sg = o.segs!, k = o.st.ctm;
       let d: string | undefined;
@@ -334,6 +335,13 @@ export class Engine {
         return rewrite(q.c, [it], () => emitItem(q.c, it, IDENT).replace(/(\/\S+ Do|BI\s[\s\S]*EI)\s*\nQ\n$/, `/${name} Do\nQ\n`), 'same');
       }
       return this.append(q, `q\n${m.map((v) => +v.toFixed(4)).join(' ')} cm\n/${name} Do\nQ\n`, 1);
+    });
+  }
+  /** Show only `box` of an object, or everything again when `box` is null. */
+  cropItem(id: number, page: number, item: number, box: Box | null) {
+    return this.editPage(id, page, (_, q) => {
+      const it = q.items[item], r = box && [box[0], box[1], box[2] - box[0], box[3] - box[1]].map((v) => +v.toFixed(3)).join(' ');
+      return rewrite(q.c, [it], () => (r ? `q\n${r} re W n\n${emitItem(q.c, it, IDENT)}Q\n` : it.objs.map((i) => emitObj(q.c, q.c.objs[i], IDENT, {}, null, false)).join('')), 'same');
     });
   }
   copy(id: number, page: number, items: number[]) {

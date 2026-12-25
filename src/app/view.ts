@@ -1,0 +1,838 @@
+import type { AnnotSpec } from '../core/annots';
+import type { Bitmap, ItemInfo, PageContent, Region, TextOp, TextState, TextStyle } from '../core/engine';
+import { apply, fromView, graphemes, IDENT, inv, mul, quads, toView, union, viewPt, type Box, type Mat } from '../core/geom';
+import { app, cached, edit, emit, getContent, noSel, on, settle, type Tab } from './app';
+import { $, btn, h, hex, s, toast } from './dom';
+import { api, renderApi } from './rpc';
+
+const PT = 96 / 72, GAP = 18, MAXPX = 14e6;
+const scroll = $('#scroll'), content = $('#content'), float = $('#float');
+const dpr = () => Math.min(3, devicePixelRatio || 1);
+
+type PageEl = {
+  i: number; id: number; div: HTMLDivElement; base: HTMLCanvasElement; detail: HTMLCanvasElement; lift: HTMLDivElement; ov: SVGSVGElement; g: SVGGElement;
+  shown: string; asked: string; dshown: string; dasked: string; job?: { cancel: () => void }; djob?: { cancel: () => void }; hold: number;
+};
+const live = new Map<number, PageEl>();
+let tops: number[] = [], heights: number[] = [], widths: number[] = [], total = 0, wide = 0;
+
+export const pageSize = (t: Tab, i: number): [number, number] => {
+  const { box: b, rot } = t.info.pages[i], w = b[2] - b[0], q = b[3] - b[1];
+  return rot % 180 ? [q, w] : [w, q];
+};
+const k = () => (app.cur?.zoom ?? 1) * PT; // CSS pixels per point
+/** User space to view space (points, top-left origin). */
+const viewMat = (t: Tab, i: number): Mat => {
+  const { box, rot } = t.info.pages[i], o = viewPt(box, rot, 0, 0), x = viewPt(box, rot, 1, 0), y = viewPt(box, rot, 0, 1);
+  return [x[0] - o[0], x[1] - o[1], y[0] - o[0], y[1] - o[1], o[0], o[1]];
+};
+export const paint = (c: HTMLCanvasElement, b: Bitmap) => {
+  c.width = b.w; c.height = b.h;
+  c.getContext('2d')!.putImageData(new ImageData(b.data as Uint8ClampedArray<ArrayBuffer>, b.w, b.h), 0, 0);
+};
+
+// ---- layout and rendering
+export const relayout = () => {
+  const t = app.cur;
+  tops = []; heights = []; widths = []; total = GAP; wide = 0;
+  if (!t) { for (const e of live.values()) e.div.remove(); live.clear(); return; }
+  const z = k();
+  t.info.pages.forEach((_, i) => {
+    const [w, q] = pageSize(t, i);
+    tops.push(total); widths.push(Math.round(w * z)); heights.push(Math.round(q * z));
+    total += heights[i] + GAP; wide = Math.max(wide, widths[i]);
+  });
+  content.style.width = Math.max(scroll.clientWidth, wide + GAP * 2) + 'px';
+  content.style.height = Math.max(scroll.clientHeight, total) + 'px';
+  update();
+};
+const at = (y: number) => { let a = 0, b = tops.length - 1; while (a < b) { const m = (a + b + 1) >> 1; if (tops[m] <= y) a = m; else b = m - 1; } return a; };
+const left = (i: number) => Math.round((Math.max(scroll.clientWidth, wide + GAP * 2) - widths[i]) / 2);
+const makePage = (i: number, id: number): PageEl => {
+  const base = h('canvas', { class: 'base' }), detail = h('canvas'), lift = h('div', { class: 'lift' }), g = s('g'), ov = s('svg', { class: 'ov' }, g);
+  const div = h('div', { class: 'page' }, base, detail, lift, ov);
+  content.append(div);
+  return { i, id, div, base, detail, lift, ov, g, shown: '', asked: '', dshown: '', dasked: '', hold: -1 };
+};
+export const update = () => {
+  const t = app.cur;
+  if (!t || !tops.length) return;
+  const y = scroll.scrollTop, H = scroll.clientHeight, a = Math.max(0, at(y) - 1), b = Math.min(tops.length - 1, at(y + H) + 1);
+  const want = new Set<number>();
+  for (let i = a; i <= b; i++) want.add(t.info.pages[i].id);
+  for (const [id, e] of live) if (!want.has(id) || t.info.pages[e.i]?.id === undefined) { e.job?.cancel(); e.djob?.cancel(); e.div.remove(); live.delete(id); }
+  for (let i = a; i <= b; i++) {
+    const { id } = t.info.pages[i];
+    let e = live.get(id);
+    if (!e) live.set(id, (e = makePage(i, id)));
+    e.i = i;
+    Object.assign(e.div.style, { left: left(i) + 'px', top: tops[i] + 'px', width: widths[i] + 'px', height: heights[i] + 'px' });
+    const [w, q] = pageSize(t, i);
+    e.ov.setAttribute('viewBox', `0 0 ${w} ${q}`);
+    e.g.setAttribute('transform', `matrix(${viewMat(t, i).join(' ')})`);
+    render(t, e);
+  }
+  const mid = at(y + H / 3);
+  if (t.page !== mid) { t.page = mid; emit('page'); }
+  void getContent(t, mid);
+  overlay();
+};
+const render = (t: Tab, e: PageEl) => {
+  const p = t.info.pages[e.i], [w, q] = pageSize(t, e.i), want = k() * dpr(), sc = Math.min(want, Math.sqrt(MAXPX / (w * q)));
+  const key = `${p.rev}:${sc.toFixed(4)}`;
+  if (e.shown !== key && e.asked !== key) {
+    e.job?.cancel();
+    e.asked = key;
+    const job = renderApi.render(t.info.id, e.i, { scale: sc, x: 0, y: 0, w: w * sc, h: q * sc });
+    e.job = job;
+    job.then((b) => {
+      if (e.asked !== key) return;
+      e.shown = key; e.asked = '';
+      if (e.hold >= p.rev) return; // a live edit is showing instead
+      paint(e.base, b);
+      e.hold = -1;
+      if (!text || text.el !== e) e.lift.replaceChildren();
+    }, (x: Error) => { if (e.asked === key) e.asked = ''; if (x.message !== 'cancelled') toast(x.message, 'error'); });
+  }
+  if (want <= sc * 1.05) { e.djob?.cancel(); e.detail.style.display = 'none'; e.dshown = e.dasked = ''; return; }
+  // Too large for one canvas: sharpen just the part in view.
+  const x0 = Math.max(0, scroll.scrollLeft - left(e.i)), y0 = Math.max(0, scroll.scrollTop - tops[e.i]);
+  const x1 = Math.min(widths[e.i], scroll.scrollLeft + scroll.clientWidth - left(e.i)), y1 = Math.min(heights[e.i], scroll.scrollTop + scroll.clientHeight - tops[e.i]);
+  if (x1 <= x0 || y1 <= y0) return;
+  const r: Region = { scale: want, x: Math.round(x0 * dpr()), y: Math.round(y0 * dpr()), w: Math.round((x1 - x0) * dpr()), h: Math.round((y1 - y0) * dpr()) };
+  const dk = `${p.rev}:${want}:${r.x}:${r.y}:${r.w}:${r.h}`;
+  if (e.dshown === dk || e.dasked === dk) return;
+  if (!e.dshown.startsWith(`${p.rev}:${want}:`)) e.detail.style.display = 'none';
+  e.djob?.cancel(); e.dasked = dk;
+  const job = renderApi.render(t.info.id, e.i, r);
+  e.djob = job;
+  job.then((b) => {
+    if (e.dasked !== dk) return;
+    e.dshown = dk; e.dasked = '';
+    if (e.hold >= p.rev) return;
+    paint(e.detail, b);
+    Object.assign(e.detail.style, { display: 'block', left: r.x / dpr() + 'px', top: r.y / dpr() + 'px', width: r.w / dpr() + 'px', height: r.h / dpr() + 'px' });
+  }, () => { if (e.dasked === dk) e.dasked = ''; });
+};
+let raf = 0;
+scroll.addEventListener('scroll', () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; const t = app.cur; if (t) { t.sx = scroll.scrollLeft; t.sy = scroll.scrollTop; } update(); }); });
+new ResizeObserver(() => relayout()).observe(scroll);
+
+export const goPage = (i: number) => { if (tops[i] !== undefined) { scroll.scrollTop = tops[i] - GAP / 2; update(); } };
+export const showTab = () => {
+  for (const e of live.values()) { e.job?.cancel(); e.djob?.cancel(); e.div.remove(); }
+  live.clear(); hover = null;
+  relayout();
+  if (app.cur) { scroll.scrollLeft = app.cur.sx; scroll.scrollTop = app.cur.sy; update(); }
+};
+export const setZoom = (z: number, cx?: number, cy?: number) => {
+  const t = app.cur;
+  if (!t) return;
+  z = Math.max(0.05, Math.min(64, z));
+  const r = scroll.getBoundingClientRect(), px = (cx ?? r.left + r.width / 2) - r.left, py = (cy ?? r.top + r.height / 2) - r.top;
+  const i = at(scroll.scrollTop + py), fx = (scroll.scrollLeft + px - left(i)) / (widths[i] || 1), fy = (scroll.scrollTop + py - tops[i]) / (heights[i] || 1);
+  t.zoom = z;
+  relayout();
+  scroll.scrollLeft = left(i) + fx * widths[i] - px;
+  scroll.scrollTop = tops[i] + fy * heights[i] - py;
+  update(); emit('zoom');
+  if (text) void textSend({ t: 'none' });
+};
+export const fit = (how: 'width' | 'page') => {
+  const t = app.cur;
+  if (!t) return;
+  const [w, q] = pageSize(t, t.page), a = (scroll.clientWidth - GAP * 2) / (w * PT), p = t.page;
+  setZoom(how === 'width' ? a : Math.min(a, (scroll.clientHeight - GAP) / (q * PT)));
+  goPage(p);
+};
+scroll.addEventListener('wheel', (e) => {
+  if (!e.ctrlKey && !e.metaKey) return;
+  e.preventDefault();
+  setZoom((app.cur?.zoom ?? 1) * Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) * (e.deltaMode ? 0.05 : 0.008)), e.clientX, e.clientY);
+}, { passive: false });
+let gz = 1;
+scroll.addEventListener('gesturestart', (e) => { e.preventDefault(); gz = app.cur?.zoom ?? 1; });
+scroll.addEventListener('gesturechange', (e) => { e.preventDefault(); const g = e as unknown as { scale: number; clientX: number; clientY: number }; setZoom(gz * g.scale, g.clientX, g.clientY); });
+
+// ---- overlay
+type Pt = [number, number];
+let hover: { page: number; item: number } | null = null;
+let marquee: { page: number; a: Pt; b: Pt } | null = null;
+let guides: { page: number; l: [number, number, number, number][] } | null = null;
+let draft: { page: number; el: SVGElement[] } | null = null;
+let ghost: { page: number; T: Mat } | null = null;
+export let crop: { page: number; item: number | null; box: Box; full: Box } | null = null;
+export let finds: { page: number; quads: number[][] }[] = [];
+let findCur = '';
+export const setFinds = (f: typeof finds, cur: string) => { finds = f; findCur = cur; overlay(); };
+const poly = (p: number[][], cls: string) => s('polygon', { points: p.map((q) => q.join(',')).join(' '), class: cls });
+const qpoly = (q: number[], cls: string, p: Record<string, unknown> = {}) => { const e = poly([[q[0], q[1]], [q[2], q[3]], [q[6], q[7]], [q[4], q[5]]], cls); for (const x in p) e.setAttribute(x, String(p[x])); return e; };
+const boxPts = (b: Box, T: Mat = IDENT) => [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]].map(([x, y]) => apply(T, x, y));
+export const selBox = (t: Tab, c: PageContent | null = cached(t, t.sel.page)): Box | null => {
+  if (!c) return null;
+  const bs = [...t.sel.items.map((i) => c.items[i]?.box), ...t.sel.annots.map((a) => c.annots.find((x) => x.id === a)?.box)].filter((b): b is Box => !!b);
+  return bs.length ? union(bs) : null;
+};
+const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const;
+/** Handle positions in user space, named as they look on screen. */
+const handlePts = (t: Tab, page: number, b: Box): Record<string, Pt> => {
+  const { box, rot } = t.info.pages[page], v = toView(box, rot, b), mx = (v[0] + v[2]) / 2, my = (v[1] + v[3]) / 2, out: Record<string, Pt> = {};
+  for (const n of HANDLES) out[n] = fromView(box, rot, n.includes('w') ? v[0] : n.includes('e') ? v[2] : mx, n.includes('n') ? v[1] : n.includes('s') ? v[3] : my);
+  out.rot = fromView(box, rot, mx, v[1] - 22 / k());
+  return out;
+};
+const CUR: Record<string, string> = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize', rot: 'grab' };
+const drawHandles = (t: Tab, page: number, b: Box, names: readonly string[]) => {
+  const p = handlePts(t, page, b), r = 4 / k(), out: SVGElement[] = [];
+  for (const n of names) {
+    const [x, y] = p[n];
+    out.push(n === 'rot' ? s('circle', { cx: x, cy: y, r: r * 1.15, class: 'hd', 'data-h': n, style: `cursor:${CUR[n]}` }) : s('rect', { x: x - r, y: y - r, width: r * 2, height: r * 2, class: 'hd', 'data-h': n, style: `cursor:${CUR[n]}` }));
+  }
+  return out;
+};
+const single = (t: Tab, c: PageContent) => (t.sel.items.length === 1 && !t.sel.annots.length ? c.items[t.sel.items[0]] : undefined);
+const handlesFor = (t: Tab, c: PageContent): readonly string[] => {
+  if (t.sel.annots.length) {
+    const a = t.sel.annots.map((i) => c.annots.find((x) => x.id === i));
+    return t.sel.items.length || a.some((x) => !x || /^(Highlight|Underline|StrikeOut|Text)$/.test(x.type) || !x.editable) ? [] : HANDLES;
+  }
+  const o = single(t, c);
+  // A perfectly flat line can only stretch along its length.
+  const b = selBox(t, c)!;
+  if (o?.kind === 'text') return ['nw', 'ne', 'se', 'sw', ...(o.m && Math.abs(o.m[1]) < 1e-3 && !t.info.pages[t.sel.page].rot ? ['w', 'e'] : []), 'rot'];
+  return b[2] - b[0] < 0.01 || b[3] - b[1] < 0.01 ? [...HANDLES] : [...HANDLES, 'rot'];
+};
+export const overlay = () => {
+  const t = app.cur;
+  if (!t) return;
+  for (const e of live.values()) {
+    const out: SVGElement[] = [], c = cached(t, e.i);
+    for (const f of finds) if (f.page === e.i) f.quads.forEach((q, j) => out.push(qpoly(q, `find${findCur === `${e.i}:${j}` ? ' cur' : ''}`)));
+    if (text && text.el === e) out.push(...textOverlay());
+    else if (crop?.page === e.i) {
+      const b = crop.box, f = crop.full;
+      out.push(s('path', { class: 'shade', 'fill-rule': 'evenodd', d: `M${f[0]} ${f[1]}H${f[2]}V${f[3]}H${f[0]}ZM${b[0]} ${b[1]}V${b[3]}H${b[2]}V${b[1]}Z` }), poly(boxPts(b), 'bx'), ...drawHandles(t, e.i, b, HANDLES));
+    } else {
+      if (hover?.page === e.i && c && app.tool !== 'hand') {
+        const o = c.items[hover.item];
+        if (o && !(t.sel.page === e.i && t.sel.items.includes(hover.item))) out.push(o.kind === 'path' && o.d ? s('path', { d: o.d, class: 'hov' }) : poly(boxPts(o.box), 'hov'));
+      }
+      if (t.sel.page === e.i && c && (t.sel.items.length || t.sel.annots.length)) {
+        const T = ghost?.page === e.i ? ghost.T : IDENT, b = selBox(t, c);
+        if (b) {
+          if (t.sel.items.length > 1 && t.sel.items.length < 300) for (const i of t.sel.items) if (c.items[i]) out.push(poly(boxPts(c.items[i].box, T), 'bx each'));
+          out.push(poly(boxPts(b, T), 'bx'));
+          if (!ghost) out.push(...drawHandles(t, e.i, b, handlesFor(t, c)));
+        }
+      }
+    }
+    if (guides?.page === e.i) for (const l of guides.l) out.push(s('line', { x1: l[0], y1: l[1], x2: l[2], y2: l[3], class: 'guide' }));
+    if (marquee?.page === e.i) out.push(poly(boxPts([...marquee.a, ...marquee.b] as Box), 'mq'));
+    if (draft?.page === e.i) out.push(...draft.el);
+    e.g.replaceChildren(...out);
+  }
+};
+
+// ---- pointer helpers
+const pageAt = (ev: { clientX: number; clientY: number }, strict = false): { e: PageEl; p: Pt } | null => {
+  const t = app.cur;
+  if (!t) return null;
+  let best: PageEl | null = null, bd = Infinity;
+  for (const e of live.values()) {
+    const r = e.div.getBoundingClientRect(), d = Math.max(r.left - ev.clientX, ev.clientX - r.right, r.top - ev.clientY, ev.clientY - r.bottom, 0);
+    if (d < bd) { bd = d; best = e; }
+  }
+  return best && (!strict || bd <= 0) ? { e: best, p: ptIn(best, ev) } : null;
+};
+const ptIn = (e: PageEl, ev: { clientX: number; clientY: number }): Pt => {
+  const t = app.cur!, r = e.div.getBoundingClientRect(), { box, rot } = t.info.pages[e.i];
+  return fromView(box, rot, (ev.clientX - r.left) / k(), (ev.clientY - r.top) / k());
+};
+const probe = document.createElement('canvas').getContext('2d')!;
+const paths = new WeakMap<ItemInfo, Path2D>();
+const inBox = (b: Box, p: Pt, m: number) => p[0] >= b[0] - m && p[0] <= b[2] + m && p[1] >= b[1] - m && p[1] <= b[3] + m;
+const covers = (b: Box, f: Box) => (b[2] - b[0]) * (b[3] - b[1]) > 0.9 * (f[2] - f[0]) * (f[3] - f[1]);
+const hit = (c: PageContent, p: Pt): number => {
+  const m = 3 / k();
+  for (let i = c.items.length - 1; i >= 0; i--) {
+    const o = c.items[i];
+    if (o.hidden || !inBox(o.box, p, m)) continue;
+    if (o.kind === 'path' && o.d) {
+      let q = paths.get(o);
+      if (!q) paths.set(o, (q = new Path2D(o.d)));
+      probe.lineWidth = Math.max(o.lw ?? 0, m * 2.4);
+      if (!(o.fill && probe.isPointInPath(q, p[0], p[1])) && !probe.isPointInStroke(q, p[0], p[1])) continue;
+    }
+    return i;
+  }
+  return -1;
+};
+const hitAnnot = (c: PageContent, p: Pt): number | null => {
+  const m = 3 / k();
+  for (let i = c.annots.length - 1; i >= 0; i--) {
+    const a = c.annots[i];
+    if (!inBox(a.box, p, m)) continue;
+    if (/^(Highlight|Underline|StrikeOut)$/.test(a.type) && !a.geo.some((q) => inBox([Math.min(q[0], q[4]), Math.min(q[5], q[1]), Math.max(q[2], q[6]), Math.max(q[1], q[7])], p, m))) continue;
+    if ((a.type === 'Square' || a.type === 'Circle') && !a.fill) { const w = m + a.width; if (p[0] > a.box[0] + w && p[0] < a.box[2] - w && p[1] > a.box[1] + w && p[1] < a.box[3] - w) continue; }
+    if (a.type === 'Line') { const [x0, y0, x1, y1] = a.geo[0], L = Math.hypot(x1 - x0, y1 - y0) || 1; if (Math.abs((x1 - x0) * (y0 - p[1]) - (x0 - p[0]) * (y1 - y0)) / L > m + a.width * 2) continue; }
+    return a.id;
+  }
+  return null;
+};
+/** Closest caret index to a point within a text block. */
+const caretAt = (b: { m?: Mat; lines?: TextState['lines'] }, p: Pt): number => {
+  const [u, v] = apply(inv(b.m!), p[0], p[1]);
+  let best = b.lines![0], bd = Infinity;
+  for (const l of b.lines!) { const d = v > l.v + l.asc ? v - l.v - l.asc : v < l.v + l.desc ? l.v + l.desc - v : 0; if (d < bd) { bd = d; best = l; } }
+  let i = 0;
+  while (i < best.xs.length - 1 && u > (best.xs[i] + best.xs[i + 1]) / 2) i++;
+  // The position after a line's final break belongs to the next line.
+  const last = b.lines![b.lines!.length - 1] === best;
+  return Math.min(best.s + i, last ? best.e : Math.max(best.s, best.e - 1));
+};
+
+// ---- selection tool
+const drag = (ev: PointerEvent, move: (e: PointerEvent) => void, up: (e: PointerEvent, cancelled: boolean) => void) => {
+  const el = scroll;
+  try { el.setPointerCapture(ev.pointerId); } catch { /* synthetic pointer */ }
+  const done = (e: PointerEvent, c: boolean) => { el.removeEventListener('pointermove', mv); el.removeEventListener('pointerup', u); el.removeEventListener('pointercancel', x); up(e, c); };
+  const mv = (e: PointerEvent) => { if (e.pointerId === ev.pointerId) move(e); }, u = (e: PointerEvent) => done(e, false), x = (e: PointerEvent) => done(e, true);
+  el.addEventListener('pointermove', mv); el.addEventListener('pointerup', u); el.addEventListener('pointercancel', x);
+};
+/** Swap in a page without the dragged objects, plus those objects floating above it. */
+const startLift = (t: Tab, e: PageEl) => {
+  const c = cached(t, e.i), b = c && selBox(t, c);
+  if (!b) return null;
+  const [w, q] = pageSize(t, e.i), sc = Math.min(k() * dpr(), Math.sqrt(MAXPX / (w * q))), p = t.info.pages[e.i], v = toView(p.box, p.rot, [b[0] - 4, b[1] - 4, b[2] + 4, b[3] + 4]);
+  const fg: Region = { scale: sc, x: Math.floor(Math.max(0, v[0]) * sc), y: Math.floor(Math.max(0, v[1]) * sc), w: 0, h: 0 };
+  fg.w = Math.ceil(Math.min(w, v[2]) * sc) - fg.x; fg.h = Math.ceil(Math.min(q, v[3]) * sc) - fg.y;
+  const st = { live: true, T: IDENT as Mat };
+  const place = () => {
+    const V = mul(viewMat(t, e.i), [k(), 0, 0, k(), 0, 0]);
+    e.lift.style.transform = `matrix(${mul(mul(inv(V), st.T), V).join(',')})`;
+  };
+  api.lift(t.info.id, e.i, t.sel.items, t.sel.annots, { scale: sc, x: 0, y: 0, w: w * sc, h: q * sc }, fg.w > 0 && fg.h > 0 ? fg : null).then((r) => {
+    if (!st.live || app.cur !== t) return;
+    e.hold = p.rev; // keep renders of the unedited page from replacing the preview
+    paint(e.base, r.bg); e.detail.style.display = 'none'; e.dshown = '';
+    if (r.fg) { const cv = h('canvas', { style: `left:${(fg.x / sc) * k()}px;top:${(fg.y / sc) * k()}px;width:${(fg.w / sc) * k()}px;height:${(fg.h / sc) * k()}px` }); paint(cv, r.fg); e.lift.replaceChildren(cv); }
+    place();
+  }, () => {});
+  return { set: (T: Mat) => { st.T = T; place(); }, drop: () => { st.live = false; unhold(e); } };
+};
+const unhold = (e: PageEl) => { e.hold = -1; e.shown = ''; e.asked = ''; e.dshown = ''; e.lift.style.transform = ''; e.lift.replaceChildren(); if (app.cur) render(app.cur, e); };
+/** After a commit, leave the preview up until the real render replaces it. */
+const release = (e: PageEl) => { e.hold = -1; window.setTimeout(() => { if (!text) { e.lift.style.transform = ''; } }, 0); };
+
+const snapMove = (t: Tab, page: number, c: PageContent, b: Box, dx: number, dy: number): Pt => {
+  const tol = 5 / k(), f = t.info.pages[page].box, S = new Set(t.sel.items), xs = [f[0], (f[0] + f[2]) / 2, f[2]], ys = [f[1], (f[1] + f[3]) / 2, f[3]];
+  if (c.items.length < 400) c.items.forEach((o, i) => { if (!S.has(i) && !o.hidden) { xs.push(o.box[0], (o.box[0] + o.box[2]) / 2, o.box[2]); ys.push(o.box[1], (o.box[1] + o.box[3]) / 2, o.box[3]); } });
+  const best = (own: number[], all: number[]) => { let d = tol, at: number | null = null; for (const o of own) for (const a of all) if (Math.abs(a - o) < Math.abs(d)) { d = a - o; at = a; } return at === null ? null : { d, at }; };
+  const x = best([b[0] + dx, (b[0] + b[2]) / 2 + dx, b[2] + dx], xs), y = best([b[1] + dy, (b[1] + b[3]) / 2 + dy, b[3] + dy], ys);
+  guides = { page, l: [...(x ? [[x.at, f[1], x.at, f[3]] as [number, number, number, number]] : []), ...(y ? [[f[0], y.at, f[2], y.at] as [number, number, number, number]] : [])] };
+  return [dx + (x?.d ?? 0), dy + (y?.d ?? 0)];
+};
+export const applyT = (T: Mat): Promise<unknown> => edit(async (t) => {
+  const { page, items, annots } = t.sel;
+  if (!items.length && !annots.length) return null;
+  let r = null;
+  if (annots.length) { r = await api.updateAnnots(t.info.id, page, annots, { T }); settle(t, r, true); }
+  if (items.length) r = await api.transform(t.info.id, page, items, T);
+  return r;
+}, true);
+const moveSel = (ev: PointerEvent, t: Tab, e: PageEl, c: PageContent, p0: Pt) => {
+  const b = selBox(t, c)!;
+  let moved = false, T: Mat = IDENT, lift: ReturnType<typeof startLift> = null;
+  drag(ev, (m) => {
+    if (!moved && Math.hypot(m.clientX - ev.clientX, m.clientY - ev.clientY) < 4) return;
+    if (!moved) { moved = true; lift = startLift(t, e); }
+    let [dx, dy] = ptIn(e, m);
+    dx -= p0[0]; dy -= p0[1];
+    guides = null;
+    if (m.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; } else if (!m.ctrlKey && !m.metaKey) [dx, dy] = snapMove(t, e.i, c, b, dx, dy);
+    T = [1, 0, 0, 1, dx, dy]; ghost = { page: e.i, T };
+    lift?.set(T); overlay();
+  }, (u, cancelled) => {
+    guides = null; ghost = null;
+    if (!moved || cancelled) { lift?.drop(); overlay(); return; }
+    if (u.altKey && t.sel.items.length) {
+      lift?.drop();
+      void edit(async () => { const { page, items } = t.sel; await api.copy(t.info.id, page, items); return api.paste(t.info.id, page, [(b[0] + b[2]) / 2 + T[4], (b[1] + b[3]) / 2 + T[5]]); });
+    } else void applyT(T).then(() => release(e));
+    overlay();
+  });
+};
+const anchorOf: Record<string, string> = { nw: 'se', n: 's', ne: 'sw', e: 'w', se: 'nw', s: 'n', sw: 'ne', w: 'e' };
+const resizeSel = (ev: PointerEvent, t: Tab, e: PageEl, c: PageContent, name: string) => {
+  const b = selBox(t, c)!, pts = handlePts(t, e.i, b), o = single(t, c), mid: Pt = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
+  let T: Mat = IDENT, moved = false;
+  const reflow = o?.kind === 'text' && (name === 'e' || name === 'w'), lift = reflow ? null : startLift(t, e);
+  const a = name === 'rot' ? mid : pts[anchorOf[name]], g = pts[name];
+  drag(ev, (m) => {
+    const p = ptIn(e, m);
+    moved = true;
+    if (name === 'rot') {
+      let r = Math.atan2(p[1] - a[1], p[0] - a[0]) - Math.atan2(g[1] - a[1], g[0] - a[0]);
+      if (m.shiftKey) r = (Math.round(r / (Math.PI / 12)) * Math.PI) / 12;
+      const q = Math.round(r / (Math.PI / 2)) * (Math.PI / 2);
+      if (Math.abs(r - q) < 0.035) r = q;
+      const co = Math.cos(r), si = Math.sin(r);
+      T = [co, si, -si, co, a[0] - co * a[0] + si * a[1], a[1] - si * a[0] - co * a[1]];
+    } else {
+      const wx = g[0] - a[0], wy = g[1] - a[1];
+      let sx = Math.abs(wx) > 0.01 && Math.abs(g[0] - mid[0]) > 0.01 ? (p[0] - a[0]) / wx : 1, sy = Math.abs(wy) > 0.01 && Math.abs(g[1] - mid[1]) > 0.01 ? (p[1] - a[1]) / wy : 1;
+      const corner = name.length === 2, keep = corner && ((o ? o.kind !== 'path' : t.sel.items.some((i) => c.items[i].kind !== 'path')) !== m.shiftKey);
+      if (keep) { const f = Math.abs(sx) > Math.abs(sy) ? sx : sy; sx = sy = Math.max(0.01, f); }
+      if (Math.abs(sx) < 0.01) sx = 0.01;
+      if (Math.abs(sy) < 0.01) sy = 0.01;
+      T = [sx, 0, 0, sy, a[0] - sx * a[0], a[1] - sy * a[1]];
+    }
+    ghost = { page: e.i, T }; lift?.set(T); overlay();
+  }, (_, cancelled) => {
+    ghost = null;
+    if (!moved || cancelled) { lift?.drop(); overlay(); return; }
+    if (reflow) {
+      const w = (b[2] - b[0]) * T[0], i = t.sel.items[0];
+      void edit(async () => {
+        let r = await api.formatBlocks(t.info.id, e.i, [i], [{ t: 'para', width: w }]);
+        if (name === 'w' && r.sel) r = await api.transform(t.info.id, e.i, r.sel.items, [1, 0, 0, 1, b[2] - w - b[0], 0]);
+        return r;
+      });
+    } else void applyT(T).then(() => release(e));
+    overlay();
+  });
+};
+const selectDown = async (ev: PointerEvent) => {
+  const at0 = pageAt(ev), t = app.cur!;
+  if (!at0) return;
+  const { e, p } = at0, name = (ev.target as Element).getAttribute?.('data-h');
+  const now = cached(t, e.i);
+  if (name && now) { resizeSel(ev, t, e, now, name); return; }
+  let up = false;
+  const early = () => (up = true);
+  addEventListener('pointerup', early, { once: true });
+  const c = now ?? (await getContent(t, e.i));
+  removeEventListener('pointerup', early);
+  if (!c || app.cur !== t) return;
+  if (c.error) toast(c.error, 'error');
+  const an = hitAnnot(c, p), i = an === null ? hit(c, p) : -1, same = t.sel.page === e.i, add = ev.shiftKey;
+  const had = an !== null ? same && t.sel.annots.includes(an) : i >= 0 && same && t.sel.items.includes(i);
+  const inside = same && !add && !up && (t.sel.items.length + t.sel.annots.length > 1) && selBox(t, c) && inBox(selBox(t, c)!, p, 0) && had;
+  const full = i >= 0 && covers(c.items[i].box, t.info.pages[e.i].box);
+  if ((an !== null || i >= 0) && !(full && !had)) {
+    if (!had) {
+      if (!add || !same) t.sel = noSel(e.i);
+      t.sel = an !== null ? { ...t.sel, annots: [...t.sel.annots, an] } : { ...t.sel, items: [...t.sel.items, i] };
+    } else if (add) t.sel = an !== null ? { ...t.sel, annots: t.sel.annots.filter((x) => x !== an) } : { ...t.sel, items: t.sel.items.filter((x) => x !== i) };
+    hover = null;
+    emit('sel'); overlay();
+    void inside;
+    if (!up && (t.sel.items.length || t.sel.annots.length)) moveSel(ev, t, e, c, p);
+    return;
+  }
+  if (up) { t.sel = full ? { page: e.i, items: [i], annots: [] } : noSel(e.i); emit('sel'); overlay(); return; }
+  const base = add && same ? t.sel : noSel(e.i);
+  let moved = false;
+  drag(ev, (m) => {
+    if (!moved && Math.hypot(m.clientX - ev.clientX, m.clientY - ev.clientY) < 4) return;
+    moved = true;
+    const q = ptIn(e, m), b: Box = [Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[0], q[0]), Math.max(p[1], q[1])];
+    marquee = { page: e.i, a: [b[0], b[1]], b: [b[2], b[3]] };
+    const over = (x: Box) => x[0] <= b[2] && x[2] >= b[0] && x[1] <= b[3] && x[3] >= b[1];
+    t.sel = {
+      page: e.i, items: [...new Set([...base.items, ...c.items.flatMap((o, j) => (!o.hidden && over(o.box) && !(covers(o.box, t.info.pages[e.i].box) && !(o.box[0] >= b[0] && o.box[2] <= b[2])) ? [j] : []))])],
+      annots: [...new Set([...base.annots, ...c.annots.filter((a) => over(a.box)).map((a) => a.id)])],
+    };
+    overlay();
+  }, () => { marquee = null; if (!moved) t.sel = full && !add ? { page: e.i, items: [i], annots: [] } : base; emit('sel'); overlay(); });
+};
+
+// ---- drawing tools
+const drawDown = (ev: PointerEvent) => {
+  const a = pageAt(ev), t = app.cur!, { tool, opts: o } = app;
+  if (!a) return;
+  const { e, p } = a, pts: number[] = [...p];
+  let q = p;
+  const col = hex(o.color), sty = `fill:none;stroke:${col};stroke-width:${o.width * k()}px;opacity:${o.alpha};stroke-linejoin:round;stroke-linecap:${tool === 'ink' ? 'round' : 'butt'}${o.dash ? `;stroke-dasharray:${o.width * 3 * k()} ${o.width * 2 * k()}` : ''}`;
+  drag(ev, (m) => {
+    q = ptIn(e, m);
+    const dx = q[0] - p[0], dy = q[1] - p[1];
+    if (m.shiftKey && tool !== 'ink') {
+      if (tool === 'line' || tool === 'arrow') { const r = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4), L = Math.hypot(dx, dy); q = [p[0] + Math.cos(r) * L, p[1] + Math.sin(r) * L]; }
+      else { const d = Math.max(Math.abs(dx), Math.abs(dy)); q = [p[0] + d * Math.sign(dx || 1), p[1] + d * Math.sign(dy || 1)]; }
+    }
+    let el: SVGElement;
+    if (tool === 'ink') {
+      for (const x of m.getCoalescedEvents?.() ?? [m]) { const z = ptIn(e, x), n = pts.length; if (Math.hypot(z[0] - pts[n - 2], z[1] - pts[n - 1]) * k() > 2) pts.push(...z); }
+      el = s('polyline', { points: pts.join(' '), style: sty });
+    } else if (tool === 'line' || tool === 'arrow') el = s('line', { x1: p[0], y1: p[1], x2: q[0], y2: q[1], style: sty });
+    else {
+      const b = [Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.abs(q[0] - p[0]), Math.abs(q[1] - p[1])], f = o.fill ? sty.replace('fill:none', `fill:${hex(o.fill)}`) : sty;
+      el = tool === 'rect' ? s('rect', { x: b[0], y: b[1], width: b[2], height: b[3], style: f }) : s('ellipse', { cx: b[0] + b[2] / 2, cy: b[1] + b[3] / 2, rx: b[2] / 2, ry: b[3] / 2, style: f });
+    }
+    draft = { page: e.i, el: [el] };
+    overlay();
+  }, (_, cancelled) => {
+    const big = Math.hypot(q[0] - p[0], q[1] - p[1]) * k() > 4 || pts.length > 4;
+    if (cancelled || !big) { draft = null; overlay(); return; }
+    const st = { color: o.color, fill: o.fill, width: o.width, alpha: o.alpha, dash: o.dash }, heads: [boolean, boolean] = [false, tool === 'arrow'];
+    void edit(async () => {
+      t.sel = noSel(e.i);
+      if (o.comment) {
+        const box = [Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[0], q[0]), Math.max(p[1], q[1])];
+        const type = ({ rect: 'Square', ellipse: 'Circle', line: 'Line', arrow: 'Line', ink: 'Ink' } as Record<string, AnnotSpec['type']>)[tool];
+        return api.addAnnot(t.info.id, e.i, { ...st, type, geo: [tool === 'ink' ? pts : type === 'Line' ? [...p, ...q] : box], heads, author: app.author });
+      }
+      return api.addShape(t.info.id, e.i, { ...st, kind: tool === 'arrow' ? 'line' : (tool as 'rect'), geo: tool === 'ink' ? pts : [...p, ...q], heads });
+    }).then(() => { draft = null; if (tool !== 'ink') setTool('select'); overlay(); });
+  });
+};
+const markDown = async (ev: PointerEvent) => {
+  const a = pageAt(ev), t = app.cur!;
+  if (!a) return;
+  const { e, p } = a, type = ({ highlight: 'Highlight', underline: 'Underline', strike: 'StrikeOut' } as Record<string, AnnotSpec['type']>)[app.tool];
+  let q = p, geo: number[][] = [];
+  const colr = app.tool === 'highlight' ? app.opts.mark : app.opts.line;
+  let c = cached(t, e.i);
+  if (!c) void getContent(t, e.i).then((x) => (c = x));
+  const calc = () => {
+    geo = [];
+    const bs = (c?.items ?? []).filter((o) => o.kind === 'text' && o.lines?.length);
+    const near = (z: Pt) => { let bi = -1, bd = Infinity; bs.forEach((o, i) => { const d = Math.max(o.box[0] - z[0], z[0] - o.box[2], 0) + 2 * Math.max(o.box[1] - z[1], z[1] - o.box[3], 0); if (d < bd) { bd = d; bi = i; } }); return bi < 0 || bd > 40 ? null : { bi, ci: caretAt(bs[bi], z) }; };
+    const A = near(p), B = near(q);
+    if (A && B && inBox(bs[A.bi].box, p, 8)) {
+      const [x, y] = A.bi < B.bi || (A.bi === B.bi && A.ci <= B.ci) ? [A, B] : [B, A];
+      for (let i = x.bi; i <= y.bi; i++) geo.push(...quads({ m: bs[i].m!, lines: bs[i].lines! }, i === x.bi ? x.ci : 0, i === y.bi ? y.ci : Infinity));
+    } else if (type === 'Highlight') {
+      const b = [Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[0], q[0]), Math.max(p[1], q[1])];
+      if (b[2] - b[0] > 2 && b[3] - b[1] > 2) geo = [[b[0], b[3], b[2], b[3], b[0], b[1], b[2], b[1]]];
+    }
+    draft = { page: e.i, el: geo.map((g) => type === 'Highlight' ? qpoly(g, '', { style: `fill:${hex(colr)};mix-blend-mode:multiply` }) : s('line', type === 'Underline' ? { x1: g[4], y1: g[5], x2: g[6], y2: g[7], style: `stroke:${hex(colr)};stroke-width:2px` } : { x1: (g[0] + g[4]) / 2, y1: (g[1] + g[5]) / 2, x2: (g[2] + g[6]) / 2, y2: (g[3] + g[7]) / 2, style: `stroke:${hex(colr)};stroke-width:2px` })) };
+    overlay();
+  };
+  drag(ev, (m) => { q = ptIn(e, m); calc(); }, (_, cancelled) => {
+    if (!geo.length || cancelled) { draft = null; overlay(); return; }
+    void edit(async () => { t.sel = noSel(e.i); return api.addAnnot(t.info.id, e.i, { type, geo, color: colr, fill: null, width: 1, alpha: 1, author: app.author }); }).then(() => { draft = null; overlay(); });
+  });
+};
+
+// ---- cropping
+export const endCrop = () => { crop = null; float.querySelector('.cropbar')?.remove(); overlay(); };
+const applyCrop = (all: boolean) => {
+  const c = crop, t = app.cur;
+  if (!c || !t) return;
+  endCrop(); setTool('select');
+  void edit(() => c.item !== null ? api.cropItem(t.info.id, c.page, c.item, c.box) : api.cropPages(t.info.id, all ? t.info.pages.map((_, i) => i) : [c.page], c.box))
+    .then((r) => { if (r) toast(c.item !== null ? 'Image cropped. The hidden part stays in the file and can be brought back with “Reset crop”.' : 'Page cropped. The hidden part stays in the file; use Page > Reset crop to bring it back.'); });
+};
+export const startCrop = (page: number, item: number | null, full: Box, box = full) => {
+  endCrop();
+  crop = { page, item, full, box: [...box] as Box };
+  float.append(h('div', { class: 'bar cropbar' }, h('span', null, item !== null ? 'Drag the handles to crop the image' : 'Drag the handles to crop the page'),
+    h('button', { class: 'b', type: 'button', onclick: () => { endCrop(); setTool('select'); } }, 'Cancel'),
+    item === null && app.cur!.info.pages.length > 1 ? h('button', { class: 'b', type: 'button', onclick: () => applyCrop(true) }, 'Crop all pages') : null,
+    h('button', { class: 'b pri', type: 'button', onclick: () => applyCrop(false) }, 'Crop')));
+  overlay();
+};
+export const confirmCrop = () => applyCrop(false);
+export const cropSelected = async () => {
+  const t = app.cur;
+  if (!t) return;
+  const c = await getContent(t, t.sel.items.length ? t.sel.page : t.page), i = t.sel.items[0];
+  if (t.sel.items.length === 1 && c?.items[i]?.kind === 'image') startCrop(t.sel.page, i, c.items[i].box);
+  else startCrop(t.page, null, t.info.pages[t.page].box);
+};
+const cropDown = (ev: PointerEvent) => {
+  const a = pageAt(ev), t = app.cur!;
+  if (!a) return;
+  if (!crop || crop.page !== a.e.i) { if (crop?.item === null || !crop) startCrop(a.e.i, null, t.info.pages[a.e.i].box); else return; }
+  const c = crop!, b0 = [...c.box] as Box, name = (ev.target as Element).getAttribute?.('data-h'), f = c.full, { e, p } = a;
+  const pts = handlePts(t, e.i, b0), whole = b0.every((v, i) => Math.abs(v - f[i]) < 0.01), cl = (v: number, i: 0 | 1) => Math.max(f[i], Math.min(f[i + 2], v));
+  drag(ev, (m) => {
+    const q = ptIn(e, m);
+    if (name) {
+      const o = pts[anchorOf[name]], g = pts[name], mx = Math.abs(g[0] - (b0[0] + b0[2]) / 2) > 0.01, my = Math.abs(g[1] - (b0[1] + b0[3]) / 2) > 0.01;
+      const x = mx ? [o[0], cl(q[0], 0)] : [b0[0], b0[2]], y = my ? [o[1], cl(q[1], 1)] : [b0[1], b0[3]];
+      c.box = [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)];
+    } else if (whole || !inBox(b0, p, 0)) c.box = [cl(Math.min(p[0], q[0]), 0), cl(Math.min(p[1], q[1]), 1), cl(Math.max(p[0], q[0]), 0), cl(Math.max(p[1], q[1]), 1)];
+    else { const dx = Math.max(f[0] - b0[0], Math.min(f[2] - b0[2], q[0] - p[0])), dy = Math.max(f[1] - b0[1], Math.min(f[3] - b0[3], q[1] - p[1])); c.box = [b0[0] + dx, b0[1] + dy, b0[2] + dx, b0[3] + dy]; }
+    overlay();
+  }, () => { if (c.box[2] - c.box[0] < 4 || c.box[3] - c.box[1] < 4) { c.box = b0; overlay(); } });
+};
+
+// ---- text editing
+type TextSess = { t: Tab; el: PageEl; page: number; st: TextState; a: number; b: number; ta: HTMLTextAreaElement; pend: number; cv: HTMLCanvasElement; goal: number | null; isNew: boolean };
+export let text: TextSess | null = null;
+let starting = false;
+const lineOf = (st: TextState, i: number) => { for (let j = st.lines.length - 1; j >= 0; j--) if (i >= st.lines[j].s) return j; return 0; };
+const textOverlay = (): SVGElement[] => {
+  const { st, a, b } = text!, out: SVGElement[] = [], bx = st.width ? st.width : 0;
+  const top = st.lines[0], bot = st.lines[st.lines.length - 1];
+  if (top) {
+    const x1 = bx || Math.max(...st.lines.map((l) => l.xs[l.xs.length - 1]), 4);
+    out.push(poly([[0, top.v + top.asc], [x1, top.v + top.asc], [x1, bot.v + bot.desc], [0, bot.v + bot.desc]].map(([u, v]) => apply(st.m, u, v)), 'bx each'));
+  }
+  if (a !== b) for (const q of quads(st, Math.min(a, b), Math.max(a, b))) out.push(qpoly(q, 'tsel'));
+  else {
+    const l = st.lines[lineOf(st, b)];
+    if (l) { const u = l.xs[Math.min(b - l.s, l.xs.length - 1)], p = apply(st.m, u, l.v + l.desc), q = apply(st.m, u, l.v + l.asc); out.push(s('line', { x1: p[0], y1: p[1], x2: q[0], y2: q[1], class: 'caret' })); }
+  }
+  return out;
+};
+const showText = (st: TextState) => {
+  const x = text!;
+  x.st = st;
+  if (st.img && st.region) {
+    paint(x.cv, st.img);
+    const f = k() / st.region.scale;
+    x.cv.style.cssText = `left:${st.region.x * f}px;top:${st.region.y * f}px;width:${st.region.w * f}px;height:${st.region.h * f}px`;
+    x.el.lift.style.transform = '';
+    if (x.cv.parentNode !== x.el.lift) x.el.lift.replaceChildren(x.cv);
+  } else x.cv.remove();
+  if (!x.pend) { x.a = Math.min(x.a, st.chars.length); x.b = Math.min(x.b, st.chars.length); }
+  if (st.subs) toast(`${st.subs === 1 ? 'One character isn’t' : `${st.subs} characters aren’t`} in this PDF’s embedded font, so a close match is used.`);
+  placeTa(); emit('text'); overlay();
+};
+const placeTa = () => {
+  const x = text;
+  if (!x) return;
+  const l = x.st.lines[lineOf(x.st, x.b)], p = l && viewPt(x.t.info.pages[x.page].box, x.t.info.pages[x.page].rot, ...apply(x.st.m, l.xs[Math.min(x.b - l.s, l.xs.length - 1)] ?? 0, l.v));
+  if (p) { x.ta.style.left = left(x.page) + p[0] * k() + 'px'; x.ta.style.top = tops[x.page] + p[1] * k() - 14 + 'px'; }
+};
+export const textSend = async (op: TextOp) => {
+  const x = text;
+  if (!x) return;
+  x.pend++;
+  try { const st = await api.textOp(op, k() * dpr()); x.pend--; if (text === x) showText(st); } catch (e) { x.pend--; toast((e as Error).message, 'error'); }
+};
+const insert = (str: string) => {
+  const x = text!, a = Math.min(x.a, x.b), z = Math.max(x.a, x.b), clean = str.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').normalize('NFC');
+  x.a = x.b = a + graphemes(clean).length;
+  x.goal = null;
+  return textSend({ t: 'ins', at: a, del: z - a, text: str });
+};
+export const formatText = (patch: Partial<TextStyle>) => { const x = text; if (x) { void textSend({ t: 'fmt', a: Math.min(x.a, x.b), b: Math.max(x.a, x.b), patch }); x.ta.focus({ preventScroll: true }); } };
+export const textStyleNow = (): TextStyle | null => {
+  const x = text;
+  if (!x) return null;
+  if (x.st.pending) return x.st.pending;
+  const i = x.a === x.b ? Math.max(0, x.b - 1) : Math.min(x.a, x.b);
+  return x.st.styles[x.st.cs[i] ?? 0];
+};
+const move = (dir: 'l' | 'r' | 'u' | 'd' | 'home' | 'end' | 'top' | 'bot', shift: boolean, word: boolean) => {
+  const x = text!, { st } = x, n = st.chars.length;
+  let p = x.b;
+  if (dir === 'l' || dir === 'r') {
+    if (!shift && x.a !== x.b) p = dir === 'l' ? Math.min(x.a, x.b) : Math.max(x.a, x.b);
+    else if (!word) p += dir === 'l' ? -1 : 1;
+    else { const sp = (i: number) => /\s/.test(st.chars[i] ?? ' '); if (dir === 'l') { while (p > 0 && sp(p - 1)) p--; while (p > 0 && !sp(p - 1)) p--; } else { while (p < n && !sp(p)) p++; while (p < n && sp(p)) p++; } }
+  } else if (dir === 'top') p = 0;
+  else if (dir === 'bot') p = n;
+  else {
+    const j = lineOf(st, p), l = st.lines[j];
+    if (dir === 'home') p = l.s;
+    else if (dir === 'end') p = j === st.lines.length - 1 ? l.e : Math.max(l.s, l.e - 1);
+    else {
+      x.goal ??= l.xs[p - l.s];
+      const q = st.lines[j + (dir === 'u' ? -1 : 1)];
+      if (!q) p = dir === 'u' ? 0 : n;
+      else { let i = 0; while (i < q.xs.length - 1 && x.goal > (q.xs[i] + q.xs[i + 1]) / 2) i++; p = Math.min(q.s + i, q === st.lines[st.lines.length - 1] ? q.e : Math.max(q.s, q.e - 1)); }
+    }
+  }
+  if (dir !== 'u' && dir !== 'd') x.goal = null;
+  x.b = Math.max(0, Math.min(n, p));
+  if (!shift) x.a = x.b;
+  placeTa(); emit('text'); overlay();
+};
+const picked = () => { const x = text!; return x.st.chars.slice(Math.min(x.a, x.b), Math.max(x.a, x.b)).join(''); };
+const makeTa = () => {
+  const ta = h('textarea', { id: 'ta', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Edit text' });
+  const mac = /Mac|iP/.test(navigator.platform);
+  ta.addEventListener('input', (e) => { if ((e as InputEvent).isComposing) return; const v = ta.value; ta.value = ''; if (v) void insert(v); });
+  ta.addEventListener('compositionend', () => { const v = ta.value; ta.value = ''; if (v) void insert(v); });
+  ta.addEventListener('beforeinput', (e) => { if (e.inputType === 'deleteContentBackward' && !ta.value) { e.preventDefault(); del(-1, false); } });
+  const del = (d: number, word: boolean) => {
+    const x = text!;
+    if (x.a === x.b) { const o = x.b; move(d < 0 ? 'l' : 'r', true, word); x.a = o; }
+    if (x.a !== x.b) void insert('');
+  };
+  ta.addEventListener('keydown', (e) => {
+    if (e.isComposing) return;
+    const ctl = e.ctrlKey || e.metaKey, word = mac ? e.altKey : e.ctrlKey, sh = e.shiftKey, x = text!, st = textStyleNow();
+    const nav: Record<string, Parameters<typeof move>[0]> = { ArrowLeft: 'l', ArrowRight: 'r', ArrowUp: 'u', ArrowDown: 'd', Home: 'home', End: 'end' };
+    if (nav[e.key]) { let d = nav[e.key]; if (ctl && (d === 'home' || d === 'u')) d = 'top'; else if (ctl && (d === 'end' || d === 'd')) d = 'bot'; else if (mac && e.metaKey && (d === 'l' || d === 'r')) d = d === 'l' ? 'home' : 'end'; move(d, sh, word); }
+    else if (e.key === 'Backspace') del(-1, word);
+    else if (e.key === 'Delete') del(1, word);
+    else if (e.key === 'Escape') void endText();
+    else if (e.key === 'Tab') void insert('    ');
+    else if (ctl && !e.altKey && e.key.toLowerCase() === 'a') { x.a = 0; x.b = x.st.chars.length; emit('text'); overlay(); }
+    else if (ctl && e.key.toLowerCase() === 'z') void textSend({ t: sh ? 'redo' : 'undo' });
+    else if (ctl && e.key.toLowerCase() === 'y') void textSend({ t: 'redo' });
+    else if (ctl && e.key.toLowerCase() === 'b') formatText({ bold: !st?.bold });
+    else if (ctl && e.key.toLowerCase() === 'i') formatText({ italic: !st?.italic });
+    else if (ctl && e.key.toLowerCase() === 'u') formatText({ under: !st?.under });
+    else if (ctl && e.key === 'Enter') void endText();
+    else { if (!ctl) e.stopPropagation(); return; }
+    e.preventDefault(); e.stopPropagation();
+  });
+  ta.addEventListener('copy', (e) => { e.clipboardData!.setData('text/plain', picked()); e.preventDefault(); });
+  ta.addEventListener('cut', (e) => { e.clipboardData!.setData('text/plain', picked()); e.preventDefault(); if (text!.a !== text!.b) void insert(''); });
+  ta.addEventListener('paste', (e) => { e.preventDefault(); e.stopPropagation(); const v = e.clipboardData!.getData('text/plain'); if (v) void insert(v); });
+  return ta;
+};
+export const beginText = async (page: number, item: number | null, at1: Pt | null, fresh?: { m: Mat; width: number }) => {
+  const t = app.cur!;
+  await endText();
+  const el = live.get(t.info.pages[page].id);
+  if (!el || starting) return;
+  starting = true;
+  try {
+    const [w, q] = pageSize(t, page), sc = Math.min(k() * dpr(), Math.sqrt(MAXPX / (w * q)));
+    // Queue behind any edit still in flight so the item index is current.
+    await edit(async () => null, true);
+    const bg = item !== null ? api.lift(t.info.id, page, [item], [], { scale: sc, x: 0, y: 0, w: w * sc, h: q * sc }, null) : null;
+    const st = await api.textBegin(t.info.id, page, item, k() * dpr(), fresh && { ...fresh, style: { ...app.text, family: app.text.family.startsWith('doc:') ? 'arimo' : app.text.family } });
+    const under = await bg;
+    if (app.cur !== t) { void api.textCancel(); return; }
+    const ta = makeTa();
+    content.append(ta);
+    const c = at1 && st.lines.length ? caretAt(st, at1) : st.chars.length;
+    text = { t, el, page, st, a: c, b: c, ta, pend: 0, cv: h('canvas'), goal: null, isNew: item === null };
+    if (under) { el.hold = t.info.pages[page].rev; el.detail.style.display = 'none'; el.dshown = ''; paint(el.base, under.bg); }
+    t.sel = noSel(page); hover = null;
+    showText(st); emit('sel');
+    ta.focus({ preventScroll: true });
+  } catch (e) { toast((e as Error).message, 'error'); } finally { starting = false; }
+};
+/** Finish text editing and write the result to the page. */
+export const endText = async (cancel = false): Promise<void> => {
+  const x = text;
+  if (!x) return;
+  text = null;
+  x.ta.remove();
+  if (cancel) { await api.textCancel(); unhold(x.el); emit('text', 'sel'); overlay(); return; }
+  const r = await edit(async () => api.textCommit());
+  if (r) release(x.el); else unhold(x.el);
+  emit('text', 'sel'); overlay();
+};
+const textDown = async (ev: PointerEvent) => {
+  const a = pageAt(ev), t = app.cur!;
+  if (!a) return;
+  const { e, p } = a;
+  if (text && text.page === e.i) {
+    const x = text, st = x.st, b = union([st.box, [st.m[4], st.m[5] - 4, st.m[4] + 20, st.m[5] + 8]]);
+    if (inBox(b, p, 6 / k())) {
+      const c = caretAt(st, p);
+      x.b = c; if (!ev.shiftKey) x.a = c;
+      x.goal = null;
+      if (ev.detail === 2) { const w = (i: number) => /[^\s.,;:!?()"“”]/.test(st.chars[i] ?? ' '); let i = c, j = c; while (i > 0 && w(i - 1)) i--; while (j < st.chars.length && w(j)) j++; x.a = i; x.b = j; }
+      else if (ev.detail >= 3) { const l = st.chars, i = l.lastIndexOf('\n', c - 1) + 1; let j = l.indexOf('\n', c); if (j < 0) j = l.length; x.a = i; x.b = j; }
+      placeTa(); emit('text'); overlay();
+      const multi = ev.detail > 1;
+      drag(ev, (m) => { if (!multi && text === x) { x.b = caretAt(x.st, ptIn(e, m)); placeTa(); emit('text'); overlay(); } }, () => x.ta.focus({ preventScroll: true }));
+      return;
+    }
+  }
+  const was = !!text;
+  await endText();
+  const c = await getContent(t, e.i);
+  if (!c) return;
+  const i = hitText(c, p);
+  if (i >= 0) { void beginText(e.i, i, p); return; }
+  if (was && app.tool !== 'text') return;
+  let q = p;
+  drag(ev, (m) => { q = ptIn(e, m); marquee = { page: e.i, a: p, b: q }; overlay(); }, () => {
+    marquee = null; overlay();
+    const { rot } = t.info.pages[e.i], r = (rot * Math.PI) / 180, co = Math.round(Math.cos(r)), si = Math.round(Math.sin(r));
+    const v = toView(t.info.pages[e.i].box, rot, [Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[0], q[0]), Math.max(p[1], q[1])]), area = (v[2] - v[0]) * k() > 12;
+    const o = fromView(t.info.pages[e.i].box, rot, v[0], v[1] + app.text.size * (area ? 0.9 : 0.35));
+    void beginText(e.i, null, null, { m: [co, si, -si, co, o[0], o[1]], width: area ? v[2] - v[0] : 0 });
+  });
+};
+const hitText = (c: PageContent, p: Pt) => { for (let i = c.items.length - 1; i >= 0; i--) { const o = c.items[i]; if (o.kind === 'text' && !o.hidden && o.lines?.length && inBox(o.box, p, 2 / k())) return i; } return -1; };
+
+// ---- dispatch
+export const setTool = (n: typeof app.tool) => {
+  if (n !== app.tool) { if (crop && n !== 'crop') endCrop(); if (n !== 'text') void endText(); }
+  app.tool = n; hover = null;
+  if (/^(rect|ellipse|line|arrow|ink|highlight|underline|strike|note|text)$/.test(n) && app.cur) { app.cur.sel = noSel(app.cur.page); emit('sel'); }
+  scroll.className = `scroll ${n === 'hand' ? 't-hand' : n === 'text' ? 't-text' : n === 'select' ? '' : 't-draw'}`;
+  if (n === 'crop' && !crop) void cropSelected();
+  emit('tool'); overlay();
+};
+let space = false;
+window.addEventListener('keydown', (e) => { if (e.key === ' ' && !(e.target as Element).closest?.('input,textarea,select,button,dialog') && app.cur) { e.preventDefault(); if (!space) { space = true; scroll.classList.add('t-hand'); } } });
+window.addEventListener('keyup', (e) => { if (e.key === ' ' && space) { space = false; if (app.tool !== 'hand') scroll.classList.remove('t-hand', 'grab'); } });
+const pan = (ev: PointerEvent) => {
+  const x = scroll.scrollLeft, y = scroll.scrollTop;
+  scroll.classList.add('grab');
+  drag(ev, (m) => { scroll.scrollLeft = x - (m.clientX - ev.clientX); scroll.scrollTop = y - (m.clientY - ev.clientY); }, () => scroll.classList.remove('grab'));
+};
+export let noteAdded: (id: number) => void = () => {};
+export const onNote = (f: (id: number) => void) => { noteAdded = f; };
+scroll.addEventListener('pointerdown', (ev) => {
+  if (!app.cur || ev.target === scroll && (ev.offsetX > scroll.clientWidth || ev.offsetY > scroll.clientHeight)) return;
+  if (ev.button === 1) { ev.preventDefault(); pan(ev); return; }
+  if (ev.button !== 0) return;
+  if (!text) scroll.focus({ preventScroll: true });
+  ev.preventDefault();
+  (document.activeElement as HTMLElement | null)?.closest?.('#props,#panel') && (document.activeElement as HTMLElement).blur();
+  if (space || app.tool === 'hand') return pan(ev);
+  if (crop) return cropDown(ev);
+  if (text) { void textDown(ev); return; }
+  switch (app.tool) {
+    case 'select': void selectDown(ev); break;
+    case 'text': void textDown(ev); break;
+    case 'crop': cropDown(ev); break;
+    case 'highlight': case 'underline': case 'strike': void markDown(ev); break;
+    case 'note': {
+      const a = pageAt(ev), t = app.cur;
+      if (!a) break;
+      const { e, p } = a;
+      void edit(async () => { t.sel = noSel(e.i); return api.addAnnot(t.info.id, e.i, { type: 'Text', geo: [[p[0], p[1] - 20, p[0] + 20, p[1]]], color: app.opts.mark, fill: null, width: 1, alpha: 1, author: app.author, text: '' }); }).then((r) => { setTool('select'); if (r?.annot) { t.sel = { page: e.i, items: [], annots: [r.annot] }; emit('sel'); noteAdded(r.annot); } });
+      break;
+    }
+    default: drawDown(ev);
+  }
+});
+scroll.addEventListener('dblclick', (ev) => {
+  const t = app.cur;
+  if (!t || text || crop || app.tool !== 'select') return;
+  const a = pageAt(ev, true), c = a && cached(t, a.e.i);
+  if (!a || !c) return;
+  const an = hitAnnot(c, a.p);
+  if (an !== null) { noteAdded(an); return; }
+  const i = hit(c, a.p), o = c.items[i];
+  if (o?.kind === 'text') void beginText(a.e.i, i, a.p);
+  else if (o?.kind === 'image') { t.sel = { page: a.e.i, items: [i], annots: [] }; emit('sel'); startCrop(a.e.i, i, o.box); }
+  else if (o?.kind === 'form') void edit(() => api.ungroup(t.info.id, a.e.i, i)).then((r) => r && toast('Group split so you can edit its parts.'));
+});
+scroll.addEventListener('pointermove', (ev) => {
+  const t = app.cur;
+  if (!t || ev.buttons || text || crop || (app.tool !== 'select' && app.tool !== 'text')) return;
+  const a = pageAt(ev, true), c = a && cached(t, a.e.i);
+  if (a && !c) void getContent(t, a.e.i);
+  let n: typeof hover = null;
+  if (a && c && !(ev.target as Element).hasAttribute?.('data-h')) { const i = app.tool === 'text' ? hitText(c, a.p) : hitAnnot(c, a.p) !== null ? -1 : hit(c, a.p); if (i >= 0 && !(app.tool === 'select' && covers(c.items[i].box, t.info.pages[a.e.i].box))) n = { page: a.e.i, item: i }; }
+  if (n?.page !== hover?.page || n?.item !== hover?.item) { hover = n; overlay(); }
+});
+scroll.addEventListener('pointerleave', () => { if (hover) { hover = null; overlay(); } });
+/** Page coordinates under the pointer, for paste and drop. */
+export const spot = (ev: { clientX: number; clientY: number }) => { const a = pageAt(ev, true); return a ? { page: a.e.i, p: a.p } : null; };
+export const selectAt = (ev: MouseEvent) => {
+  const t = app.cur, a = pageAt(ev, true), c = a && t && cached(t, a.e.i);
+  if (!a || !c || !t) return;
+  const an = hitAnnot(c, a.p), i = hit(c, a.p);
+  if (an !== null) { if (!t.sel.annots.includes(an)) t.sel = { page: a.e.i, items: [], annots: [an] }; } else if (i >= 0) { if (t.sel.page !== a.e.i || !t.sel.items.includes(i)) t.sel = { page: a.e.i, items: [i], annots: [] }; } else t.sel = noSel(a.e.i);
+  emit('sel'); overlay();
+};
+/** Bring the selection into view. */
+export const reveal = (page: number, b: Box) => {
+  const t = app.cur;
+  if (!t) return;
+  const { box, rot } = t.info.pages[page], v = toView(box, rot, b), y = tops[page] + v[1] * k(), y2 = tops[page] + v[3] * k(), x = left(page) + v[0] * k();
+  if (y < scroll.scrollTop || y2 > scroll.scrollTop + scroll.clientHeight) scroll.scrollTop = Math.max(0, y - scroll.clientHeight / 3);
+  if (x < scroll.scrollLeft || x > scroll.scrollLeft + scroll.clientWidth) scroll.scrollLeft = Math.max(0, x - 60);
+};
+on(['doc'], relayout);
+on(['sel', 'content'], overlay);
