@@ -7,7 +7,7 @@ import { $, btn, closeMenu, dialog, field, h, icon, menuOpen, showMenu, toast, t
 import { readImage } from './images';
 import { pickedPages, toolKeys } from './panels';
 import { api, idleApi, PasswordError } from './rpc';
-import { applyT, beginText, confirmCrop, crop, cropSelected, endCrop, endText, fit, goPage, overlay, pageSize, reveal, selBox, selectAt, setFinds, setTool, setZoom, showTab, spot, startCrop, text } from './view';
+import { applyT, beginText, confirmCrop, crop, cropSelected, endCrop, endText, fit, goPage, overlay, pageSize, reveal, rotateBy, selBox, selectAt, setFinds, setTool, setZoom, showTab, spot, startCrop, text } from './view';
 
 const mac = /Mac|iP/.test(navigator.platform), C = mac ? '⌘' : 'Ctrl+', S = mac ? '⇧' : 'Shift+';
 const id = () => app.cur!.info.id;
@@ -70,7 +70,14 @@ const save = async (as = false) => {
     emit('tabs', 'doc'); toast(hd ? `Saved ${t.name}` : `Downloaded ${t.name}`);
   } catch (e) { toast(`Couldn’t save: ${(e as Error).message}`, 'error'); }
 };
+const closing = new Set<Tab>();
 const closeTab = async (t: Tab) => {
+  // Closing can wait on edits or a dialog; a second click meanwhile must not close another tab.
+  if (closing.has(t) || !app.tabs.includes(t)) return;
+  closing.add(t);
+  try { await finishClose(t); } finally { closing.delete(t); }
+};
+const finishClose = async (t: Tab) => {
   // Finishes open text and fields, and waits for queued edits, so unsaved work is noticed.
   await endText();
   if (t.info.dirty) {
@@ -112,7 +119,7 @@ const loadFont = async () => {
 // ---- selection commands
 const sel = () => { const t = app.cur; return t && (t.sel.items.length || t.sel.annots.length) ? t : null; };
 const arrange = (how: 'front' | 'back' | 'forward' | 'backward') => { const t = app.cur; if (t?.sel.items.length) void edit((d) => api.arrange(d.info.id, t.sel.page, t.sel.items, how)); };
-const rot = (d: number) => { const t = sel(), b = t && selBox(t); if (b) { const x = (b[0] + b[2]) / 2, y = (b[1] + b[3]) / 2; void applyT(d > 0 ? [0, -1, 1, 0, x - y, y + x] : [0, 1, -1, 0, x + y, y - x]); } };
+const rot = (d: number) => { if (sel()) rotateBy((-d * Math.PI) / 2); };
 const del = () => { const t = sel(); if (t) void edit((d) => api.remove(d.info.id, t.sel.page, t.sel.items, t.sel.annots)); };
 let clipText = '';
 const copy = async () => { const t = app.cur; if (!t?.sel.items.length) return false; clipText = (await api.copy(id(), t.sel.page, t.sel.items)) || 'PDFed object'; try { await navigator.clipboard.writeText(clipText); } catch { /* internal clipboard still works */ } return true; };

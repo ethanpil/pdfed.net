@@ -4,9 +4,9 @@ import type { WrappedPdfiumModule } from '@embedpdf/pdfium';
 import { dict, Doc, latin1, N, PStr, Ref, Stream, strText, textStr, type Dict, type Obj } from './cos';
 import { addAnnot, listAnnots, removeAnnots, shapeOps, updateAnnot, type AnnotInfo, type AnnotSpec, type AnnotStyle, type ShapeSpec } from './annots';
 import { isClipped, parseContent, type Content, type RGB } from './content';
-import { cleaned, emitItem, emitObj, importer, inherited, inlineContent, itemBox, itemsOf, pageBoxOf, pageData, PageEdit, paintOp, rewrite, type Item, type Over, type Place } from './edit';
+import { angleOf, cleaned, emitItem, emitObj, frameOf, importer, inherited, inlineContent, itemBox, itemsOf, pageBoxOf, pageData, PageEdit, paintOp, rewrite, type Item, type Over, type Place } from './edit';
 import { FAMILIES, faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
-import { fromView, graphemes, IDENT, quads, toView, union, type Box, type Mat } from './geom';
+import { apply, fromView, graphemes, IDENT, quads, toView, union, type Box, type Mat } from './geom';
 import { addLayer, importPages, layers, newPage, pageRefs, rotationOf, setLayers, setPages, type LayerInfo } from './pages';
 import { addStyle, fallbackFace, layout, loosen, loosenAll, makeChar, plain, writeBlock, type Align, type Block, type Ch, type Style } from './text';
 
@@ -19,6 +19,8 @@ export type ItemInfo = {
   kind: 'text' | 'path' | 'image' | 'form' | 'shading'; box: Box; hidden: boolean; oc: number;
   d?: string; fill?: RGB | null; stroke?: RGB | null; lw?: number; alpha: number;
   m?: Mat; chars?: string[]; lines?: LineInfo[]; style?: TextStyle; align?: Align; leading?: number; width?: number; clipped?: boolean;
+  /** Angle in radians, counterclockwise. `F` and `fb` are the turned axes and the box along them, when it isn't a multiple of 90°. */
+  ang: number; F?: Mat; fb?: Box;
 };
 export type PageContent = { rev: number; items: ItemInfo[]; annots: AnnotInfo[]; fonts: { res: string; name: string }[]; error?: string };
 export type Bitmap = { data: Uint8ClampedArray; w: number; h: number };
@@ -228,7 +230,8 @@ export class Engine {
     let budget = 60000;
     const items = q.items.map((it): ItemInfo => {
       const o = q.c.objs[it.objs[0]], pr = o.oc ? props?.get(o.oc) : null;
-      const base = { box: itemBox(q.c, it), hidden: it.block?.hidden ?? (o.box[2] - o.box[0] <= 0 && o.box[3] - o.box[1] <= 0), oc: pr instanceof Ref ? pr.num : 0, alpha: o.st.ca };
+      const fr = frameOf(q.c, it);
+      const base = { ang: angleOf(q.c, it), F: fr?.F, fb: fr?.b, box: itemBox(q.c, it), hidden: it.block?.hidden ?? (o.box[2] - o.box[0] <= 0 && o.box[3] - o.box[1] <= 0), oc: pr instanceof Ref ? pr.num : 0, alpha: o.st.ca };
       if (it.block) {
         const b = it.block, cnt = new Map<number, number>();
         for (const c of b.chars) cnt.set(c.s, (cnt.get(c.s) ?? 0) + 1);
@@ -364,10 +367,11 @@ export class Engine {
     });
   }
   /** Show only `box` of an object, or everything again when `box` is null. */
-  cropItem(id: number, page: number, item: number, box: Box | null) {
+  cropItem(id: number, page: number, item: number, box: Box | null, F: Mat = IDENT) {
     return this.editPage(id, page, (_, q) => {
-      const it = q.items[item], r = box && [box[0], box[1], box[2] - box[0], box[3] - box[1]].map((v) => +v.toFixed(3)).join(' ');
-      return rewrite(q.c, [it], () => (r ? `q\n${r} re W n\n${emitItem(q.c, it, IDENT)}Q\n` : it.objs.map((i) => emitObj(q.c, q.c.objs[i], IDENT, {}, null, false)).join('')), 'same');
+      const it = q.items[item], P = (x: number, y: number) => apply(F, x, y).map((v) => +v.toFixed(3)).join(' ');
+      const r = box && `${P(box[0], box[1])} m ${P(box[2], box[1])} l ${P(box[2], box[3])} l ${P(box[0], box[3])} l h`;
+      return rewrite(q.c, [it], () => (r ? `q\n${r} W n\n${emitItem(q.c, it, IDENT)}Q\n` : it.objs.map((i) => emitObj(q.c, q.c.objs[i], IDENT, {}, null, false)).join('')), 'same');
     });
   }
   copy(id: number, page: number, items: number[]) {

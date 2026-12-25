@@ -1,9 +1,9 @@
 // Page editing: builds a new content stream from the old one plus a set of
 // changes, touching only the objects involved.
 import { dict, EOF, isDict, latin1, Lexer, N, Name, nameStr, num, Op, Ref, Stream, toLatin1, concat, type Dict, type Doc, type Obj } from './cos';
-import { leave, parseContent, penFix, reenter, replay, type Content, type PObj, type Range, type RGB } from './content';
+import { leave, parseContent, penFix, reenter, replay, segPts, type Content, type PObj, type Range, type RGB } from './content';
 import { embedFont, type Embedded, type TTF } from './fonts';
-import { apply, bboxOf, IDENT, intersect, inv, mul, union, type Box, type Mat } from './geom';
+import { apply, bboxOf, IDENT, intersect, inv, mul, quads, turn, union, within, type Box, type Mat } from './geom';
 import { buildBlocks, writeBlock, type Block } from './text';
 
 export type Over = { fill?: RGB | null; stroke?: RGB | null; lw?: number; alpha?: number; dash?: number[] };
@@ -124,30 +124,47 @@ const movePath = (src: string, X: Mat): string | null => {
     a = [];
   }
 };
+/** The angle an item sits at, in radians counterclockwise. 0 for anything skewed. */
+export const angleOf = (c: Content, it: Item): number => {
+  const o = c.objs[it.objs[0]], m = it.block ? it.block.m : o.st.ctm, p = Math.hypot(m[0], m[1]), q = Math.hypot(m[2], m[3]);
+  if ((!it.block && (it.objs.length > 1 || o.type === 'shading')) || !p || !q || Math.abs(m[0] * m[2] + m[1] * m[3]) > 1e-3 * p * q) return 0;
+  return Math.atan2(m[1], m[0]);
+};
+/** For an item that isn't upright: axes turned to match it, and its box along them. */
+export const frameOf = (c: Content, it: Item): { F: Mat; b: Box } | null => {
+  const r = angleOf(c, it), q = Math.PI / 2, o = c.objs[it.objs[0]];
+  if (Math.abs(r - Math.round(r / q) * q) < 1e-4) return null;
+  const F = turn(r), I = inv(F), local = (p: number[][]) => bboxOf(p.map(([x, y]) => apply(I, x, y)));
+  const pts = it.block ? quads(it.block, 0, it.block.chars.length).flatMap((k) => [[k[0], k[1]], [k[2], k[3]], [k[4], k[5]], [k[6], k[7]]]) : o.quad ?? segPts(o.segs ?? []);
+  if (!pts.length) return null;
+  let b = local(pts);
+  if (o.type === 'path' && /^[SsBb]/.test(o.paint!)) { const w = lineWidth(o) / 2; b = [b[0] - w, b[1] - w, b[2] + w, b[3] + w]; }
+  if (!it.block) for (const k of o.st.cp) b = intersect(b, local(k));
+  return { F, b };
+};
+const lineWidth = (o: PObj) => o.st.lw * Math.sqrt(Math.abs(o.st.ctm[0] * o.st.ctm[3] - o.st.ctm[1] * o.st.ctm[2]));
 /** Stretch an outlined shape by `T` with its line kept at the same width, so the visible edges land where `T` puts them. */
-const stretch = (o: PObj, src: string, T: Mat): { cm: Mat; src: string } | null => {
-  const M = o.st.ctm, det = M[0] * M[3] - M[1] * M[2];
-  if (!/^[SsBb]/.test(o.paint!) || T[1] || T[2] || !T[0] || !T[3] || Math.abs(det) < 1e-9 || (Math.abs(T[0] - 1) < 1e-7 && Math.abs(T[3] - 1) < 1e-7)) return null;
-  const pts: number[][] = [], g = o.segs!;
-  for (let i = 0; i < g.length;) { const k = g[i++]; for (let n = k === 2 ? 3 : k === 3 ? 0 : 1; n; n--, i += 2) pts.push([g[i], g[i + 1]]); }
-  const b = bboxOf(pts), w = (o.st.lw * Math.sqrt(Math.abs(det))) / 2;
+const stretch = (o: PObj, src: string, T: Mat, F: Mat): { cm: Mat; src: string } | null => {
+  const M = o.st.ctm, det = M[0] * M[3] - M[1] * M[2], I = inv(F), L = within(I, T);
+  if (!/^[SsBb]/.test(o.paint!) || Math.abs(L[1]) + Math.abs(L[2]) > 1e-6 || Math.abs(L[0]) < 1e-9 || Math.abs(L[3]) < 1e-9 || Math.abs(det) < 1e-9 || (Math.abs(L[0] - 1) < 1e-7 && Math.abs(L[3] - 1) < 1e-7)) return null;
+  const b = bboxOf(segPts(o.segs!).map(([x, y]) => apply(I, x, y))), w = lineWidth(o) / 2;
   const axis = (lo: number, hi: number, s: number, t: number): [number, number] => {
     const size = hi - lo, mid = ((lo + hi) / 2) * s + t;
     const k = size < 1e-6 ? Math.sign(s) : (Math.sign(s) * Math.max((size + 2 * w) * Math.abs(s) - 2 * w, 0.01)) / size;
     return [k, mid - ((lo + hi) / 2) * k];
   };
-  const [sx, tx] = axis(b[0], b[2], T[0], T[4]), [sy, ty] = axis(b[1], b[3], T[3], T[5]);
-  const moved = movePath(src, mul(mul(M, [sx, 0, 0, sy, tx, ty]), inv(M)));
+  const [sx, tx] = axis(b[0], b[2], L[0], L[4]), [sy, ty] = axis(b[1], b[3], L[3], L[5]);
+  const moved = movePath(src, mul(mul(M, within(F, [sx, 0, 0, sy, tx, ty])), inv(M)));
   // The clip around the shape still follows T, so step back out of it before drawing.
   return moved === null ? null : { cm: mul(mul(M, inv(T)), inv(M)), src: moved };
 };
 
-export const emitObj = (c: Content, o: PObj, T: Mat, over: Over = {}, pe: PageEdit | null = null, clipped = true, keepLine = false): string => {
+export const emitObj = (c: Content, o: PObj, T: Mat, over: Over = {}, pe: PageEdit | null = null, clipped = true, keepLine: Mat | null = null): string => {
   let body: string;
   if (o.type === 'text') body = `BT ${o.tm!.map(num).join(' ')} Tm ${o.run!.body} ET`;
   else if (o.type === 'path') {
     const src = o.geo ?? toLatin1(c.data.subarray(o.s, o.e)).trimEnd().slice(0, -o.paint!.length);
-    const st = keepLine ? stretch(o, src, T) : null;
+    const st = keepLine ? stretch(o, src, T, keepLine) : null;
     body = `${st ? `${st.cm.map(num).join(' ')} cm\n${st.src}` : src} ${paintOp(o.paint!, over)}`;
   } else body = toLatin1(c.data.subarray(o.s, o.e));
   const t = T === IDENT || T.every((v, i) => Math.abs(v - IDENT[i]) < 1e-7) ? '' : `${T.map(num).join(' ')} cm\n`;
@@ -243,7 +260,8 @@ export const itemsOf = (c: Content, singleLines: boolean): Item[] => {
 };
 
 export const emitItem = (c: Content, it: Item, T: Mat, over: Over = {}, pe: PageEdit | null = null, keepLine = false): string => {
-  const s = it.objs.map((i) => emitObj(c, c.objs[i], T, over, pe, true, keepLine && !it.block)).join('');
+  const F = keepLine && !it.block ? frameOf(c, it)?.F ?? IDENT : null;
+  const s = it.objs.map((i) => emitObj(c, c.objs[i], T, over, pe, true, F)).join('');
   const tagged = it.block && c.objs[it.objs[0]].tag;
   return tagged ? tagOps(it.block!, Math.hypot(T[0], T[1])) + s + 'EMC\n' : s;
 };

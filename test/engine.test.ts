@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import type { ShapeSpec } from '../src/core/annots';
 import type { Engine } from '../src/core/engine';
+import { apply, inv, turn, within } from '../src/core/geom';
 import { diff, makeEngine } from './node-engine';
 
 const REG = { scale: 1, x: 0, y: 0, w: 612, h: 792 };
@@ -131,6 +132,17 @@ test('form fields are drawn, and keep their look on copied pages', async () => {
   e.close(a); e.close(b); e.close(j);
 });
 
+test('a form field on a hidden layer stays hidden on copied pages', async () => {
+  const look = '0 0 1 rg 0 0 100 100 re f';
+  const f = () => pdf({ page: '/Annots[5 0 R]', cat: '/AcroForm<</Fields[5 0 R]>>/OCProperties<</OCGs[7 0 R]/D<</OFF[7 0 R]>>>>', more: ['<</Type/Annot/Subtype/Widget/OC 7 0 R/FT/Tx/T(a)/F 4/P 3 0 R/Rect[100 100 200 200]/AP<</N 6 0 R>>>>', `<</Type/XObject/Subtype/Form/BBox[0 0 100 100]/Length ${look.length}>>\nstream\n${look}\nendstream`, '<</Type/OCG/Name(H)>>'] });
+  const e = await makeEngine(), a = e.open(f()).id, b = e.create(612, 792).id;
+  e.duplicatePages(a, [0]);
+  const r = e.insertFile(b, 1, f());
+  expect([px(e, a, 1, 150, 150), px(e, b, 1, 150, 150)]).toEqual([[255, 255, 255], [255, 255, 255]]);
+  e.toggleLayer(b, r.info.layers[0].id, true);
+  expect(px(e, b, 1, 150, 150)).toEqual([0, 0, 255]);
+});
+
 test('hidden layers stay hidden and listed when pages are inserted', async () => {
   const f = pdf({ content: '/OC /L BDC 1 0 0 rg 100 100 100 100 re f EMC', res: '/Properties<</L 5 0 R>>', cat: '/OCProperties<</OCGs[5 0 R 6 0 R]/D<</OFF[5 0 R]>>>>', more: ['<</Type/OCG/Name(Hid)>>', '<</Type/OCG/Name(Unused)>>'] });
   const e = await makeEngine(), { id } = e.create(612, 792), r = e.insertFile(id, 1, f);
@@ -147,6 +159,28 @@ test('text that is painted and clips keeps clipping', async () => {
   e.transform(id, 0, [1], [1, 0, 0, 1, 0, 0]);
   expect(px(e, id, 0, 400, 400)).toEqual([255, 255, 255]);
   expect(diff(before, e.render(id, 0, REG).data)).toBeLessThan(0.001);
+});
+
+test('ordinary text beside clipping text is not painted again', async () => {
+  const e = await makeEngine();
+  const { id } = e.open(pdf({ content: 'q BT /F 100 Tf 1 0 0 1 50 500 Tm (A) Tj 5 Tr 1 0 0 1 100 100 Tm (M) Tj ET 1 0 0 rg 0 0 600 300 re f Q', res: '/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>' }));
+  const before = e.render(id, 0, REG).data, n = items(e, id, 0).length;
+  e.transform(id, 0, [n - 1], [1, 0, 0, 1, 0, 0]);
+  expect(items(e, id, 0)).toHaveLength(n);
+  expect(diff(before, e.render(id, 0, REG).data)).toBeLessThan(0.001);
+  e.transform(id, 0, [n - 1], [1, 0, 0, 1, 200, 0]);
+  expect(items(e, id, 0)).toHaveLength(n);
+});
+
+test('form fields land in place on copies of pages with unbalanced state', async () => {
+  const look = '0 0 1 rg 0 0 100 100 re f';
+  const e = await makeEngine();
+  for (const content of ['q 2 0 0 2 0 0 cm', 'Q 2 0 0 2 0 0 cm 0 0 1 1 re f']) {
+    const { id } = e.open(pdf({ content, page: '/Annots[5 0 R]', cat: '/AcroForm<</Fields[5 0 R]>>', more: ['<</Type/Annot/Subtype/Widget/FT/Tx/T(a)/F 4/P 3 0 R/Rect[100 100 200 200]/AP<</N 6 0 R>>>>', `<</Type/XObject/Subtype/Form/BBox[0 0 100 100]/Length ${look.length}>>\nstream\n${look}\nendstream`] }));
+    e.duplicatePages(id, [0]);
+    expect(px(e, id, 1, 150, 150)).toEqual([0, 0, 255]);
+    expect(px(e, id, 1, 300, 300)).toEqual([255, 255, 255]);
+  }
 });
 
 test('shapes with a zero width line keep their colour', async () => {
@@ -193,4 +227,57 @@ test('a stretched line stays a line', async () => {
   const z = items(e, id, 0)[0];
   expect(z.lw).toBeCloseTo(4, 6);
   expect(z.box[3] - z.box[1]).toBeCloseTo(4, 3);
+});
+
+test('a tilted image keeps its shape when resized, and crops along its own sides', async () => {
+  const e = await makeEngine(), { id } = e.open(file('q 200 0 0 100 100 300 cm /X Do Q', image)), r = Math.PI / 6;
+  e.transform(id, 0, [0], turn(r, 200, 350));
+  let o = items(e, id, 0)[0];
+  const size = () => [o.fb![2] - o.fb![0], o.fb![3] - o.fb![1]];
+  expect(o.ang).toBeCloseTo(r, 4);
+  expect(size()[0]).toBeCloseTo(200, 1); expect(size()[1]).toBeCloseTo(100, 1);
+  e.transform(id, 0, [0], within(o.F!, [1.5, 0, 0, 1, -0.5 * o.fb![0], 0]));
+  o = items(e, id, 0)[0];
+  expect(o.ang).toBeCloseTo(r, 4);
+  expect(size()[0]).toBeCloseTo(300, 1); expect(size()[1]).toBeCloseTo(100, 1);
+  const b = o.fb!;
+  e.cropItem(id, 0, 0, [b[0] + 50, b[1], b[2], b[3] - 20], o.F);
+  o = items(e, id, 0)[0];
+  expect(size()[0]).toBeCloseTo(250, 1); expect(size()[1]).toBeCloseTo(80, 1);
+  // Turning it back leaves a plain upright image, still cropped.
+  e.transform(id, 0, [0], turn(-r, 200, 350));
+  o = items(e, id, 0)[0];
+  expect(o.fb).toBeUndefined();
+  expect(o.box[2] - o.box[0]).toBeCloseTo(250, 1); expect(o.box[3] - o.box[1]).toBeCloseTo(80, 1);
+});
+
+test('a tilted box keeps its line width and angle when stretched', async () => {
+  const e = await makeEngine(), { id } = e.create(612, 792), r = 0.4;
+  e.addShape(id, 0, shape(100, { width: 6 }));
+  e.transform(id, 0, [0], turn(r, 125, 125));
+  const a = items(e, id, 0)[0];
+  e.transform(id, 0, [0], within(a.F!, [2, 0, 0, 1, -a.fb![0], 0]));
+  const z = items(e, id, 0)[0];
+  expect(z.lw).toBeCloseTo(6, 3); expect(z.ang).toBeCloseTo(r, 4);
+  [a.fb![0], a.fb![1], 2 * a.fb![2] - a.fb![0], a.fb![3]].forEach((v, i) => expect(z.fb![i]).toBeCloseTo(v, 1));
+});
+
+test('tilted text can be edited in place', async () => {
+  const e = await makeEngine(), { id } = e.create(612, 792);
+  await addText(e, id, 0, 'Hello');
+  e.transform(id, 0, [0], turn(0.5, 100, 700));
+  const at = apply(inv(items(e, id, 0)[0].F!), ...(items(e, id, 0)[0].m!.slice(4) as [number, number]));
+  await e.textBegin(id, 0, 0, 1);
+  await e.textOp({ t: 'ins', at: 5, del: 0, text: ' there' });
+  e.textCommit();
+  const o = items(e, id, 0)[0], now = apply(inv(o.F!), ...(o.m!.slice(4) as [number, number]));
+  expect(o.chars!.join('')).toBe('Hello there');
+  expect(o.ang).toBeCloseTo(0.5, 3);
+  expect(now[1]).toBeCloseTo(at[1], 1);
+});
+
+test('an arrow is one object', async () => {
+  const e = await makeEngine(), { id } = e.create(612, 792);
+  e.addShape(id, 0, shape(100, { kind: 'line', heads: [false, true] }));
+  expect(items(e, id, 0)).toHaveLength(1);
 });

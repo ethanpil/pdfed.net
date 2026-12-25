@@ -7,7 +7,7 @@ A full PDF editor that runs entirely in your browser. Open a PDF, change what's 
 ## What it does
 
 - **Text**: double-click a paragraph and type. Lines rewrap as you go, in the PDF's own font where it has the letters you need and a close match where it doesn't. Change font, size, color, alignment and spacing, or add new text.
-- **Images**: add, replace, move, resize, rotate, crop and delete. A crop can be undone later with *Reset crop*.
+- **Images**: add, replace, move, resize, rotate, crop and delete. Turn anything with the round handle, or type an exact angle. A crop can be undone later with *Reset crop*.
 - **Shapes**: draw boxes, ellipses, lines, arrows and freehand strokes. Resize them and change their fill, line and opacity, including shapes that were already in the PDF.
 - **Order and layers**: bring objects forward or send them back with buttons, shortcuts or by dragging in the Objects panel. Show, hide, add and assign PDF layers.
 - **Comments**: highlight, underline, strike through, and sticky notes.

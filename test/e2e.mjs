@@ -103,6 +103,25 @@ await page.keyboard.press('Escape'); await page.locator('#pages [aria-label="Rot
 await page.locator('#panel .ob', { hasText: 'A small kitchen' }).click(); await idle();
 const r0 = await val('Distance from left, in points'); await page.keyboard.press('Shift+ArrowRight'); await idle(700);
 ok('arrow keys follow the rotated page', (await val('Distance from left, in points')) > r0, `${r0} -> ${await val('Distance from left, in points')}`); await snap('11-rotated');
+
+// Turning an image: handle, typed angle, resizing and cropping while tilted
+await page.locator('#pages [aria-label="Rotate selected pages"]').click({ clickCount: 1 }); await idle(700); await undo(); await undo(); await undo();
+await page.getByRole('tab', { name: 'Objects' }).click(); await idle(400);
+await page.locator('#panel .ob', { hasText: 'Image' }).last().click(); await idle();
+const ang = () => val('Rotation in degrees, clockwise'), box = (n) => page.locator(`[data-h="${n}"]`).boundingBox().then((b) => [b.x + b.width / 2, b.y + b.height / 2]);
+await page.locator('#props input[aria-label="Width in points"]').fill('200'); await page.keyboard.press('Enter'); await idle(600);
+const [iw, ih] = [await val('Width in points'), await val('Height in points')];
+const top = await box('rot'); await dragBy(top, [top[0] + 60, top[1] + 30]);
+const turned = await ang(); ok('dragging the round handle turns the image', turned > 5 && turned < 90, turned); await snap('14-turned');
+await page.locator('#props input[aria-label="Rotation in degrees, clockwise"]').fill('30'); await page.keyboard.press('Enter'); await idle(600);
+ok('an exact angle can be typed', Math.abs((await ang()) - 30) < 0.05, await ang());
+ok('turning keeps its size', Math.abs((await val('Width in points')) - iw) < 0.3 && Math.abs((await val('Height in points')) - ih) < 0.3, `${iw}x${ih} -> ${await val('Width in points')}x${await val('Height in points')}`);
+const side = await box('e'); await dragBy(side, [side[0] + 52, side[1] + 30]);
+ok('a tilted image stretches along its own side', (await val('Width in points')) > iw + 30 && Math.abs((await val('Height in points')) - ih) < 0.3 && Math.abs((await ang()) - 30) < 0.05, `${await val('Width in points')}x${await val('Height in points')} at ${await ang()}`);
+await page.getByRole('button', { name: 'Crop', exact: true }).first().click(); await idle();
+const cw = await val('Width in points'), cs = await box('w'); await dragBy(cs, [cs[0] + 52, cs[1] + 30]); await snap('15-turned-crop');
+await page.locator('.cropbar .pri').click(); await idle(600); await snap('16-turned-cropped');
+ok('a tilted image crops along its own side', (await val('Width in points')) < cw - 30 && Math.abs((await ang()) - 30) < 0.05, `${cw} -> ${await val('Width in points')} at ${await ang()}`);
 clean('images', errs);
 };
 

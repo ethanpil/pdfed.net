@@ -1,6 +1,6 @@
 import type { AnnotSpec } from '../core/annots';
 import type { Bitmap, ItemInfo, PageContent, Region, TextOp, TextState, TextStyle } from '../core/engine';
-import { apply, fromView, graphemes, IDENT, inv, mul, quads, toView, union, viewPt, type Box, type Mat } from '../core/geom';
+import { apply, fromView, graphemes, IDENT, inv, mul, quads, toView, turn, union, viewPt, within, type Box, type Mat } from '../core/geom';
 import { app, cached, edit, emit, getContent, noSel, on, settle, type Tab } from './app';
 import { $, btn, h, hex, s, toast } from './dom';
 import { api, renderApi } from './rpc';
@@ -166,7 +166,7 @@ let marquee: { page: number; a: Pt; b: Pt } | null = null;
 let guides: { page: number; l: [number, number, number, number][] } | null = null;
 let draft: { page: number; el: SVGElement[] } | null = null;
 let ghost: { page: number; T: Mat } | null = null;
-export let crop: { page: number; id: number; rev: number; item: number | null; box: Box; full: Box } | null = null;
+export let crop: { page: number; id: number; rev: number; item: number | null; box: Box; full: Box; /** Axes the boxes are measured along. */ F: Mat } | null = null;
 export let finds: { page: number; quads: number[][] }[] = [];
 let findCur = '';
 export const setFinds = (f: typeof finds, cur: string) => { finds = f; findCur = cur; overlay(); };
@@ -178,20 +178,37 @@ export const selBox = (t: Tab, c: PageContent | null = cached(t, t.sel.page)): B
   const bs = [...t.sel.items.map((i) => c.items[i]?.box), ...t.sel.annots.map((a) => c.annots.find((x) => x.id === a)?.box)].filter((b): b is Box => !!b);
   return bs.length ? union(bs) : null;
 };
+/** The selection's box along its own axes, which are turned for a single object that sits at an angle. */
+export const selFrame = (t: Tab, c: PageContent | null = cached(t, t.sel.page)): { F: Mat; b: Box } | null => {
+  const o = c && single(t, c), b = selBox(t, c);
+  return o?.F && o.fb ? { F: o.F, b: o.fb } : b && { F: IDENT, b };
+};
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const;
 /** Handle positions in user space, named as they look on screen. */
-const handlePts = (t: Tab, page: number, b: Box): Record<string, Pt> => {
+const handlePts = (t: Tab, page: number, b: Box, F: Mat = IDENT): Record<string, Pt> => {
+  if (F !== IDENT) {
+    const at: Record<string, Pt> = {}, cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2;
+    for (const n of HANDLES) at[n] = apply(F, n.includes('w') ? b[0] : n.includes('e') ? b[2] : cx, n.includes('n') ? b[3] : n.includes('s') ? b[1] : cy);
+    at.rot = apply(F, cx, b[3] + 22 / k());
+    return at;
+  }
   const { box, rot } = t.info.pages[page], v = toView(box, rot, b), mx = (v[0] + v[2]) / 2, my = (v[1] + v[3]) / 2, out: Record<string, Pt> = {};
   for (const n of HANDLES) out[n] = fromView(box, rot, n.includes('w') ? v[0] : n.includes('e') ? v[2] : mx, n.includes('n') ? v[1] : n.includes('s') ? v[3] : my);
   out.rot = fromView(box, rot, mx, v[1] - 22 / k());
   return out;
 };
 const CUR: Record<string, string> = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize', rot: 'grab' };
-const drawHandles = (t: Tab, page: number, b: Box, names: readonly string[]) => {
-  const p = handlePts(t, page, b), r = 4 / k(), out: SVGElement[] = [];
+const cursorFor = (t: Tab, page: number, n: string, F: Mat) => {
+  const i = (HANDLES as readonly string[]).indexOf(n);
+  if (F === IDENT || i < 0) return CUR[n];
+  const deg = t.info.pages[page].rot - (Math.atan2(F[1], F[0]) * 180) / Math.PI;
+  return CUR[HANDLES[(((i + Math.round(deg / 45)) % 8) + 8) % 8]];
+};
+const drawHandles = (t: Tab, page: number, b: Box, names: readonly string[], F: Mat = IDENT) => {
+  const p = handlePts(t, page, b, F), r = 4 / k(), out: SVGElement[] = [];
   for (const n of names) {
     const [x, y] = p[n];
-    out.push(n === 'rot' ? s('circle', { cx: x, cy: y, r: r * 1.15, class: 'hd', 'data-h': n, style: `cursor:${CUR[n]}` }) : s('rect', { x: x - r, y: y - r, width: r * 2, height: r * 2, class: 'hd', 'data-h': n, style: `cursor:${CUR[n]}` }));
+    out.push(n === 'rot' ? s('circle', { cx: x, cy: y, r: r * 1.15, class: 'hd', 'data-h': n, style: `cursor:${CUR[n]}` }) : s('rect', { x: x - r, y: y - r, width: r * 2, height: r * 2, class: 'hd', 'data-h': n, style: `cursor:${cursorFor(t, page, n, F)}` }));
   }
   return out;
 };
@@ -203,8 +220,8 @@ const handlesFor = (t: Tab, c: PageContent): readonly string[] => {
   }
   const o = single(t, c);
   // A perfectly flat line can only stretch along its length.
-  const b = selBox(t, c)!;
-  if (o?.kind === 'text') return ['nw', 'ne', 'se', 'sw', ...(o.m && Math.abs(o.m[1]) < 1e-3 && !t.info.pages[t.sel.page].rot ? ['w', 'e'] : []), 'rot'];
+  const { b, F } = selFrame(t, c)!;
+  if (o?.kind === 'text') return ['nw', 'ne', 'se', 'sw', ...(o.m && (F !== IDENT || (Math.abs(o.m[1]) < 1e-3 && o.m[0] > 0 && !t.info.pages[t.sel.page].rot)) ? ['w', 'e'] : []), 'rot'];
   return b[2] - b[0] < 0.01 || b[3] - b[1] < 0.01 ? [...HANDLES] : [...HANDLES, 'rot'];
 };
 export const overlay = () => {
@@ -215,19 +232,20 @@ export const overlay = () => {
     for (const f of finds) if (f.page === e.i) f.quads.forEach((q, j) => out.push(qpoly(q, `find${findCur === `${e.i}:${j}` ? ' cur' : ''}`)));
     if (text && text.el === e) out.push(...textOverlay());
     else if (crop?.page === e.i) {
-      const b = crop.box, f = crop.full;
-      out.push(s('path', { class: 'shade', 'fill-rule': 'evenodd', d: `M${f[0]} ${f[1]}H${f[2]}V${f[3]}H${f[0]}ZM${b[0]} ${b[1]}V${b[3]}H${b[2]}V${b[1]}Z` }), poly(boxPts(b), 'bx'), ...drawHandles(t, e.i, b, HANDLES));
+      const b = crop.box, f = crop.full, { F } = crop, ring = (x: Box) => `M${boxPts(x, F).map((q) => q.join(' ')).join('L')}Z`;
+      out.push(s('path', { class: 'shade', 'fill-rule': 'evenodd', d: ring(f) + ring(b) }), poly(boxPts(b, F), 'bx'), ...drawHandles(t, e.i, b, HANDLES, F));
     } else {
       if (hover?.page === e.i && c && app.tool !== 'hand') {
         const o = c.items[hover.item];
-        if (o && !(t.sel.page === e.i && t.sel.items.includes(hover.item))) out.push(o.kind === 'path' && o.d ? s('path', { d: o.d, class: 'hov' }) : poly(boxPts(o.box), 'hov'));
+        if (o && !(t.sel.page === e.i && t.sel.items.includes(hover.item))) out.push(o.kind === 'path' && o.d ? s('path', { d: o.d, class: 'hov' }) : poly(boxPts(o.fb ?? o.box, o.F), 'hov'));
       }
       if (t.sel.page === e.i && c && (t.sel.items.length || t.sel.annots.length)) {
-        const T = ghost?.page === e.i ? ghost.T : IDENT, b = selBox(t, c);
-        if (b) {
-          if (t.sel.items.length > 1 && t.sel.items.length < 300) for (const i of t.sel.items) if (c.items[i]) out.push(poly(boxPts(c.items[i].box, T), 'bx each'));
-          out.push(poly(boxPts(b, T), 'bx'));
-          if (!ghost) out.push(...drawHandles(t, e.i, b, handlesFor(t, c)));
+        const T = ghost?.page === e.i ? ghost.T : IDENT, fr = selFrame(t, c);
+        if (fr) {
+          const { b, F } = fr;
+          if (t.sel.items.length > 1 && t.sel.items.length < 300) for (const i of t.sel.items) { const o = c.items[i]; if (o) out.push(poly(boxPts(o.fb ?? o.box, mul(o.F ?? IDENT, T)), 'bx each')); }
+          out.push(poly(boxPts(b, mul(F, T)), 'bx'));
+          if (!ghost) out.push(...drawHandles(t, e.i, b, handlesFor(t, c), F));
         }
       }
     }
@@ -261,7 +279,7 @@ const hit = (c: PageContent, p: Pt): number => {
   const m = 3 / k();
   for (let i = c.items.length - 1; i >= 0; i--) {
     const o = c.items[i];
-    if (o.hidden || !inBox(o.box, p, m)) continue;
+    if (o.hidden || !inBox(o.box, p, m) || (o.F && o.fb && !inBox(o.fb, apply(inv(o.F), ...p), m))) continue;
     if (o.kind === 'path' && o.d) {
       let q = paths.get(o);
       if (!q) paths.set(o, (q = new Path2D(o.d)));
@@ -345,6 +363,11 @@ export const applyT = (T: Mat): Promise<unknown> => edit(async (t) => {
   if (items.length) r = await api.transform(t.info.id, page, items, T);
   return r;
 }, true);
+/** Turn the selection about its centre, in radians counterclockwise on the page. */
+export const rotateBy = (r: number) => {
+  const fr = app.cur && selFrame(app.cur);
+  if (fr) void applyT(turn(r, ...apply(fr.F, (fr.b[0] + fr.b[2]) / 2, (fr.b[1] + fr.b[3]) / 2)));
+};
 const moveSel = (ev: PointerEvent, t: Tab, e: PageEl, c: PageContent, p0: Pt) => {
   const b = selBox(t, c)!;
   let moved = false, T: Mat = IDENT, lift: ReturnType<typeof startLift> = null;
@@ -369,20 +392,21 @@ const moveSel = (ev: PointerEvent, t: Tab, e: PageEl, c: PageContent, p0: Pt) =>
 };
 const anchorOf: Record<string, string> = { nw: 'se', n: 's', ne: 'sw', e: 'w', se: 'nw', s: 'n', sw: 'ne', w: 'e' };
 const resizeSel = (ev: PointerEvent, t: Tab, e: PageEl, c: PageContent, name: string) => {
-  const b = selBox(t, c)!, pts = handlePts(t, e.i, b), o = single(t, c), mid: Pt = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
-  let T: Mat = IDENT, moved = false;
+  const { b, F } = selFrame(t, c)!, I = inv(F), pts = handlePts(t, e.i, b, F), o = single(t, c), mid: Pt = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2], rot = name === 'rot';
+  // Turning is worked out on the page, resizing along the object's own axes.
+  let T: Mat = IDENT, L: Mat = IDENT, moved = false;
   const reflow = o?.kind === 'text' && (name === 'e' || name === 'w'), lift = reflow ? null : startLift(t, e);
-  const a = name === 'rot' ? mid : pts[anchorOf[name]], g = pts[name];
+  const a = rot ? apply(F, ...mid) : apply(I, ...pts[anchorOf[name]]), g = rot ? pts[name] : apply(I, ...pts[name]), from = o?.ang ?? 0;
   drag(ev, (m) => {
-    const p = ptIn(e, m);
+    const p = rot ? ptIn(e, m) : apply(I, ...ptIn(e, m));
     moved = true;
-    if (name === 'rot') {
-      let r = Math.atan2(p[1] - a[1], p[0] - a[0]) - Math.atan2(g[1] - a[1], g[0] - a[0]);
+    if (rot) {
+      // Snap to the angle the object ends up at, not to how far it turned.
+      let r = from + Math.atan2(p[1] - a[1], p[0] - a[0]) - Math.atan2(g[1] - a[1], g[0] - a[0]);
       if (m.shiftKey) r = (Math.round(r / (Math.PI / 12)) * Math.PI) / 12;
       const q = Math.round(r / (Math.PI / 2)) * (Math.PI / 2);
       if (Math.abs(r - q) < 0.035) r = q;
-      const co = Math.cos(r), si = Math.sin(r);
-      T = [co, si, -si, co, a[0] - co * a[0] + si * a[1], a[1] - si * a[0] - co * a[1]];
+      T = turn(r - from, ...a);
     } else {
       const wx = g[0] - a[0], wy = g[1] - a[1];
       let sx = Math.abs(wx) > 0.01 && Math.abs(g[0] - mid[0]) > 0.01 ? (p[0] - a[0]) / wx : 1, sy = Math.abs(wy) > 0.01 && Math.abs(g[1] - mid[1]) > 0.01 ? (p[1] - a[1]) / wy : 1;
@@ -390,17 +414,18 @@ const resizeSel = (ev: PointerEvent, t: Tab, e: PageEl, c: PageContent, name: st
       if (keep) { const f = Math.abs(sx) > Math.abs(sy) ? sx : sy; sx = sy = Math.max(0.01, f); }
       if (Math.abs(sx) < 0.01) sx = 0.01;
       if (Math.abs(sy) < 0.01) sy = 0.01;
-      T = [sx, 0, 0, sy, a[0] - sx * a[0], a[1] - sy * a[1]];
+      L = [sx, 0, 0, sy, a[0] - sx * a[0], a[1] - sy * a[1]];
+      T = F === IDENT ? L : within(F, L);
     }
     ghost = { page: e.i, T }; lift?.set(T); overlay();
   }, (_, cancelled) => {
     ghost = null;
     if (!moved || cancelled) { lift?.drop(); overlay(); return; }
     if (reflow) {
-      const w = (b[2] - b[0]) * T[0], i = t.sel.items[0];
+      const w = (b[2] - b[0]) * L[0], i = t.sel.items[0];
       void edit(async () => {
         let r = await api.formatBlocks(t.info.id, e.i, [i], [{ t: 'para', width: w }]);
-        if (name === 'w' && r.sel) r = await api.transform(t.info.id, e.i, r.sel.items, [1, 0, 0, 1, b[2] - w - b[0], 0]);
+        if (name === 'w' && r.sel) r = await api.transform(t.info.id, e.i, r.sel.items, within(F, [1, 0, 0, 1, b[2] - w - b[0], 0]));
         return r;
       });
     } else void applyT(T).then(() => release(e));
@@ -527,13 +552,13 @@ const applyCrop = (all: boolean) => {
   const c = crop, t = app.cur;
   if (!c || !t) return;
   endCrop(); setTool('select');
-  void edit(() => c.item !== null ? api.cropItem(t.info.id, c.page, c.item, c.box) : api.cropPages(t.info.id, all ? t.info.pages.map((_, i) => i) : [c.page], c.box))
+  void edit(() => c.item !== null ? api.cropItem(t.info.id, c.page, c.item, c.box, c.F) : api.cropPages(t.info.id, all ? t.info.pages.map((_, i) => i) : [c.page], c.box))
     .then((r) => { if (r) toast(c.item !== null ? 'Image cropped. The hidden part stays in the file and can be brought back with “Reset crop”.' : 'Page cropped. The hidden part stays in the file; use Page > Reset crop to bring it back.'); });
 };
-export const startCrop = (page: number, item: number | null, full: Box, box = full) => {
+export const startCrop = (page: number, item: number | null, full: Box, box = full, F: Mat = IDENT) => {
   endCrop();
   const pg = app.cur!.info.pages[page];
-  crop = { page, id: pg.id, rev: pg.rev, item, full, box: [...box] as Box };
+  crop = { page, id: pg.id, rev: pg.rev, item, full, box: [...box] as Box, F };
   float.append(h('div', { class: 'bar cropbar' }, h('span', null, item !== null ? 'Drag the handles to crop the image' : 'Drag the handles to crop the page'),
     h('button', { class: 'b', type: 'button', onclick: () => { endCrop(); setTool('select'); } }, 'Cancel'),
     item === null && app.cur!.info.pages.length > 1 ? h('button', { class: 'b', type: 'button', onclick: () => applyCrop(true) }, 'Crop all pages') : null,
@@ -545,19 +570,19 @@ export const cropSelected = async () => {
   const t = app.cur;
   if (!t) return;
   const c = await getContent(t, t.sel.items.length ? t.sel.page : t.page), i = t.sel.items[0];
-  if (t.sel.items.length === 1 && c?.items[i]?.kind === 'image') startCrop(t.sel.page, i, c.items[i].box);
+  if (t.sel.items.length === 1 && c?.items[i]?.kind === 'image') { const o = c.items[i], b = o.fb ?? o.box; startCrop(t.sel.page, i, b, b, o.F); }
   else startCrop(t.page, null, t.info.pages[t.page].box);
 };
 const cropDown = (ev: PointerEvent) => {
   const a = pageAt(ev), t = app.cur!;
   if (!a) return;
   if (!crop || crop.page !== a.e.i) { if (crop?.item === null || !crop) startCrop(a.e.i, null, t.info.pages[a.e.i].box); else return; }
-  const c = crop!, b0 = [...c.box] as Box, name = (ev.target as Element).getAttribute?.('data-h'), f = c.full, { e, p } = a;
-  const pts = handlePts(t, e.i, b0), whole = b0.every((v, i) => Math.abs(v - f[i]) < 0.01), cl = (v: number, i: 0 | 1) => Math.max(f[i], Math.min(f[i + 2], v));
+  const c = crop!, b0 = [...c.box] as Box, name = (ev.target as Element).getAttribute?.('data-h'), f = c.full, { e } = a, I = inv(c.F), p = apply(I, ...a.p);
+  const pts = handlePts(t, e.i, b0, c.F), whole = b0.every((v, i) => Math.abs(v - f[i]) < 0.01), cl = (v: number, i: 0 | 1) => Math.max(f[i], Math.min(f[i + 2], v));
   drag(ev, (m) => {
-    const q = ptIn(e, m);
+    const q = apply(I, ...ptIn(e, m));
     if (name) {
-      const o = pts[anchorOf[name]], g = pts[name], mx = Math.abs(g[0] - (b0[0] + b0[2]) / 2) > 0.01, my = Math.abs(g[1] - (b0[1] + b0[3]) / 2) > 0.01;
+      const o = apply(I, ...pts[anchorOf[name]]), g = apply(I, ...pts[name]), mx = Math.abs(g[0] - (b0[0] + b0[2]) / 2) > 0.01, my = Math.abs(g[1] - (b0[1] + b0[3]) / 2) > 0.01;
       const x = mx ? [o[0], cl(q[0], 0)] : [b0[0], b0[2]], y = my ? [o[1], cl(q[1], 1)] : [b0[1], b0[3]];
       c.box = [Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)];
     } else if (whole || !inBox(b0, p, 0)) c.box = [cl(Math.min(p[0], q[0]), 0), cl(Math.min(p[1], q[1]), 1), cl(Math.max(p[0], q[0]), 0), cl(Math.max(p[1], q[1]), 1)];

@@ -12,13 +12,15 @@ export type RGB = [number, number, number];
 export type GState = {
   ctm: Mat; fill: RGB | null; stroke: RGB | null; lw: number; ca: number; CA: number;
   font: string; fs: number; tc: number; tw: number; tz: number; tl: number; ts: number; tr: number; clip: Box | null;
+  /** Corners of the innermost clip paths, for objects that sit at an angle. */
+  cp: number[][][];
   fcs: string; scs: string; dash: boolean; special: boolean;
 };
 export type TextRun = { font: PdfFont; glyphs: (Glyph & { x: number })[]; adv: number; trm: Mat; body: string };
 export type PObj = {
   i: number; type: 'text' | 'path' | 'image' | 'form' | 'shading';
   s: number; e: number; snap: Snap; st: GState; box: Box; oc: string; tag: Tag | null;
-  run?: TextRun; tm?: Mat; segs?: number[]; paint?: string; name?: string;
+  run?: TextRun; tm?: Mat; quad?: number[][]; segs?: number[]; paint?: string; name?: string;
   /** Path source and clip operator, when the same path also sets the clip. */
   geo?: string; clipOp?: string;
   /** What must stay behind to keep later text in place when this is removed. */
@@ -30,6 +32,14 @@ export type Content = { data: Uint8Array; objs: PObj[]; clean: boolean; units: R
 
 const g2 = (v: number): RGB => { const x = Math.max(0, Math.min(1, v)); return [x, x, x]; };
 const cmyk = (c: number, m: number, y: number, k: number): RGB => [(1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k)];
+
+/** Every point of a parsed path. */
+export const segPts = (g: number[]): number[][] => {
+  const out: number[][] = [];
+  for (let i = 0; i < g.length;) { const k = g[i++]; for (let n = k === 2 ? 3 : k === 3 ? 0 : 1; n; n--, i += 2) out.push([g[i], g[i + 1]]); }
+  return out;
+};
+const framed = (quad: number[][]) => ({ quad, box: bboxOf(quad) });
 
 const fontCache = new WeakMap<Dict, PdfFont>();
 export const getFont = (doc: Doc, res: Dict | null, name: string): PdfFont | null => {
@@ -46,7 +56,7 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
   let lv: Level = { parent: null, pn: 0, depth: 0, log: [] };
   let st: GState = {
     ctm: IDENT, fill: [0, 0, 0], stroke: [0, 0, 0], lw: 1, ca: 1, CA: 1, font: '', fs: 1, tc: 0, tw: 0, tz: 1, tl: 0, ts: 0, tr: 0,
-    clip: pageBox, fcs: '', scs: '', dash: false, special: false,
+    clip: pageBox, cp: [], fcs: '', scs: '', dash: false, special: false,
   };
   const stack: { st: GState; s: number; o0: number; mc: number; mcMin: number }[] = [];
   const mcs: { tag: string; oc: string; pe: Tag | null; s: number; o0: number; depth: number }[] = [];
@@ -87,11 +97,12 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
       const t = `${src()} ${clipPending} n`;
       lv.log.push({ k: 'clip', s, e: lx.p, t });
       if (!lv.depth) clean = false;
-      st = { ...st, clip: st.clip ? intersect(st.clip, segBox()) : segBox() };
+      st = { ...st, clip: st.clip ? intersect(st.clip, segBox()) : segBox(), cp: segs.length && segs.length < 600 ? [...st.cp.slice(-7), segPts(segs)] : st.cp };
     }
     segs = []; pathStart = -1; clipPending = '';
   };
   let opStart = 0, clipAt = 0, btAt = 0, btState = st, clipText = false;
+  let painted: { s: number; e: number; t: string }[] = []; // text in this BT that doesn't clip
   const color = (stroke: boolean, c: RGB | null, special = false) => {
     st = stroke ? { ...st, stroke: c } : { ...st, fill: c, special };
   };
@@ -130,6 +141,7 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
     const first = glyphs.length ? glyphs[0].x : 0;
     const gap = fs && tz ? `[${num(+((-x * 1000) / (fs * tz)).toFixed(3))}]TJ` : '';
     if (st.tr >= 4) clipText = true;
+    else painted.push({ s, e: lx.p, t: `${before}${gap} ` });
     if (st.tr !== 7 && glyphs.length) push({
       type: 'text', s, e: lx.p, snap: snap(), box: bboxOf([[first, lo], [x, lo], [first, hi], [x, hi]].map(([a, b]) => apply(trm, a, b))),
       run: { font, glyphs, adv: x, trm, body: `[${parts.map((p) => ser(p)).join('')}]TJ` }, tm, gap, pre: before,
@@ -206,12 +218,16 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
       }
       case 'W': case 'W*': clipPending = o.op; clipAt = opStart; break;
       case 'S': case 's': case 'f': case 'F': case 'f*': case 'B': case 'B*': case 'b': case 'b*': case 'n': paint(o.op); break;
-      case 'BT': setLine(IDENT); btAt = argStart; btState = st; clipText = false; break;
+      case 'BT': setLine(IDENT); btAt = argStart; btState = st; clipText = false; painted = []; break;
       case 'ET': {
         tlm = null;
         if (!clipText) break;
-        // Text drawn in modes 4 to 7 becomes the clip for whatever follows. Mode 7 replays it without painting it again.
-        const b = btState, src = toLatin1(data.subarray(btAt, lx.p)).replace(/\b[4-6](\s+Tr)\b/g, '7$1');
+        // Text drawn in modes 4 to 7 becomes the clip for whatever follows. Mode 7 replays it without painting it again;
+        // text in other modes only moves the pen.
+        const b = btState;
+        let src = '', at = btAt;
+        for (const x of painted) { src += toLatin1(data.subarray(at, x.s)) + x.t; at = x.e; }
+        src = (src + toLatin1(data.subarray(at, lx.p))).replace(/\b[4-6](\s+Tr)\b/g, '7$1');
         lv.log.push({ k: 'clip', s: btAt, e: lx.p, t: `${num(b.tc)} Tc ${num(b.tw)} Tw ${num(b.tz * 100)} Tz ${num(b.tl)} TL ${num(b.ts)} Ts ${b.tr >= 4 ? 7 : b.tr} Tr ${b.font ? `/${b.font} ${num(b.fs)} Tf ` : ''}${src}` });
         if (!lv.depth) clean = false;
         break;
@@ -247,7 +263,7 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
           if (bb.length === 4) b = bb as Box;
           if (fm.length === 6) m = mul(fm as unknown as Mat, m);
         }
-        push({ type: form ? 'form' : 'image', name: nm(0), s: argStart, e: lx.p, snap: snap(), box: bboxOf([[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]].map(([p, q]) => apply(m, p, q))) });
+        push({ type: form ? 'form' : 'image', name: nm(0), s: argStart, e: lx.p, snap: snap(), ...framed([[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]].map(([p, q]) => apply(m, p, q))) });
         break;
       }
       case 'sh': push({ type: 'shading', name: nm(0), s: argStart, e: lx.p, snap: snap(), box: st.clip ?? pageBox }); break;
@@ -263,7 +279,7 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
           if (ok) break;
         }
         lx.p = Math.min(p + 2, data.length);
-        push({ type: 'image', s, e: lx.p, snap: snap(), box: bboxOf([[0, 0], [1, 0], [0, 1], [1, 1]].map(([a, b]) => apply(st.ctm, a, b))) });
+        push({ type: 'image', s, e: lx.p, snap: snap(), ...framed([[0, 0], [1, 0], [0, 1], [1, 1]].map(([a, b]) => apply(st.ctm, a, b))) });
         break;
       }
       case 'BMC': case 'BDC': {

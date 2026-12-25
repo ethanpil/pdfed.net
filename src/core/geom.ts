@@ -11,6 +11,13 @@ export const inv = (m: Mat): Mat => {
   return [m[3] / d, -m[1] / d, -m[2] / d, m[0] / d, (m[2] * m[5] - m[3] * m[4]) / d, (m[1] * m[4] - m[0] * m[5]) / d];
 };
 export const apply = (m: Mat, x: number, y: number): [number, number] => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+/** `T`, given in the coordinates of frame `F`, as a change to the page itself. */
+export const within = (F: Mat, T: Mat): Mat => mul(mul(inv(F), T), F);
+export const turn = (r: number, x = 0, y = 0): Mat => {
+  const q = Math.round(r / (Math.PI / 2)), exact = Math.abs(r - (q * Math.PI) / 2) < 1e-9;
+  const co = exact ? [1, 0, -1, 0][((q % 4) + 4) % 4] : Math.cos(r), si = exact ? [0, 1, 0, -1][((q % 4) + 4) % 4] : Math.sin(r);
+  return [co, si, -si, co, x - co * x + si * y, y - si * x - co * y];
+};
 export const bboxOf = (p: number[][]): Box => {
   const b: Box = [Infinity, Infinity, -Infinity, -Infinity];
   for (const [x, y] of p) { b[0] = Math.min(b[0], x); b[1] = Math.min(b[1], y); b[2] = Math.max(b[2], x); b[3] = Math.max(b[3], y); }

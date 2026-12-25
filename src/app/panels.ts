@@ -1,11 +1,11 @@
 import type { AnnotInfo } from '../core/annots';
 import type { Align, ItemInfo, PageContent, TextOp, TextStyle } from '../core/engine';
 import type { RGB } from '../core/content';
-import { toView, fromView, type Box } from '../core/geom';
+import { toView, fromView, IDENT, within, type Box } from '../core/geom';
 import { app, cached, edit, emit, getContent, on, store, type Tab, type Tool } from './app';
 import { $, btn, dialog, field, h, hex, icon, showMenu, unhex } from './dom';
 import { cmd, pageMenu } from './commands';
-import { applyT, cropSelected, endText, formatText, goPage, onNote, pageSize, paint, reveal, selBox, setTool, text, textSend, textStyleNow } from './view';
+import { applyT, cropSelected, endText, formatText, goPage, onNote, pageSize, paint, reveal, rotateBy, selBox, selFrame, setTool, text, textSend, textStyleNow } from './view';
 import { api, idleApi } from './rpc';
 
 const props = $('#props'), panel = $('#panel'), plist = $('#pages');
@@ -47,18 +47,25 @@ const textControls = (st: TextStyle, align: Align, leading: number, fonts: PageC
 };
 const arrangeRow = () => row(btn('front', 'Bring to front', () => cmd('front')), btn('up', 'Bring forward', () => cmd('forward')), btn('down', 'Send backward', () => cmd('backward')), btn('back', 'Send to back', () => cmd('back')), h('span', { class: 'grow' }), btn('copy', 'Duplicate', () => cmd('duplicate')), btn('trash', 'Delete', () => cmd('delete')));
 const geometry = (t: Tab, b: Box) => {
-  const pg = t.info.pages[t.sel.page], v = toView(pg.box, pg.rot, b), w = v[2] - v[0], q = v[3] - v[1];
+  const pg = t.info.pages[t.sel.page], v = toView(pg.box, pg.rot, b), fr = selFrame(t)!, turned = fr.F !== IDENT;
+  const w = turned ? fr.b[2] - fr.b[0] : v[2] - v[0], q = turned ? fr.b[3] - fr.b[1] : v[3] - v[1];
   const scaleTo = (nw: number, nh: number) => {
+    if (turned) { const sx = nw / (w || 1), sy = nh / (q || 1); void applyT(within(fr.F, [sx, 0, 0, sy, fr.b[0] * (1 - sx), fr.b[3] * (1 - sy)])); return; }
     const o = fromView(pg.box, pg.rot, v[0], v[1]), swap = pg.rot % 180 !== 0, fx = w > 0.01 ? nw / w : 1, fy = q > 0.01 ? nh / q : 1, sx = swap ? fy : fx, sy = swap ? fx : fy;
     void applyT([sx, 0, 0, sy, o[0] - sx * o[0], o[1] - sy * o[1]]);
   };
   const to = (x: number, y: number) => { const a = fromView(pg.box, pg.rot, v[0], v[1]), z = fromView(pg.box, pg.rot, x, y); void applyT([1, 0, 0, 1, z[0] - a[0], z[1] - a[1]]); };
   const lock = h('input', { type: 'checkbox', checked: store('lockRatio') !== '0', onchange: (e: Event) => store('lockRatio', (e.target as HTMLInputElement).checked ? '1' : '0') });
   const min = { min: 0.1 };
+  // Shown clockwise, as it looks on screen. Several objects have no shared angle, so there the field turns them by the amount typed.
+  const o = t.sel.items.length === 1 && !t.sel.annots.length ? cached(t, t.sel.page)?.items[t.sel.items[0]] : undefined;
+  const deg = o ? +((((pg.rot - (o.ang * 180) / Math.PI) % 360) + 540) % 360 - 180).toFixed(2) : 0;
+  const angle = t.sel.items.length && !t.sel.annots.length ? number('Angle', deg, (n) => rotateBy(((deg - n) * Math.PI) / 180), { title: 'Rotation in degrees, clockwise' }) : null;
   return [
     row(number('X', v[0], (n) => to(n, v[1]), { title: 'Distance from left, in points' }), number('Y', v[1], (n) => to(v[0], n), { title: 'Distance from top, in points' })),
     row(number('W', w, (n) => scaleTo(n, lock.checked ? (q * n) / (w || 1) : q), { ...min, title: 'Width in points' }), number('H', q, (n) => scaleTo(lock.checked ? (w * n) / (q || 1) : w, n), { ...min, title: 'Height in points' })),
-    row(h('label', null, lock, 'Keep proportions'), btn('rotl', 'Rotate left 90°', () => cmd('rotL')), btn('rotr', 'Rotate right 90°', () => cmd('rotR'))),
+    row(h('label', null, lock, 'Keep proportions')),
+    row(angle, btn('rotl', 'Rotate left 90°', () => cmd('rotL')), btn('rotr', 'Rotate right 90°', () => cmd('rotR'))),
   ];
 };
 const itemProps = (t: Tab, c: PageContent): Node[] => {

@@ -1,5 +1,6 @@
-import { dict, isDict, latin1, N, Name, num, PStr, Ref, Stream, strText, textStr, type Dict, type Doc, type Obj } from './cos';
-import { importer, inherited } from './edit';
+import { concat, dict, isDict, latin1, N, Name, num, PStr, Ref, Stream, strText, textStr, type Dict, type Doc, type Obj } from './cos';
+import { parseContent } from './content';
+import { cleaned, importer, inherited, pageBoxOf, pageData } from './edit';
 import { boxMat, type Box, type Mat } from './geom';
 
 const INH = ['Resources', 'MediaBox', 'CropBox', 'Rotate'];
@@ -38,7 +39,7 @@ export const setPages = (doc: Doc, refs: Ref[]) => {
 export const rotationOf = (doc: Doc, p: Dict) => ((doc.num(inherited(doc, p, 'Rotate')) % 360) + 360) % 360;
 
 /** Appearances of a page's form fields, with the matrix that puts each one in place. */
-const fieldLooks = (doc: Doc, page: Dict): { ap: Ref; m: Mat }[] => doc.arr(page.get('Annots')).flatMap((a) => {
+const fieldLooks = (doc: Doc, page: Dict): { ap: Ref; m: Mat; oc: Obj }[] => doc.arr(page.get('Annots')).flatMap((a) => {
   const d = doc.dict(a);
   // 2 = hidden, 32 = shown only in print
   if (!d || doc.name(d.get('Subtype')) !== 'Widget' || doc.num(d.get('F')) & 34) return [];
@@ -51,7 +52,7 @@ const fieldLooks = (doc: Doc, page: Dict): { ap: Ref; m: Mat }[] => doc.arr(page
   if (bb.length !== 4) return [];
   const b = boxMat(bb as Box, (mt.length === 6 ? mt : [1, 0, 0, 1, 0, 0]) as unknown as Mat), x = Math.min(rc[0], rc[2]), y = Math.min(rc[1], rc[3]);
   const sx = Math.abs(rc[2] - rc[0]) / (b[2] - b[0]), sy = Math.abs(rc[3] - rc[1]) / (b[3] - b[1]);
-  return Number.isFinite(sx) && Number.isFinite(sy) ? [{ ap, m: [sx, 0, 0, sy, x - b[0] * sx, y - b[1] * sy] as Mat }] : [];
+  return Number.isFinite(sx) && Number.isFinite(sy) ? [{ ap, oc: d.get('OC') ?? null, m: [sx, 0, 0, sy, x - b[0] * sx, y - b[1] * sy] as Mat }] : [];
 });
 
 export const importPages = (src: Doc, refs: Ref[], dst: Doc): Ref[] => {
@@ -73,16 +74,26 @@ export const importPages = (src: Doc, refs: Ref[], dst: Doc): Ref[] => {
     // A copied form field would clash with the original, so keep how it looks as page content.
     const looks = fieldLooks(src, d);
     if (looks.length) {
-      const res: Dict = new Map(dst.dict(c.get('Resources')) ?? []), xo: Dict = new Map(dst.dict(res.get('XObject')) ?? []), old = dst.get(c.get('Contents'));
-      let ops = '\nQ\n', i = 1;
-      for (const { ap, m } of looks) {
+      const res: Dict = new Map(dst.dict(c.get('Resources')) ?? []), xo: Dict = new Map(dst.dict(res.get('XObject')) ?? []), sr = src.dict(inherited(src, d, 'Resources')), box = pageBoxOf(src, d);
+      // Unbalanced q/Q in the page would otherwise shift or scale the fields drawn after it.
+      const data = pageData(src, d);
+      let body: Uint8Array;
+      try { body = cleaned(src, parseContent(src, data, sr, box), sr, box).data; } catch { body = concat([latin1('q\n'), data, latin1('\nQ\n')]); }
+      const pr: Dict = new Map(dst.dict(res.get('Properties')) ?? []);
+      let ops = '\n', i = 1, j = 1;
+      for (const { ap, m, oc } of looks) {
         while (xo.has('PEw' + i)) i++;
         xo.set('PEw' + i, take(ap));
-        ops += `q\n${m.map(num).join(' ')} cm\n/PEw${i} Do\nQ\n`;
+        const draw = `q\n${m.map(num).join(' ')} cm\n/PEw${i} Do\nQ\n`;
+        if (!(oc instanceof Ref)) { ops += draw; continue; }
+        // A field on a layer stays on it, so hidden ones don't show up.
+        while (pr.has('PEo' + j)) j++;
+        pr.set('PEo' + j, take(oc));
+        ops += `/OC /PEo${j} BDC\n${draw}EMC\n`;
       }
-      res.set('XObject', xo); c.set('Resources', res);
-      const part = (s: string) => dst.add(new Stream(new Map(), latin1(s)));
-      c.set('Contents', [part('q\n'), ...(Array.isArray(old) ? old : old ? [c.get('Contents')!] : []), part(ops)]);
+      res.set('XObject', xo); if (pr.size) res.set('Properties', pr);
+      c.set('Resources', res);
+      c.set('Contents', dst.add(new Stream(new Map(), concat([body, latin1(ops)]))));
     }
     return dst.add(c);
   });

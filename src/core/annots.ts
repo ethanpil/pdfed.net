@@ -46,13 +46,11 @@ export const shapeOps = (s: ShapeSpec): string => {
     return o + (s.kind === 'rect' ? `${p(b[0], b[1], b[2] - b[0], b[3] - b[1])} re ` : ellipse(b)) + (fill ? (stroke ? 'B' : 'f') : 'S') + '\n';
   }
   if (s.kind === 'ink') return o + '1 J 1 j ' + inkPath(s.geo) + 'S\n';
-  let [x0, y0, x1, y1] = s.geo;
-  const len = Math.hypot(x1 - x0, y1 - y0) || 1, ux = (x1 - x0) / len, uy = (y1 - y0) / len, h = Math.min(len, Math.max(7, w * 4.5)), hw = h * 0.38;
-  let tips = '';
-  const tip = (x: number, y: number, d: number) => { tips += `${p(x, y)} m ${p(x - d * ux * h - uy * hw, y - d * uy * h + ux * hw)} l ${p(x - d * ux * h + uy * hw, y - d * uy * h - ux * hw)} l h f `; };
-  if (s.heads?.[1]) { tip(x1, y1, 1); x1 -= ux * h * 0.8; y1 -= uy * h * 0.8; }
-  if (s.heads?.[0]) { tip(x0, y0, -1); x0 += ux * h * 0.8; y0 += uy * h * 0.8; }
-  return o + `${p(x0, y0)} m ${p(x1, y1)} l S ` + (tips ? `${p(...color)} rg ${tips}` : '') + '\n';
+  // An arrow is one path, so it moves, turns and changes color as one object.
+  const [x0, y0, x1, y1] = s.geo, len = Math.hypot(x1 - x0, y1 - y0) || 1, ux = (x1 - x0) / len, uy = (y1 - y0) / len, h = Math.min(len, Math.max(7, w * 4.5)), hw = h * 0.6;
+  const tip = (x: number, y: number, d: number) => `${p(x - d * ux * h - uy * hw, y - d * uy * h + ux * hw)} m ${p(x, y)} l ${p(x - d * ux * h + uy * hw, y - d * uy * h - ux * hw)} l `;
+  const tips = (s.heads?.[1] ? tip(x1, y1, 1) : '') + (s.heads?.[0] ? tip(x0, y0, -1) : '');
+  return o + `${tips ? '1 J 1 j ' : ''}${p(x0, y0)} m ${p(x1, y1)} l ${tips}S\n`;
 };
 
 const build = (doc: Doc, s: AnnotSpec): Dict => {
@@ -79,7 +77,7 @@ const build = (doc: Doc, s: AnnotSpec): Dict => {
     if (s.fill) d.set('IC', [...s.fill]);
   } else if (s.type === 'Line') {
     d.set('L', g[0]); ops = mk('line', g[0]); pad = Math.max(4, s.width * 3);
-    d.set('LE', [N(s.heads?.[0] ? 'ClosedArrow' : 'None'), N(s.heads?.[1] ? 'ClosedArrow' : 'None')]);
+    d.set('LE', [N(s.heads?.[0] ? 'OpenArrow' : 'None'), N(s.heads?.[1] ? 'OpenArrow' : 'None')]);
     d.set('IC', [...s.color]);
   } else if (s.type === 'Ink') { d.set('InkList', g); ops = g.map((x) => mk('ink', x)).join(''); pad = s.width; }
   else if (s.type === 'Text') {
