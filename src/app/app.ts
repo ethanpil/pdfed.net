@@ -25,7 +25,7 @@ export const noSel = (page = 0): Sel => ({ page, items: [], annots: [] });
 /** The number a page has now, or -1 if it's gone. Commands go by id, as the edits before them can move pages. */
 export const pageNo = (t: Tab, id: number) => t.info.pages.findIndex((p) => p.id === id);
 export const app = {
-  tabs: [] as Tab[], cur: null as Tab | null, tool: 'select' as Tool, singleLines: false,
+  tabs: [] as Tab[], cur: null as Tab | null, tool: 'select' as Tool, singleLines: false, /** Whether taps add to what is selected, for lack of a Shift key. */ more: false,
   opts: { color: [0.86, 0.15, 0.15] as RGB, fill: null as RGB | null, width: 2, alpha: 1, dash: false, comment: false, mark: [1, 0.85, 0.1] as RGB, line: [0.86, 0.15, 0.15] as RGB, redact: [0, 0, 0] as RGB | null },
   /** How text boxes and callouts are made. */
   box: { family: 'arimo', bold: false, italic: false, size: 12, ink: [0, 0, 0] as RGB, align: 0 as 0 | 1 | 2, color: [0.86, 0.15, 0.15] as RGB, fill: [1, 1, 1] as RGB | null, width: 1, alpha: 1 },

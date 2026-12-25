@@ -17,6 +17,7 @@ import { markPicked, pickAll, picked, pickedWords, unpickText } from './pick';
 import { checkMarks, redactSpec } from './redact';
 import { api, idleApi, PasswordError } from './rpc';
 import { clearGuides, hasGuides, locked, lockGuides, rulers, setRulers } from './rulers';
+import './touch';
 import { applyT, beginText, confirmCrop, crop, cropSelected, endCrop, endText, fit, goPage, insert, overlay, pageSize, pickedText, reveal, rotateBy, selBox, selectAt, setFinds, setTool, setZoom, showSel, showTab, spot, startCrop, text, textSpot, toText } from './view';
 
 const mac = /Mac|iP/.test(navigator.platform), C = mac ? '⌘' : 'Ctrl+', S = mac ? '⇧' : 'Shift+', A = mac ? '⌥' : 'Alt+';

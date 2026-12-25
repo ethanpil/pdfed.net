@@ -10,7 +10,7 @@ import { btn, dateText, h, hex, pickFiles, s, toast, unhex } from './dom';
 import { IMG, readImage } from './images';
 import { boxControls, color, h4, number, opacity, row } from './panels';
 import { api } from './rpc';
-import { drag, enders, extras, k, live, overlay, pageAt, pageLayers, pageSize, ptIn, setDraft, setTool, toolDown, toolPanels, viewToPage, type PageEl } from './view';
+import { fingers, drag, enders, extras, k, live, overlay, pageAt, pageLayers, pageSize, ptIn, setDraft, setTool, toolDown, toolPanels, viewToPage, type PageEl } from './view';
 
 type Pt = [number, number];
 /** The box being typed in: a new one, or the comment `id`. */
@@ -137,7 +137,7 @@ extras.push((t, e) => {
   if (open?.pid === e.id && open.free.tip) return [line({ ...open.free, h: Math.max(open.free.h, open.ta.offsetHeight / k()) }, open.free.tip, open.look.color)];
   const a = app.tool === 'select' ? selected(t, e) : undefined, to = a && tip?.id === a.id ? tip.at : a?.free?.tip;
   if (!a?.free || !to) return [];
-  return [...(tip ? [line(a.free, to, a.color)] : []), s('circle', { cx: to[0], cy: to[1], r: 5 / k(), class: 'hd', 'data-tip': '', style: 'cursor:move' })];
+  return [...(tip ? [line(a.free, to, a.color)] : []), ...(fingers() ? [s('circle', { cx: to[0], cy: to[1], r: 22 / k(), class: 'ht', 'data-tip': '' })] : []), s('circle', { cx: to[0], cy: to[1], r: 5 / k(), class: 'hd', 'data-tip': '', style: 'cursor:move' })];
 });
 document.querySelector('#scroll')!.addEventListener('pointerdown', (x) => {
   const ev = x as PointerEvent, t = app.cur;

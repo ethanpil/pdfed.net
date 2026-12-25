@@ -211,6 +211,8 @@ export const selFrame = (t: Tab, c: PageContent | null = cached(t, t.sel.page)):
   const o = c && single(t, c), b = selBox(t, c);
   return o?.F && o.fb ? { F: o.F, b: o.fb } : b && { F: IDENT, b };
 };
+/** Whether the last thing that touched the page was a finger. */
+export const fingers = () => document.body.classList.contains('touch');
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const;
 /** Handle positions in user space, named as they look on screen. The one for turning sits above the box, or where the page ends there, below or inside it. */
 const handlePts = (t: Tab, page: number, b: Box, F: Mat = IDENT): Record<string, Pt> => {
@@ -233,8 +235,18 @@ const cursorFor = (t: Tab, page: number, n: string, F: Mat) => {
   const deg = t.info.pages[page].rot - (Math.atan2(F[1], F[0]) * 180) / Math.PI;
   return CUR[HANDLES[(((i + Math.round(deg / 45)) % 8) + 8) % 8]];
 };
-const drawHandles = (t: Tab, page: number, b: Box, names: readonly string[], F: Mat = IDENT) => {
-  const p = handlePts(t, page, b, F), r = 4 / k(), out: SVGElement[] = [];
+const drawHandles = (t: Tab, page: number, b: Box, names: readonly string[], F: Mat = IDENT, moves = true) => {
+  const p = handlePts(t, page, b, F), r = (fingers() ? 6 : 4) / k(), out: SVGElement[] = [], mx = (p.nw[0] + p.se[0]) / 2, my = (p.nw[1] + p.se[1]) / 2;
+  if (fingers()) {
+    // Fingers need more room than what is drawn: around each handle, mostly on the outside, and what's left in the middle moves the object.
+    const len = (a: string, z: string) => Math.hypot(p[a][0] - p[z][0], p[a][1] - p[z][1]) * k(), tight = (n: string) => (/^[ns]$/.test(n) && len('nw', 'ne') < 90) || (/^[ew]$/.test(n) && len('nw', 'sw') < 90);
+    names = names.filter((n) => !tight(n));
+    for (const n of names) {
+      const [x, y] = p[n], d = Math.hypot(x - mx, y - my) || 1, o = n === 'rot' ? 0 : 9 / k();
+      out.push(s('circle', { cx: x + ((x - mx) / d) * o, cy: y + ((y - my) / d) * o, r: 22 / k(), class: 'ht', 'data-h': n }));
+    }
+    if (moves) { const w = b[2] - b[0], q = b[3] - b[1], ix = Math.min(12 / k(), w / 5), iy = q * k() < 24 ? (q - 24 / k()) / 2 : Math.min(12 / k(), q / 5); out.push(poly(boxPts([b[0] + ix, b[1] + iy, b[2] - ix, b[3] - iy], F), 'ht')); out[out.length - 1].setAttribute('data-mv', ''); }
+  }
   for (const n of names) {
     const [x, y] = p[n];
     out.push(n === 'rot' ? s('circle', { cx: x, cy: y, r: r * 1.15, class: 'hd', 'data-h': n, style: `cursor:${CUR[n]}` }) : s('rect', { x: x - r, y: y - r, width: r * 2, height: r * 2, class: 'hd', 'data-h': n, style: `cursor:${cursorFor(t, page, n, F)}` }));
@@ -273,7 +285,7 @@ export const overlay = () => {
     if (text && text.el === e) out.push(...textOverlay());
     else if (crop?.page === e.i) {
       const b = crop.box, f = crop.full, { F } = crop, ring = (x: Box) => `M${boxPts(x, F).map((q) => q.join(' ')).join('L')}Z`;
-      out.push(s('path', { class: 'shade', 'fill-rule': 'evenodd', d: ring(f) + ring(b) }), poly(boxPts(b, F), 'bx'), ...drawHandles(t, e.i, b, HANDLES, F));
+      out.push(s('path', { class: 'shade', 'fill-rule': 'evenodd', d: ring(f) + ring(b) }), poly(boxPts(b, F), 'bx'), ...drawHandles(t, e.i, b, HANDLES, F, false));
     } else {
       if (hover?.page === e.i && c && app.tool !== 'hand') {
         const o = c.items[hover.item];
@@ -320,8 +332,8 @@ const inBox = (b: Box, p: Pt, m: number) => p[0] >= b[0] - m && p[0] <= b[2] + m
 const own = (o: ItemInfo, p: Pt): [Box, Pt] => (o.F && o.fb ? [o.fb, apply(inv(o.F), ...p)] : [o.box, p]);
 /** Something behind everything else: a click selects it, but dragging over it selects what's on top. */
 const covers = (o: ItemInfo, f: Box, b = o.F && o.fb ? o.fb : o.box) => (b[2] - b[0]) * (b[3] - b[1]) > (o.kind === 'path' && !o.stroke ? 0.4 : 0.9) * (f[2] - f[0]) * (f[3] - f[1]);
-const hit = (c: PageContent, p: Pt): number => {
-  const m = 3 / k();
+const hit = (c: PageContent, p: Pt, px = 3): number => {
+  const m = px / k();
   for (let i = c.items.length - 1; i >= 0; i--) {
     const o = c.items[i];
     if (o.hidden || !inBox(...own(o, p), m)) continue;
@@ -337,8 +349,8 @@ const hit = (c: PageContent, p: Pt): number => {
 };
 /** Whether a point is within `m` of a quad: its corners are top left, top right, bottom left and bottom right along the text, which can run in any direction. */
 const inQuad = (q: number[], p: Pt, m: number) => [2, 4].every((i) => { const x = q[i] - q[0], y = q[i + 1] - q[1], L = Math.hypot(x, y) || 1, d = ((p[0] - q[0]) * x + (p[1] - q[1]) * y) / L; return d >= -m && d <= L + m; });
-const hitAnnot = (c: PageContent, p: Pt): number | null => {
-  const m = 3 / k();
+const hitAnnot = (c: PageContent, p: Pt, px = 3): number | null => {
+  const m = px / k();
   for (let i = c.annots.length - 1; i >= 0; i--) {
     const a = c.annots[i];
     if (!inBox(a.box, p, m)) continue;
@@ -348,6 +360,16 @@ const hitAnnot = (c: PageContent, p: Pt): number | null => {
     return a.id;
   }
   return null;
+};
+/** The comment or object at a point. Fingers aren't that exact, so without one there what is close by counts too. */
+const under = (t: Tab, page: number, c: PageContent, p: Pt): { an: number | null; i: number } => {
+  let r = { an: null as number | null, i: -1 };
+  for (const px of fingers() ? [3, 12] : [3]) {
+    const an = hitAnnot(c, p, px), i = an === null ? hit(c, p, px) : -1;
+    if (r.i < 0 && r.an === null) r = { an, i };
+    if (an !== null || (i >= 0 && !covers(c.items[i], t.info.pages[page].box))) return { an, i };
+  }
+  return r;
 };
 /** Closest caret index to a point within a text block. */
 export const caretAt = (b: { m?: Mat; lines?: TextState['lines'] }, p: Pt): number => {
@@ -456,16 +478,23 @@ const moveSel = (ev: PointerEvent, t: Tab, e: PageEl, c: PageContent, p0: Pt, pa
     overlay();
   }, past);
 };
+/** Drags what is selected, wherever in it that starts. */
+export const grab = (ev: PointerEvent) => { const t = app.cur, a = pageAt(ev), c = a && t && !busy() ? cached(t, a.e.i) : null; if (a && t && c && t.sel.page === a.e.i && selBox(t, c)) moveSel(ev, t, a.e, c, a.p, null); };
 const anchorOf: Record<string, string> = { nw: 'se', n: 's', ne: 'sw', e: 'w', se: 'nw', s: 'n', sw: 'ne', w: 'e' };
+/** Where a handle goes as the pointer that has it moves. A finger can start some way off it, and keeps that distance. */
+const handleTo = (ev: PointerEvent, e: PageEl, h: Pt | undefined) => {
+  const p = ptIn(e, ev), d: Pt = h && ev.pointerType === 'touch' ? [h[0] - p[0], h[1] - p[1]] : [0, 0];
+  return (m: PointerEvent): Pt => { const q = ptIn(e, m); return [q[0] + d[0], q[1] + d[1]]; };
+};
 const resizeSel = (ev: PointerEvent, t: Tab, e: PageEl, c: PageContent, name: string, past: PointerEvent | null, again: boolean) => {
   const { b, F } = selFrame(t, c)!, I = inv(F), pts = handlePts(t, e.i, b, F), o = single(t, c), mid: Pt = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2], rot = name === 'rot';
   // Turning is worked out on the page, resizing along the object's own axes.
   let T: Mat = IDENT, L: Mat = IDENT, moved = false;
   const reflow = o?.kind === 'text' && (name === 'e' || name === 'w'), lift = reflow ? null : startLift(t, e);
-  const a = rot ? apply(F, ...mid) : apply(I, ...pts[anchorOf[name]]), g = rot ? pts[name] : apply(I, ...pts[name]), from = o?.ang ?? 0;
+  const a = rot ? apply(F, ...mid) : apply(I, ...pts[anchorOf[name]]), g = rot ? pts[name] : apply(I, ...pts[name]), from = o?.ang ?? 0, to = handleTo(ev, e, pts[name]);
   drag(ev, e, (m) => {
     if (!moved && Math.hypot(m.clientX - ev.clientX, m.clientY - ev.clientY) < 3) return;
-    const p = rot ? ptIn(e, m) : apply(I, ...toGuides(t, e, ptIn(e, m), m));
+    const p = rot ? to(m) : apply(I, ...toGuides(t, e, to(m), m));
     moved = true;
     if (rot) {
       // Snap to the angle the object ends up at, not to how far it turned.
@@ -478,7 +507,7 @@ const resizeSel = (ev: PointerEvent, t: Tab, e: PageEl, c: PageContent, name: st
       const wx = g[0] - a[0], wy = g[1] - a[1];
       let sx = Math.abs(wx) > 0.01 && Math.abs(g[0] - mid[0]) > 0.01 ? (p[0] - a[0]) / wx : 1, sy = Math.abs(wy) > 0.01 && Math.abs(g[1] - mid[1]) > 0.01 ? (p[1] - a[1]) / wy : 1;
       const corner = name.length === 2, keep = corner && ((o ? o.kind !== 'path' : t.sel.items.some((i) => c.items[i].kind !== 'path') || c.annots.some((x) => x.type === 'Stamp' && t.sel.annots.includes(x.id))) !== m.shiftKey);
-      if (keep) { const f = Math.abs(sx) > Math.abs(sy) ? sx : sy; sx = sy = Math.max(0.01, f); }
+      if (keep) { const f = ev.pointerType === 'touch' ? ((p[0] - a[0]) * wx + (p[1] - a[1]) * wy) / (wx * wx + wy * wy) : Math.abs(sx) > Math.abs(sy) ? sx : sy; sx = sy = Math.max(0.01, f); }
       if (Math.abs(sx) < 0.01) sx = 0.01;
       if (Math.abs(sy) < 0.01) sy = 0.01;
       L = [sx, 0, 0, sy, a[0] - sx * a[0], a[1] - sy * a[1]];
@@ -513,7 +542,7 @@ const selectDown = async (ev: PointerEvent) => {
   if (!c || app.cur !== t || gone(e)) return;
   if (name) { if (t.sel.page === e.i && selFrame(t, c)) resizeSel(ev, t, e, c, name, up, again); return; }
   if (c.error) toast(c.error, 'error');
-  const an = hitAnnot(c, p), i = an === null ? hit(c, p) : -1, same = t.sel.page === e.i, add = ev.shiftKey;
+  const { an, i } = under(t, e.i, c, p), same = t.sel.page === e.i, add = ev.shiftKey;
   const had = an !== null ? same && t.sel.annots.includes(an) : i >= 0 && same && t.sel.items.includes(i);
   const inside = same && !add && !up && (t.sel.items.length + t.sel.annots.length > 1) && selBox(t, c) && inBox(selBox(t, c)!, p, 0) && had;
   const full = i >= 0 && covers(c.items[i], t.info.pages[e.i].box);
@@ -625,9 +654,9 @@ const cropDown = (ev: PointerEvent) => {
   if (!a) return;
   if (!crop || crop.page !== a.e.i) { if (crop?.item === null || !crop) startCrop(a.e.i, null, t.info.pages[a.e.i].box); else return; }
   const c = crop!, b0 = [...c.box] as Box, name = (ev.target as Element).getAttribute?.('data-h'), f = c.full, { e } = a, I = inv(c.F), p = apply(I, ...a.p);
-  const pts = handlePts(t, e.i, b0, c.F), whole = b0.every((v, i) => Math.abs(v - f[i]) < 0.01), cl = (v: number, i: 0 | 1) => Math.max(f[i], Math.min(f[i + 2], v));
+  const pts = handlePts(t, e.i, b0, c.F), whole = b0.every((v, i) => Math.abs(v - f[i]) < 0.01), cl = (v: number, i: 0 | 1) => Math.max(f[i], Math.min(f[i + 2], v)), to = handleTo(ev, e, name ? pts[name] : undefined);
   drag(ev, e, (m) => {
-    const q = apply(I, ...ptIn(e, m));
+    const q = apply(I, ...to(m));
     if (name) {
       const o = apply(I, ...pts[anchorOf[name]]), g = apply(I, ...pts[name]), mx = Math.abs(g[0] - (b0[0] + b0[2]) / 2) > 0.01, my = Math.abs(g[1] - (b0[1] + b0[3]) / 2) > 0.01;
       const x = mx ? [o[0], cl(q[0], 0)] : [b0[0], b0[2]], y = my ? [o[1], cl(q[1], 1)] : [b0[1], b0[3]];
@@ -882,12 +911,12 @@ const pan = (ev: PointerEvent) => {
 export let noteAdded: (id: number) => void = () => {};
 export const onNote = (f: (id: number) => void) => { noteAdded = f; };
 /** Whether the button went down twice in quick succession at the same spot. */
-let twice = false;
+export let twice = false;
 /** How often in a row the button went down at the same spot. The browser only counts that for clicks. */
 export let clicks = 1;
 let last = { at: 0, x: 0, y: 0 };
 scroll.addEventListener('pointerdown', (ev) => {
-  twice = ev.timeStamp - last.at < 500 && Math.hypot(ev.clientX - last.x, ev.clientY - last.y) < 5;
+  twice = ev.timeStamp - last.at < 500 && Math.hypot(ev.clientX - last.x, ev.clientY - last.y) < (ev.pointerType === 'touch' ? 24 : 5);
   clicks = twice ? clicks + 1 : 1;
   last = { at: ev.timeStamp, x: ev.clientX, y: ev.clientY };
   if (!app.cur || ev.target === scroll && (ev.offsetX > scroll.clientWidth || ev.offsetY > scroll.clientHeight)) return;
@@ -920,15 +949,15 @@ scroll.addEventListener('pointerdown', (ev) => {
 });
 let opened = -1000;
 /** What a double-click does. The first click can bring up a handle under the pointer. There is no event for the second one then, so releasing the handle comes here too. */
-const openAt = async (ev: MouseEvent) => {
+export const openAt = async (ev: MouseEvent) => {
   const t = app.cur, a = pageAt(ev, true), free = () => app.cur === t && !text && !crop && app.tool === 'select';
   if (!t || !a || !free() || performance.now() - opened < 300) return;
   opened = performance.now();
   const c = await settled(t, () => pageNo(t, a.e.id));
   if (!c || !free() || gone(a.e)) return;
-  const an = hitAnnot(c, a.p);
+  const { an, i } = under(t, a.e.i, c, a.p);
   if (an !== null) { noteAdded(an); return; }
-  const i = hit(c, a.p), o = c.items[i];
+  const o = c.items[i];
   if (o?.kind === 'text') void beginText(a.e.i, i, a.p);
   else if (o?.kind === 'image') { t.sel = { page: a.e.i, items: [i], annots: [] }; emit('sel'); void cropSelected(); }
   else if (o?.kind === 'form') void edit(() => api.ungroup(t.info.id, a.e.i, i)).then((r) => r && toast('Group split so you can edit its parts.'));
@@ -953,7 +982,7 @@ export const selectAt = async (ev: MouseEvent) => {
   touch(a.e.i);
   const c = await settled(t, () => pageNo(t, a.e.id));
   if (!c || app.cur !== t || gone(a.e)) return;
-  const an = hitAnnot(c, a.p), i = hit(c, a.p);
+  const { an, i } = under(t, a.e.i, c, a.p);
   if (an !== null) { if (!t.sel.annots.includes(an)) t.sel = { page: a.e.i, items: [], annots: [an] }; } else if (i >= 0) { if (t.sel.page !== a.e.i || !t.sel.items.includes(i)) t.sel = { page: a.e.i, items: [i], annots: [] }; } else t.sel = noSel(a.e.i);
   emit('sel'); overlay();
 };
