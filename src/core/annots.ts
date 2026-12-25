@@ -2,17 +2,19 @@
 // appearance streams so every PDF reader shows them the same way.
 import { dict, isDict, latin1, N, Name, num, Ref, Stream, strText, textStr, type Dict, type Doc, type Obj } from './cos';
 import type { RGB } from './content';
+import { buildFree, buildStamp, FREE_KEYS, moveFree, readFree, type Free, type Kit, type StampLook } from './freetext';
 import { apply, bboxOf, boxMat, IDENT, mul, type Box, type Mat } from './geom';
 
 export type AnnotStyle = { color: RGB; fill: RGB | null; width: number; alpha: number; dash?: boolean };
 export type AnnotSpec = AnnotStyle & {
-  type: 'Highlight' | 'Underline' | 'StrikeOut' | 'Redact' | 'Square' | 'Circle' | 'Line' | 'Ink' | 'Text';
+  type: 'Highlight' | 'Underline' | 'StrikeOut' | 'Redact' | 'Square' | 'Circle' | 'Line' | 'Ink' | 'Text' | 'FreeText' | 'Stamp';
   /** Markup: quads of 8 numbers. Line: x1 y1 x2 y2. Ink: one array per stroke. Others: box. */
   geo: number[][]; heads?: [boolean, boolean]; text?: string; author?: string;
+  /** Of a text box, whose color is that of its frame. */ free?: Free; stamp?: StampLook;
 };
-export type AnnotInfo = { id: number; type: string; box: Box; text: string; author: string; date: string; color: RGB; fill: RGB | null; width: number; alpha: number; dash: boolean; geo: number[][]; heads: [boolean, boolean]; editable: boolean };
+export type AnnotInfo = { id: number; type: string; box: Box; text: string; author: string; date: string; color: RGB; fill: RGB | null; width: number; alpha: number; dash: boolean; geo: number[][]; heads: [boolean, boolean]; editable: boolean; free?: Free };
 
-const EDITABLE = /^(Highlight|Underline|StrikeOut|Redact|Square|Circle|Line|Ink|Text)$/;
+const EDITABLE = /^(Highlight|Underline|StrikeOut|Redact|Square|Circle|Line|Ink|Text|FreeText)$/;
 const K = 0.5523;
 const p = (...a: number[]) => a.map(num).join(' ');
 
@@ -53,7 +55,9 @@ export const shapeOps = (s: ShapeSpec): string => {
   return o + `${tips ? '1 J 1 j ' : ''}${p(x0, y0)} m ${p(x1, y1)} l ${tips}S\n`;
 };
 
-const build = (doc: Doc, s: AnnotSpec): Dict => {
+const build = (doc: Doc, s: AnnotSpec, kit?: Kit): Dict => {
+  if (kit && s.type === 'FreeText' && s.free) return buildFree(doc, kit, { ...s, text: s.text ?? '', free: s.free });
+  if (kit && s.type === 'Stamp' && s.stamp) return buildStamp(doc, kit, s.stamp);
   const g = s.geo, flat = g.flat();
   let box = s.type === 'Square' || s.type === 'Circle' || s.type === 'Text' ? ([...g[0]] as Box) : bboxOf(Array.from({ length: flat.length / 2 }, (_, i) => [flat[i * 2], flat[i * 2 + 1]]));
   box = [Math.min(box[0], box[2]), Math.min(box[1], box[3]), Math.max(box[0], box[2]), Math.max(box[1], box[3])];
@@ -99,8 +103,8 @@ const build = (doc: Doc, s: AnnotSpec): Dict => {
 };
 const pdfDate = () => { const d = new Date(); return `D:${d.toISOString().replace(/[-:T]/g, '').slice(0, 14)}Z`; };
 
-export const addAnnot = (doc: Doc, page: Dict, pageRef: Ref, s: AnnotSpec): Ref => {
-  const d = build(doc, s);
+export const addAnnot = (doc: Doc, page: Dict, pageRef: Ref, s: AnnotSpec, kit?: Kit): Ref => {
+  const d = build(doc, s, kit);
   d.set('P', pageRef); d.set('M', textStr(pdfDate())); d.set('CreationDate', textStr(pdfDate()));
   d.set('NM', textStr(crypto.randomUUID?.() ?? String(Math.random())));
   if (s.text) d.set('Contents', textStr(s.text));
@@ -130,9 +134,10 @@ export const listAnnots = (doc: Doc, page: Dict): AnnotInfo[] => doc.arr(page.ge
   const rc = doc.nums(d.get('Rect')), bs = doc.dict(d.get('BS')), le = doc.arr(d.get('LE')).map((x) => (x instanceof Name ? x.name : 'None'));
   const box: Box = [Math.min(rc[0], rc[2]), Math.min(rc[1], rc[3]), Math.max(rc[0], rc[2]), Math.max(rc[1], rc[3])];
   const geo = type === 'Redact' && doc.nums(d.get('QuadPoints')).length < 8 ? [[box[0], box[3], box[2], box[3], box[0], box[1], box[2], box[1]]] : /^(Highlight|Underline|StrikeOut|Redact)$/.test(type) ? chunk(doc.nums(d.get('QuadPoints')), 8).map(corners) : type === 'Line' ? [doc.nums(d.get('L'))] : type === 'Ink' ? doc.arr(d.get('InkList')).map((x) => doc.nums(x)) : [box];
+  const free = type === 'FreeText' ? readFree(doc, d, box) : undefined, own = free ? doc.dict(d.get('PEdT')) : null, rg = free ? /([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+RG/.exec(strText(doc.get(d.get('DA')))) : null;
   return [{
-    id: r.num, type, box, text: strText(doc.get(d.get('Contents'))), author: strText(doc.get(d.get('T'))), date: strText(doc.get(d.get('M'))),
-    color: color(doc, d.get('C')) ?? [0, 0, 0], fill: /^(Square|Circle|Redact)$/.test(type) ? color(doc, d.get('IC')) : null,
+    id: r.num, type, box: free ? boxMat([0, -free.h, free.w, 0], free.m) : box, text: strText(doc.get(d.get('Contents'))), author: strText(doc.get(d.get('T'))), date: strText(doc.get(d.get('M'))),
+    color: free ? color(doc, own?.get('K')) ?? (rg ? [+rg[1], +rg[2], +rg[3]] : free.ink) : color(doc, d.get('C')) ?? [0, 0, 0], fill: free ? color(doc, d.get('C')) : /^(Square|Circle|Redact)$/.test(type) ? color(doc, d.get('IC')) : null, free,
     width: bs?.has('W') ? doc.num(bs.get('W')) : 1, alpha: doc.num(d.get('CA'), 1), dash: doc.name(bs?.get('S')) === 'D', geo,
     heads: [(le[0] ?? 'None') !== 'None', (le[1] ?? 'None') !== 'None'], editable: EDITABLE.test(type) && geo.length > 0 && geo[0].length > 1 && !special(doc, d),
   }];
@@ -142,6 +147,7 @@ export const listAnnots = (doc: Doc, page: Dict): AnnotInfo[] => doc.arr(page.ge
  * Turn the picture of an annotation that we can't redraw. Readers stretch it to fit the
  * annotation's box, so a new box alone would only squash it.
  */
+const still = (T: Mat) => T[0] === 1 && !T[1] && !T[2] && T[3] === 1;
 const turnLook = (doc: Doc, o: Obj, box: Box, T: Mat, depth = 0): Obj => {
   const f = doc.get(o);
   // One picture per state, or several to choose from.
@@ -152,13 +158,21 @@ const turnLook = (doc: Doc, o: Obj, box: Box, T: Mat, depth = 0): Obj => {
   d.set('Matrix', [...mul(mul(M, [sx, 0, 0, sy, box[0] - b[0] * sx, box[1] - b[1] * sy]), T)]);
   return doc.add(new Stream(d, f.raw));
 };
-export const updateAnnot = (doc: Doc, info: AnnotInfo, ch: { T?: Mat; style?: Partial<AnnotStyle>; text?: string }) => {
+export type AnnotChange = { T?: Mat; style?: Partial<AnnotStyle>; text?: string; /** Of text boxes. */ free?: Partial<Free> };
+export const updateAnnot = (doc: Doc, info: AnnotInfo, ch: AnnotChange, kit?: Kit) => {
   const r = new Ref(info.id), old = doc.dict(r)!, d: Dict = new Map(old);
   if (ch.text !== undefined) { d.set('Contents', textStr(ch.text)); d.delete('RC'); }
-  if (ch.T || ch.style) {
+  if (info.free && kit && (ch.style || ch.free || ch.text !== undefined || (ch.T && !still(ch.T)) || !doc.dict(d.get('AP'))?.has('N'))) {
+    const free = { ...(ch.T ? moveFree(info.free, ch.T) : info.free), ...ch.free };
+    // Without a box of its own size to keep, it is as high as its text again.
+    if (ch.free && !('h' in ch.free) && !('tip' in ch.free)) free.h = 0;
+    const n = build(doc, { ...info, ...ch.style, type: 'FreeText', text: ch.text ?? info.text, free }, kit);
+    for (const k of FREE_KEYS) d.delete(k);
+    for (const [k, v] of n) d.set(k, v);
+  } else if (ch.T || ch.style) {
     const T = ch.T, drawn = doc.dict(d.get('AP'))?.has('N');
     // What only moves keeps its picture, which may come from a program that draws things differently.
-    if (info.editable && !(drawn && !ch.style && T && T[0] === 1 && !T[1] && !T[2] && T[3] === 1)) {
+    if (info.editable && !info.free && !(drawn && !ch.style && T && still(T))) {
       const box = info.type === 'Square' || info.type === 'Circle' || info.type === 'Text';
       let geo = info.geo;
       if (T) {
@@ -171,8 +185,10 @@ export const updateAnnot = (doc: Doc, info: AnnotInfo, ch: { T?: Mat; style?: Pa
       if (ch.style?.fill === null) d.delete('IC');
       for (const [k, v] of n) d.set(k, v);
     } else if (T) {
-      d.set('Rect', boxMat(info.box, T));
-      if ((T[1] || T[2] || T[0] < 0 || T[3] < 0) && drawn) d.set('AP', turnLook(doc, d.get('AP')!, info.box, T));
+      const rc = doc.nums(d.get('Rect')), box: Box = [Math.min(rc[0], rc[2]), Math.min(rc[1], rc[3]), Math.max(rc[0], rc[2]), Math.max(rc[1], rc[3])], own = doc.dict(d.get('PEdT'));
+      d.set('Rect', boxMat(box, T));
+      if (own && info.free) d.set('PEdT', new Map([...own, ['M', [...mul(info.free.m, T)]], ['R', boxMat(box, T)]]));
+      if ((T[1] || T[2] || T[0] < 0 || T[3] < 0) && drawn) d.set('AP', turnLook(doc, d.get('AP')!, box, T));
       const move = (o?: Obj) => chunk(doc.nums(o), 2).flatMap(([x, y]) => apply(T, x, y));
       for (const k of ['QuadPoints', 'Vertices', 'CL', 'L']) if (d.has(k)) d.set(k, move(d.get(k)));
       if (d.has('InkList')) d.set('InkList', doc.arr(d.get('InkList')).map(move));

@@ -3,7 +3,8 @@
 import { zlibSync } from 'fflate';
 import type { WrappedPdfiumModule } from '@embedpdf/pdfium';
 import { concat, dict, Doc, latin1, N, nameStr, num, PStr, Ref, Stream, strText, textStr, type Dict, type Obj } from './cos';
-import { addAnnot, listAnnots, removeAnnots, shapeOps, updateAnnot, type AnnotInfo, type AnnotSpec, type AnnotStyle, type ShapeSpec } from './annots';
+import { addAnnot, listAnnots, removeAnnots, shapeOps, updateAnnot, type AnnotChange, type AnnotInfo, type AnnotSpec, type ShapeSpec } from './annots';
+import { freeFace, stampFaces, type Kit, type StampLook } from './freetext';
 import { isClipped, layersAt, parseContent, type Content, type PObj, type RGB } from './content';
 import { angleOf, cleaned, emitItem, emitObj, frameOf, importer, inherited, inlineContent, itemBox, itemsOf, pageBoxOf, pageData, PageEdit, paintOp, rewrite, type Item, type Over } from './edit';
 import { choices, clearFields, drawMissing, faceOf, fillField, formFaces, hasForm, listFields, type Field } from './forms';
@@ -786,15 +787,29 @@ export class Engine {
     const ref = s.pages[page];
     return this.tx(s, [ref.num], () => { const pe = new PageEdit(s.doc, ref, s.embeds); f(pe); });
   }
-  addAnnot(id: number, page: number, spec: AnnotSpec): EditResult {
+  private kit(s: DocState): Kit { return { embeds: s.embeds, faces: (k) => this.faces.get(k) }; }
+  async addAnnot(id: number, page: number, spec: AnnotSpec): Promise<EditResult> {
+    if (spec.free) await this.need(facesFor(spec.text ?? '', freeFace(spec.free)));
     const s = this.ds(id);
     let n = 0;
-    const r = this.annotTx(s, page, (pe) => { n = addAnnot(s.doc, pe.page, pe.ref, spec).num; });
+    const r = this.annotTx(s, page, (pe) => { n = addAnnot(s.doc, pe.page, pe.ref, spec, this.kit(s)).num; });
     return { ...r, annot: n };
   }
-  updateAnnots(id: number, page: number, ids: number[], ch: { T?: Mat; style?: Partial<AnnotStyle>; text?: string }): EditResult {
+  /** Puts a stamp on the page: words in a frame, or a picture. */
+  async addStamp(id: number, page: number, o: Omit<StampLook, 'image'>, author: string, im?: ImageData2): Promise<EditResult> {
+    if (!im) await this.need([...facesFor(o.text, stampFaces[0]), ...facesFor(o.sub ?? '', stampFaces[1])]);
     const s = this.ds(id);
-    return this.annotTx(s, page, (pe) => { for (const a of listAnnots(s.doc, pe.page)) if (ids.includes(a.id)) updateAnnot(s.doc, a, ch); });
+    let n = 0;
+    const r = this.annotTx(s, page, (pe) => {
+      const stamp = { ...o, image: im && { ref: addPicture(s.doc, im), w: im.w, h: im.h } };
+      n = addAnnot(s.doc, pe.page, pe.ref, { type: 'Stamp', geo: [], color: o.color, fill: null, width: 0, alpha: 1, text: [o.text, o.sub].filter(Boolean).join('\n'), author, stamp }, this.kit(s)).num;
+    });
+    return { ...r, annot: n };
+  }
+  async updateAnnots(id: number, page: number, ids: number[], ch: AnnotChange): Promise<EditResult> {
+    const s = this.ds(id), free = listAnnots(s.doc, s.doc.dict(s.pages[page])!).filter((a) => a.free && ids.includes(a.id));
+    await this.need(free.flatMap((a) => facesFor(ch.text ?? a.text, freeFace({ ...a.free!, ...ch.free }))));
+    return this.annotTx(s, page, (pe) => { for (const a of listAnnots(s.doc, pe.page)) if (ids.includes(a.id)) updateAnnot(s.doc, a, ch, this.kit(s)); });
   }
 
   comments(id: number): { page: number; annots: AnnotInfo[] }[] {

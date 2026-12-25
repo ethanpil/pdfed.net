@@ -7,7 +7,7 @@ export type Sel = { page: number; items: number[]; annots: number[] };
 /** A line to place things along, on the page: 0 for one with the same x everywhere, 1 for the same y. */
 export type Guide = { axis: 0 | 1; at: number };
 export type Tab = { info: DocInfo; name: string; handle?: FileSystemFileHandle; /** The password it was opened with. */ pw?: string; /** By page id. They help with placing things and aren't saved. */ guides?: Map<number, Guide[]>; zoom: number; sx: number; sy: number; page: number; /** The page last jumped to or clicked, and how far the view was scrolled then. */ aim?: { page: number; top: number }; content: Map<number, PageContent>; sel: Sel; psel: Set<number> };
-export type Tool = 'select' | 'read' | 'text' | 'hand' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'ink' | 'highlight' | 'underline' | 'strike' | 'note' | 'redact' | 'sign' | 'crop';
+export type Tool = 'select' | 'read' | 'text' | 'hand' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'ink' | 'highlight' | 'underline' | 'strike' | 'note' | 'freetext' | 'callout' | 'stamp' | 'redact' | 'sign' | 'crop';
 type Ev = 'doc' | 'sel' | 'tool' | 'page' | 'zoom' | 'text' | 'tabs' | 'content';
 const subs: [Ev[], () => void][] = [];
 export const on = (evs: Ev[], f: () => void) => { subs.push([evs, f]); };
@@ -27,6 +27,8 @@ export const pageNo = (t: Tab, id: number) => t.info.pages.findIndex((p) => p.id
 export const app = {
   tabs: [] as Tab[], cur: null as Tab | null, tool: 'select' as Tool, singleLines: false,
   opts: { color: [0.86, 0.15, 0.15] as RGB, fill: null as RGB | null, width: 2, alpha: 1, dash: false, comment: false, mark: [1, 0.85, 0.1] as RGB, line: [0.86, 0.15, 0.15] as RGB, redact: [0, 0, 0] as RGB | null },
+  /** How text boxes and callouts are made. */
+  box: { family: 'arimo', bold: false, italic: false, size: 12, ink: [0, 0, 0] as RGB, align: 0 as 0 | 1 | 2, color: [0.86, 0.15, 0.15] as RGB, fill: [1, 1, 1] as RGB | null, width: 1, alpha: 1 },
   text: { family: 'arimo', bold: false, italic: false, under: false, size: 14, rgb: [0, 0, 0], label: '' } as TextStyle,
   fonts: [] as { key: string; label: string }[],
   author: (() => { try { return localStorage.getItem('author') ?? ''; } catch { return ''; } })(),

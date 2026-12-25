@@ -1,4 +1,5 @@
 import type { AnnotInfo } from '../core/annots';
+import type { Free } from '../core/freetext';
 import type { AlignTo, Align, EditResult, ItemInfo, PageContent, TextOp, TextStyle } from '../core/engine';
 import type { RGB } from '../core/content';
 import { FAMILY_LIST } from '../core/families';
@@ -14,24 +15,29 @@ const props = $('#props'), panel = $('#panel'), plist = $('#pages');
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
 // ---- form controls
-const number = (label: string, v: number, on: (n: number) => void, o: { min?: number; max?: number; step?: number; title?: string } = {}) => {
+export const number = (label: string, v: number, on: (n: number) => void, o: { min?: number; max?: number; step?: number; title?: string } = {}) => {
   const i = h('input', { type: 'number', value: String(r2(v)), step: o.step ?? 1, min: o.min, max: o.max, title: o.title, 'aria-label': o.title ?? label });
   i.addEventListener('change', () => { const n = parseFloat(i.value); if (Number.isFinite(n)) on(Math.max(o.min ?? -1e6, Math.min(o.max ?? 1e6, n))); });
   i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); i.blur(); toText(); } if (!e.ctrlKey && !e.metaKey) e.stopPropagation(); }); // Enter itself must not reach the text
   return h('label', null, h('span', null, label), i);
 };
-const color = (label: string, c: RGB | null, on: (c: RGB | null) => void, none = false) => {
+/** Font, size and so on of a text box. */
+export const boxControls = (f: Pick<Free, 'family' | 'bold' | 'italic' | 'size' | 'ink' | 'align'>, set: (x: Partial<Free>) => void) => {
+  const all = textControls({ family: f.family, bold: f.bold, italic: f.italic, under: false, size: f.size, rgb: f.ink, label: '' }, f.align, 0, [], (p) => set({ ...(p.family !== undefined && { family: p.family }), ...(p.bold !== undefined && { bold: p.bold }), ...(p.italic !== undefined && { italic: p.italic }), ...(p.size !== undefined && { size: p.size }), ...(p.rgb !== undefined && { ink: p.rgb }) }), (o) => { if (o.align !== undefined && o.align < 3) set({ align: o.align as 0 | 1 | 2 }); }, true);
+  return all;
+};
+export const color = (label: string, c: RGB | null, on: (c: RGB | null) => void, none = false) => {
   const i = h('input', { type: 'color', value: hex(c ?? [1, 1, 1]), 'aria-label': label });
   i.addEventListener('change', () => on(unhex(i.value)));
   const chk = none ? h('input', { type: 'checkbox', checked: !!c, 'aria-label': `${label} on`, onchange: (e: Event) => on((e.target as HTMLInputElement).checked ? unhex(i.value) : null) }) : null;
   return h('label', null, chk, h('span', null, label), i);
 };
-const opacity = (a: number, on: (n: number) => void) => number('Opacity %', a * 100, (n) => on(n / 100), { min: 0, max: 100, step: 5 });
-const row = (...k: (Node | null)[]) => h('div', { class: 'row' }, ...k);
-const h4 = (t: string) => h('h4', null, t);
+export const opacity = (a: number, on: (n: number) => void) => number('Opacity %', a * 100, (n) => on(n / 100), { min: 0, max: 100, step: 5 });
+export const row = (...k: (Node | null)[]) => h('div', { class: 'row' }, ...k);
+export const h4 = (t: string) => h('h4', null, t);
 
 // ---- properties
-const textControls = (st: TextStyle, align: Align, leading: number, fonts: PageContent['fonts'], fmt: (p: Partial<TextStyle>) => void, para: ((o: Extract<TextOp, { t: 'para' }>) => void) | null) => {
+export const textControls = (st: TextStyle, align: Align, leading: number, fonts: PageContent['fonts'], fmt: (p: Partial<TextStyle>) => void, para: ((o: Extract<TextOp, { t: 'para' }>) => void) | null, plain = false) => {
   const sel = h('select', { 'aria-label': 'Font', onchange: () => { if (sel.value === '+') { void cmd('loadFont'); sel.value = st.family; } else fmt({ family: sel.value }); } });
   const opt = (v: string, l: string) => h('option', { value: v, selected: v === st.family }, l);
   if (fonts.length) sel.append(h('optgroup', { label: 'In this document' }, ...fonts.map((f) => opt(`doc:${f.res}`, f.name))));
@@ -41,9 +47,9 @@ const textControls = (st: TextStyle, align: Align, leading: number, fonts: PageC
   return [
     row(sel),
     row(number('Size', st.size, (n) => fmt({ size: n }), { min: 1, max: 1600 }), color('Color', st.rgb, (c) => fmt({ rgb: c! }))),
-    row(h('div', { class: 'seg' }, tog('B', 'bold', 'Bold', 'font-weight:800'), tog('I', 'italic', 'Italic', 'font-style:italic;font-family:Georgia,serif'), tog('U', 'under', 'Underline', 'text-decoration:underline')),
-      para && h('div', { class: 'seg', role: 'group', 'aria-label': 'Alignment' }, ...(['left', 'center', 'right', 'justify'] as const).map((n, i) => btn(n, `Align ${n}`, () => para({ t: 'para', align: i as Align }), { class: align === i ? 'ib on' : 'ib' })))),
-    para && row(number('Line spacing', leading, (n) => para({ t: 'para', leading: n }), { min: 1 })),
+    row(h('div', { class: 'seg' }, tog('B', 'bold', 'Bold', 'font-weight:800'), tog('I', 'italic', 'Italic', 'font-style:italic;font-family:Georgia,serif'), plain ? null : tog('U', 'under', 'Underline', 'text-decoration:underline')),
+      para && h('div', { class: 'seg', role: 'group', 'aria-label': 'Alignment' }, ...(['left', 'center', 'right', 'justify'] as const).slice(0, plain ? 3 : 4).map((n, i) => btn(n, `Align ${n}`, () => para({ t: 'para', align: i as Align }), { class: align === i ? 'ib on' : 'ib' })))),
+    para && !plain && row(number('Line spacing', leading, (n) => para({ t: 'para', leading: n }), { min: 1 })),
   ].filter((x): x is HTMLDivElement => !!x);
 };
 const arrangeRow = () => row(btn('front', 'Bring to front', () => cmd('front')), btn('up', 'Bring forward', () => cmd('forward')), btn('down', 'Send backward', () => cmd('backward')), btn('back', 'Send to back', () => cmd('back')), h('span', { class: 'grow' }), btn('copy', 'Duplicate', () => cmd('duplicate')), btn('trash', 'Delete', () => cmd('delete')));
@@ -112,12 +118,16 @@ const itemProps = (t: Tab, c: PageContent): Node[] => {
     const as = annots.map((id) => c.annots.find((a) => a.id === id)).filter((a): a is AnnotInfo => !!a), a = as[0];
     const up = (style: Record<string, unknown>) => void edit(async (d) => (d.sel.annots.length ? api.updateAnnots(d.info.id, d.sel.page, d.sel.annots, { style }) : null), true);
     if (a) {
-      out[0] = h('h3', null, as.length > 1 ? `${as.length} comments` : KIND[a.type]?.[0] ?? 'Comment');
-      if (as.every((q) => q.editable)) {
+      out[0] = h('h3', null, as.length > 1 ? `${as.length} comments` : a.free?.tip ? 'Callout' : KIND[a.type]?.[0] ?? 'Comment');
+      if (as.every((q) => q.free)) {
+        const f = a.free!, free = (x: Partial<Free>) => void edit(async (d) => (d.sel.annots.length ? api.updateAnnots(d.info.id, d.sel.page, d.sel.annots, { free: x }) : null), true);
+        out.push(h4('Text'), ...boxControls(f, free), h4('Frame'), row(color('Line', a.width ? a.color : null, (v) => up(v ? { color: v, width: a.width || 1 } : { width: 0 }), true), color('Fill', a.fill, (v) => up({ fill: v }), true)),
+          row(number('Width', a.width, (n) => up({ width: n }), { min: 0, step: 0.5 }), opacity(a.alpha, (n) => up({ alpha: n }))), ...(as.length === 1 ? [row(h('button', { type: 'button', class: 'b', onclick: () => cmd('editBox') }, 'Edit text'))] : []));
+      } else if (as.every((q) => q.editable)) {
         out.push(h4('Appearance'), row(color('Color', a.color, (v) => up({ color: v })), opacity(a.alpha, (n) => up({ alpha: n }))));
         if (/^(Square|Circle|Line|Ink)$/.test(a.type)) out.push(row(number('Width', a.width, (n) => up({ width: n }), { min: 0, step: 0.5 }), /^(Square|Circle)$/.test(a.type) ? color('Fill', a.fill, (v) => up({ fill: v }), true) : null));
       }
-      if (as.length === 1) {
+      if (as.length === 1 && !a.free) {
         const ta = h('textarea', { id: 'note', placeholder: 'Write a comment', 'aria-label': 'Comment text', value: a.text });
         ta.addEventListener('keydown', (e) => { if (!e.ctrlKey && !e.metaKey) e.stopPropagation(); });
         ta.addEventListener('change', () => void edit(() => api.updateAnnots(t.info.id, page, [a.id], { text: ta.value }), true));
@@ -182,7 +192,7 @@ const drawProps = () => {
   redraw(props, ...(out ?? []));
 };
 on(['sel', 'tool', 'text', 'content', 'page', 'doc', 'tabs'], drawProps);
-onNote((id) => { const t = app.cur, c = t && cached(t, t.sel.page); if (c && !t!.sel.annots.includes(id)) { t!.sel = { page: t!.sel.page, items: [], annots: [id] }; } emit('sel'); let n = 0; const go = () => { const e = document.getElementById('note') as HTMLTextAreaElement | null; if (e) e.focus(); else if (n++ < 20) setTimeout(go, 50); }; setTimeout(go, 60); });
+onNote((id) => { const t = app.cur, c = t && cached(t, t.sel.page); if (c && !t!.sel.annots.includes(id)) { t!.sel = { page: t!.sel.page, items: [], annots: [id] }; } emit('sel'); if (c?.annots.find((a) => a.id === id)?.free) { void cmd('editBox'); return; } let n = 0; const go = () => { const e = document.getElementById('note') as HTMLTextAreaElement | null; if (e) e.focus(); else if (n++ < 20) setTimeout(go, 50); }; setTimeout(go, 60); });
 
 // ---- lower dock: objects, layers, comments
 let tab: 'objects' | 'layers' | 'comments' = 'objects';
@@ -264,7 +274,7 @@ const drawComments = async (t: Tab) => {
   if (tab !== 'comments' || app.cur !== t) return;
   panel.onscroll = null;
   const rows = all.flatMap(({ page, annots }) => annots.map((a) => h('button', { type: 'button', class: `cm${t.sel.annots.includes(a.id) ? ' on' : ''}`, onclick: async () => { await endText(); if (app.tool !== 'select') setTool('select'); goPage(page); await getContent(t, page); t.sel = { page, items: [], annots: [a.id] }; reveal(page, a.box); emit('sel'); } },
-    h('b', null, h('i', { style: `background:${hex(a.color)}` }), KIND[a.type]?.[0] ?? a.type), h('small', null, [`Page ${page + 1}`, a.author, when(a.date)].filter(Boolean).join(', ')), a.text ? h('p', null, a.text) : null)));
+    h('b', null, h('i', { style: `background:${hex(a.color)}` }), a.free?.tip ? 'Callout' : KIND[a.type]?.[0] ?? a.type), h('small', null, [`Page ${page + 1}`, a.author, when(a.date)].filter(Boolean).join(', ')), a.text ? h('p', null, a.text) : null)));
   panel.replaceChildren(...(rows.length ? rows : [h('p', { class: 'empty' }, 'No comments yet. Use the highlighter, sticky note or drawing tools to add some.')]));
 };
 const drawPanel = () => {
@@ -363,7 +373,7 @@ export const pageKeys = (e: KeyboardEvent) => {
 list.addEventListener('keydown', pageKeys);
 
 // ---- tools
-const TOOLS: ([Tool, string, string, string] | null)[] = [['select', 'select', 'Select', 'V'], ['text', 'text', 'Text', 'T'], ['read', 'read', 'Select text to copy or mark', 'X'], ['hand', 'hand', 'Hand', 'H'], null, ['rect', 'rect', 'Rectangle', 'R'], ['ellipse', 'ellipse', 'Ellipse', 'O'], ['line', 'line', 'Line', 'L'], ['arrow', 'arrow', 'Arrow', 'A'], ['ink', 'ink', 'Pen', 'P'], null, ['highlight', 'highlight', 'Highlight', 'K'], ['underline', 'underline', 'Underline', 'U'], ['strike', 'strike', 'Strikethrough', 'S'], ['note', 'note', 'Sticky note', 'N'], null, ['redact', 'redact', 'Mark for redaction', 'M'], ['sign', 'sign', 'Signature', 'G']];
+const TOOLS: ([Tool, string, string, string] | null)[] = [['select', 'select', 'Select', 'V'], ['text', 'text', 'Text', 'T'], ['read', 'read', 'Select text to copy or mark', 'X'], ['hand', 'hand', 'Hand', 'H'], null, ['rect', 'rect', 'Rectangle', 'R'], ['ellipse', 'ellipse', 'Ellipse', 'O'], ['line', 'line', 'Line', 'L'], ['arrow', 'arrow', 'Arrow', 'A'], ['ink', 'ink', 'Pen', 'P'], null, ['highlight', 'highlight', 'Highlight', 'K'], ['underline', 'underline', 'Underline', 'U'], ['strike', 'strike', 'Strikethrough', 'S'], ['note', 'note', 'Sticky note', 'N'], ['freetext', 'freetext', 'Text box comment', 'B'], ['callout', 'callout', 'Callout', 'Q'], ['stamp', 'stamp', 'Stamp', 'D'], null, ['redact', 'redact', 'Mark for redaction', 'M'], ['sign', 'sign', 'Signature', 'G']];
 export const toolKeys = new Map(TOOLS.filter((x): x is NonNullable<typeof x> => !!x).map((x) => [x[3].toLowerCase(), x[0]]).concat([['c', 'crop']]) as [string, Tool][]);
 const drawTools = () => $('#tools').replaceChildren(...TOOLS.map((x) => x ? btn(x[1], `${x[2]} (${x[3]})`, () => setTool(x[0]), { class: app.tool === x[0] ? 'ib on' : 'ib', 'aria-pressed': String(app.tool === x[0]), disabled: !app.cur }) : h('hr')),
   btn('image', 'Add image (I)', () => cmd('addImage'), { disabled: !app.cur }), btn('crop', 'Crop image or page (C)', () => setTool('crop'), { class: app.tool === 'crop' ? 'ib on' : 'ib', disabled: !app.cur }));

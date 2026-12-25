@@ -6,6 +6,7 @@ import { Doc, Name, PStr, Ref, ser, Stream, toLatin1, type Obj } from '../src/co
 import type { Engine, ItemInfo } from '../src/core/engine';
 import { decodeStream } from '../src/core/filters';
 import { allFaces, FAMILY_LIST, faceKey, likeName } from '../src/core/families';
+import type { Free } from '../src/core/freetext';
 import { TTF } from '../src/core/fonts';
 import { apply, inv, turn, within } from '../src/core/geom';
 import { diff, makeEngine } from './node-engine';
@@ -611,10 +612,10 @@ test('text that is pasted or moved stays apart from the text it lands beside', a
 test('stamps turn with their picture and notes keep their shape', async () => {
   const e = await makeEngine();
   const { id } = e.open(pdf({ page: '/Annots[5 0 R]', more: ['<</Type/Annot/Subtype/Stamp/Rect[200 400 400 440]/F 4/AP<</N 6 0 R>>>>', stream('/Type/XObject/Subtype/Form/BBox[0 0 200 40]', '1 0 0 rg 0 0 100 40 re f 0 0 1 rg 100 0 100 40 re f')] }));
-  e.updateAnnots(id, 0, [e.content(id, 0).annots[0].id], { T: turn(Math.PI / 2, 300, 420) });
+  await e.updateAnnots(id, 0, [e.content(id, 0).annots[0].id], { T: turn(Math.PI / 2, 300, 420) });
   expect([px(e, id, 0, 300, 330), px(e, id, 0, 300, 510)]).toEqual([[255, 0, 0], [0, 0, 255]]);
-  const n = e.addAnnot(id, 0, { type: 'Text', geo: [[100, 100, 120, 120]], color: [1, 1, 0], fill: null, width: 1, alpha: 1 }).annot!;
-  e.updateAnnots(id, 0, [n], { T: turn(Math.PI / 2, 110, 110) });
+  const n = (await e.addAnnot(id, 0, { type: 'Text', geo: [[100, 100, 120, 120]], color: [1, 1, 0], fill: null, width: 1, alpha: 1 })).annot!;
+  await e.updateAnnots(id, 0, [n], { T: turn(Math.PI / 2, 110, 110) });
   e.content(id, 0).annots[1].box.forEach((v, i) => expect(v).toBeCloseTo([100, 100, 120, 120][i], 3));
 });
 
@@ -626,11 +627,11 @@ test('marks from other programs keep their look', async () => {
     mark('/Subtype/Highlight/Rect[300 680 400 720]/QuadPoints[300 680 400 680 400 720 300 720]'),
     mark('/Subtype/Square/Rect[100 300 200 400]/BE<</S/C/I 1>>/AP<</N 8 0 R>>'), stream('/Type/XObject/Subtype/Form/BBox[0 0 100 100]', '1 0 0 rg 40 40 20 20 re f')] }));
   const [line, light, cloud] = e.content(id, 0).annots;
-  e.updateAnnots(id, 0, [line.id, light.id], { style: { color: [0, 0, 1] } });
+  await e.updateAnnots(id, 0, [line.id, light.id], { style: { color: [0, 0, 1] } });
   expect(px(e, id, 0, 150, 684)[0]).toBeLessThan(200);
   expect([px(e, id, 0, 310, 700), px(e, id, 0, 390, 700)]).toEqual([[0, 0, 255], [0, 0, 255]]);
   expect(cloud.editable).toBe(false);
-  e.updateAnnots(id, 0, [cloud.id], { T: [1, 0, 0, 1, 50, 0] });
+  await e.updateAnnots(id, 0, [cloud.id], { T: [1, 0, 0, 1, 50, 0] });
   expect([px(e, id, 0, 200, 350), px(e, id, 0, 151, 350)]).toEqual([[255, 0, 0], [255, 255, 255]]);
 });
 
@@ -1059,7 +1060,7 @@ let edge = 2e-4;
 const same = async (e: Engine, bytes: Uint8Array, ...boxes: number[][]) => {
   const a = e.open(bytes.slice()).id, b = e.open(bytes.slice()).id;
   for (const [x0, y0, x1, y1] of boxes) e.addShape(a, 0, shape(0, { geo: [x0 - 0.2, y0 - 0.2, x1 + 0.2, y1 + 0.2], fill: [0, 0, 0], width: 0, alpha: 1 }));
-  mark(e, b, ...boxes); await e.redact(b);
+  await mark(e, b, ...boxes); await e.redact(b);
   const out = e.save(b), c = e.open(out).id;
   expect(diff(e.render(a, 0, REG).data, e.render(b, 0, REG).data)).toBeLessThan(edge);
   expect(diff(e.render(b, 0, REG).data, e.render(c, 0, REG).data)).toBe(0);
@@ -1084,7 +1085,7 @@ test('redaction reaches into groups, turned pages of text and our own text', asy
   const { id } = e.create(612, 792);
   await addText(e, id, 0, 'Keep this. Remove that. Keep the rest.');
   const all = e.find(id, 0, { text: 'Remove that' })[0][0];
-  mark(e, id, [all[4], all[5], all[2], all[3]]);
+  await mark(e, id, [all[4], all[5], all[2], all[3]]);
   await e.redact(id);
   const j = e.open(e.save(id)).id;
   expect(words(e, j, 0).filter(Boolean).join(' ').replace(/\s+/g, ' ')).toBe('Keep this. . Keep the rest.');
@@ -1123,9 +1124,9 @@ test('redaction takes comments, links and answers in forms with it', async () =>
   const e = await makeEngine(), { id } = e.open(formFile());
   const f = e.fields(id, e.info(id).pages[0].id).fields, t = f.find((x) => x.kind === 'text')!;
   await e.fillField(id, t.id, 'Top secret');
-  e.addAnnot(id, 0, { type: 'Text', color: [1, 1, 0], fill: null, width: 1, alpha: 1, geo: [[t.box[0] + 5, t.box[1], t.box[0] + 25, t.box[1] + 20]], text: 'Private note' });
+  await e.addAnnot(id, 0, { type: 'Text', color: [1, 1, 0], fill: null, width: 1, alpha: 1, geo: [[t.box[0] + 5, t.box[1], t.box[0] + 25, t.box[1] + 20]], text: 'Private note' });
   expect(e.info(id).marks).toBe(0);
-  mark(e, id, t.box);
+  await mark(e, id, t.box);
   expect(e.info(id).marks).toBe(1);
   expect((await e.redact(id, true)).info.marks).toBe(0);
   const s = inside(e.save(id));
@@ -1145,7 +1146,7 @@ test('redaction gets at pictures in patterns, inline colors and annotations, and
   const l = await same(e, pdf({ page: '/Annots[<</Type/Annot/Subtype/Link/Border[0 0 0]/Rect[100 100 200 120]/A<</S/URI/URI(http://secret.example)>>>>]' }), [90, 90, 210, 130]);
   expect(inside(l.out)).not.toMatch(/secret/);
   const { id } = e.open(pdf({ content: 'BT /F9 20 Tf 100 700 Td (Hidden) Tj ET' }));
-  mark(e, id, [90, 690, 300, 720]);
+  await mark(e, id, [90, 690, 300, 720]);
   await expect(e.redact(id)).rejects.toThrow(/Page 1 has text in a font/);
   expect(e.info(id).marks).toBe(1);
 });
@@ -1244,7 +1245,7 @@ test('lines objects up and spaces them, as seen on a turned page too', async () 
   const t = e.open(pdf({ content: c, page: '/Rotate 90' })).id;
   e.align(t, 0, [0, 1, 2], [], 'left', false); // left on screen is the bottom of the page
   expect(boxes(t).map((b) => b[1])).toEqual([100, 100, 100]);
-  const a = e.addAnnot(id, 0, { type: 'Square', geo: [[10, 10, 50, 50]], color: [1, 0, 0], fill: null, width: 1, alpha: 1 }).annot!, v = e.version(id);
+  const a = (await e.addAnnot(id, 0, { type: 'Square', geo: [[10, 10, 50, 50]], color: [1, 0, 0], fill: null, width: 1, alpha: 1 })).annot!, v = e.version(id);
   e.align(id, 0, [0], [a], 'right', true);
   expect(e.content(id, 0).annots[0].box[2]).toBeCloseTo(612, 0);
   expect(e.version(id)).toBe(v + 1);
@@ -1358,4 +1359,57 @@ test('a smaller copy never makes a picture larger, and keeps sharp masks', async
   const m = e.open(pdf({ content: 'q 30 0 0 10 50 50 cm /I Do Q', res: '/XObject<</I 5 0 R>>', more: [`<</Type/XObject/Subtype/Image/Width 300/Height 100/BitsPerComponent 8/ColorSpace/DeviceRGB/SMask 6 0 R/Length ${raw.length}>>\nstream\n${raw}\nendstream`, `<</Type/XObject/Subtype/Image/Width 300/Height 100/BitsPerComponent 1/ColorSpace/DeviceGray/Length ${bits.length}>>\nstream\n${bits}\nendstream`] })).id;
   const b = await run(m), d = new Doc(b.bytes), ims = Array.from({ length: d.size }, (_, i) => d.get(new Ref(i))).filter((x): x is Stream => x instanceof Stream && d.name(x.dict.get('Subtype')) === 'Image');
   expect(ims.map((x) => [d.num(x.dict.get('Width')), d.num(x.dict.get('BitsPerComponent'))]).sort((x, y) => x[0] - y[0])).toEqual([[42, 8], [300, 1]]);
+});
+
+const free = (o: Partial<Free> = {}): Free => ({ family: 'arimo', bold: false, italic: false, size: 12, ink: [0, 0, 1], align: 0, m: [1, 0, 0, 1, 100, 700], w: 150, h: 20, tip: null, ...o });
+const boxy = (o: Partial<Free> = {}) => ({ type: 'FreeText' as const, geo: [], color: [1, 0, 0] as [number, number, number], fill: [1, 1, 0.8] as [number, number, number], width: 1, alpha: 1, author: 'Me', free: free(o) });
+test('text boxes grow with their text and keep what they are', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({}));
+  const n = (await e.addAnnot(id, 0, { ...boxy(), text: 'A comment that is long enough to need more than a single line of text' })).annot!, get = (d = id) => e.content(d, 0).annots[0];
+  let a = get();
+  expect(a).toMatchObject({ id: n, type: 'FreeText', editable: true, color: [1, 0, 0], fill: [1, 1, 0.8], width: 1 });
+  expect(a.free!.h).toBeGreaterThan(45); expect(a.box[3]).toBeCloseTo(700); expect(a.box[0]).toBeCloseTo(100);
+  const dark = (d: number, b: number[]) => { const v = e.render(d, 0, REG).data; let c = 0; for (let y = Math.floor(792 - b[3]); y < 792 - b[1]; y++) for (let x = Math.floor(b[0]); x < b[2]; x++) if (v[(y * 612 + x) * 4] < 110 && v[(y * 612 + x) * 4 + 2] > 150) c++; return c; };
+  expect(dark(id, a.box)).toBeGreaterThan(100);
+  // Moving leaves its picture alone. Resizing wraps the text anew.
+  await e.updateAnnots(id, 0, [n], { T: [1, 0, 0, 1, 20, -30] });
+  a = get(); expect(a.box[0]).toBeCloseTo(120); expect(a.box[3]).toBeCloseTo(670); expect(dark(id, a.box)).toBeGreaterThan(100);
+  const tall = a.free!.h;
+  await e.updateAnnots(id, 0, [n], { T: [2, 0, 0, 1, -120, 0] });
+  a = get(); expect(a.free!.w).toBeCloseTo(300); expect(a.free!.size).toBe(12); expect(a.box[0]).toBeCloseTo(120); expect(a.free!.h).toBeCloseTo(tall);
+  await e.updateAnnots(id, 0, [n], { free: { size: 20, bold: true, ink: [0, 0, 0.9], align: 1 } });
+  await e.updateAnnots(id, 0, [n], { style: { fill: null, width: 0 }, text: 'Short' });
+  const m = e.open(e.save(id)).id;
+  a = get(m); expect(a.text).toBe('Short'); expect(a.fill).toBe(null); expect(a.width).toBe(0); expect(a.color).toEqual([1, 0, 0]); expect(a.free).toMatchObject({ family: 'arimo', bold: true, size: 20, align: 1, ink: [0, 0, 0.9] });
+  expect(dark(m, a.box)).toBeGreaterThan(100);
+  // Upright on a turned page, and turned with everything else.
+  e.rotatePages(m, [0], 90); await e.updateAnnots(m, 0, [a.id], { T: turn(Math.PI / 2, 300, 300) });
+  const b = get(m); expect(b.box[2] - b.box[0]).toBeCloseTo(a.box[3] - a.box[1]); expect(Math.atan2(b.free!.m[1], b.free!.m[0])).toBeCloseTo(Math.PI / 2);
+});
+test('callouts point at something', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({})), n = (await e.addAnnot(id, 0, { ...boxy({ tip: [300, 500] }), text: 'Look' })).annot!, get = () => e.content(id, 0).annots[0];
+  const red = (x: number, y: number) => { const v = e.render(id, 0, REG).data; let c = 0; for (let j = -6; j < 7; j++) for (let i = -6; i < 7; i++) { const p = ((792 - y + j) * 612 + x + i) * 4; if (v[p] > 150 && v[p + 1] < 120) c++; } return c; };
+  expect(get().free!.tip).toEqual([300, 500]); expect(red(300, 500)).toBeGreaterThan(5);
+  await e.updateAnnots(id, 0, [n], { T: [1, 0, 0, 1, 10, 10] }); expect(get().free!.tip).toEqual([310, 510]); expect(red(310, 510)).toBeGreaterThan(5);
+  await e.updateAnnots(id, 0, [n], { T: [1.5, 0, 0, 1, -55, 0] }); expect(get().free!.tip).toEqual([310, 510]);
+  await e.updateAnnots(id, 0, [n], { free: { tip: [50, 400] } }); expect(red(50, 400)).toBeGreaterThan(5); expect(red(310, 510)).toBe(0);
+});
+test('text boxes of other programs can be changed', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ page: '/Annots[5 0 R]', more: ['<</Type/Annot/Subtype/FreeText/Rect[100 100 300 160]/RD[10 5 10 5]/DA(0 0 1 rg /Helv 14 Tf)/Q 2/C[1 1 0]/Contents(Hello)/P 3 0 R>>'] }));
+  const a = e.content(id, 0).annots[0];
+  expect(a.box).toEqual([110, 105, 290, 155]); expect(a.free).toMatchObject({ size: 14, ink: [0, 0, 1], align: 2 }); expect(a.fill).toEqual([1, 1, 0]);
+  await e.updateAnnots(id, 0, [a.id], { text: 'Hello again' });
+  const b = e.content(id, 0).annots[0];
+  expect(b.box.map(Math.round)).toEqual([110, 105, 290, 155]); expect(b.text).toBe('Hello again');
+});
+test('stamps are put on upright and can be stretched', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ page: '/Rotate 90' })), get = () => e.content(id, 0).annots[0];
+  await e.addStamp(id, 0, { text: 'APPROVED', sub: 'Me, today', color: [0, 0.5, 0], at: [300, 400], ang: Math.PI / 2, height: 40 }, 'Me');
+  const a = get(), [w, h] = [a.box[2] - a.box[0], a.box[3] - a.box[1]];
+  expect(a.type).toBe('Stamp'); expect(w).toBeCloseTo(40); expect(h).toBeGreaterThan(80); expect((a.box[0] + a.box[2]) / 2).toBeCloseTo(300);
+  await e.updateAnnots(id, 0, [a.id], { T: [2, 0, 0, 2, -a.box[0], -a.box[1]] });
+  expect(get().box[2] - get().box[0]).toBeCloseTo(80);
+  await e.addStamp(id, 0, { text: 'Image', color: [0, 0, 0], at: [100, 100], ang: 0, height: 50 }, '', { w: 4, h: 2, rgb: new Uint8Array(24) });
+  const i = e.content(id, 0).annots[1].box; expect(i.map(Math.round)).toEqual([50, 75, 150, 125]);
+  const v = e.render(id, 0, { ...REG, w: 792, h: 612 }).data; expect(v[(100 * 792 + 100) * 4]).toBeLessThan(40);
 });

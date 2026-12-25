@@ -245,7 +245,7 @@ const single = (t: Tab, c: PageContent) => (t.sel.items.length === 1 && !t.sel.a
 const handlesFor = (t: Tab, c: PageContent): readonly string[] => {
   if (t.sel.annots.length) {
     const a = t.sel.annots.map((i) => c.annots.find((x) => x.id === i));
-    return t.sel.items.length || a.some((x) => !x || /^(Highlight|Underline|StrikeOut|Text)$/.test(x.type) || !x.editable) ? [] : HANDLES;
+    return t.sel.items.length || a.some((x) => !x || /^(Highlight|Underline|StrikeOut|Text)$/.test(x.type) || !(x.editable || x.type === 'Stamp')) ? [] : HANDLES;
   }
   const o = single(t, c);
   // A perfectly flat line can only stretch along its length.
@@ -477,7 +477,7 @@ const resizeSel = (ev: PointerEvent, t: Tab, e: PageEl, c: PageContent, name: st
     } else {
       const wx = g[0] - a[0], wy = g[1] - a[1];
       let sx = Math.abs(wx) > 0.01 && Math.abs(g[0] - mid[0]) > 0.01 ? (p[0] - a[0]) / wx : 1, sy = Math.abs(wy) > 0.01 && Math.abs(g[1] - mid[1]) > 0.01 ? (p[1] - a[1]) / wy : 1;
-      const corner = name.length === 2, keep = corner && ((o ? o.kind !== 'path' : t.sel.items.some((i) => c.items[i].kind !== 'path')) !== m.shiftKey);
+      const corner = name.length === 2, keep = corner && ((o ? o.kind !== 'path' : t.sel.items.some((i) => c.items[i].kind !== 'path') || c.annots.some((x) => x.type === 'Stamp' && t.sel.annots.includes(x.id))) !== m.shiftKey);
       if (keep) { const f = Math.abs(sx) > Math.abs(sy) ? sx : sy; sx = sy = Math.max(0.01, f); }
       if (Math.abs(sx) < 0.01) sx = 0.01;
       if (Math.abs(sy) < 0.01) sy = 0.01;
@@ -866,7 +866,7 @@ export const setTool = (n: typeof app.tool) => {
   if (n !== app.tool) { if (crop && n !== 'crop') endCrop(); if (n !== 'text') void endText(); }
   app.tool = n; hover = null;
   const t = app.cur, wait = busy(), clear = () => { if (t) { t.sel = noSel(t.page); emit('sel'); } };
-  if (/^(rect|ellipse|line|arrow|ink|highlight|underline|strike|note|text|read|sign|redact)$/.test(n)) { if (wait) void wait.then(clear); else clear(); }
+  if (/^(rect|ellipse|line|arrow|ink|highlight|underline|strike|note|freetext|callout|stamp|text|read|sign|redact)$/.test(n)) { if (wait) void wait.then(clear); else clear(); }
   scroll.className = `scroll ${n === 'hand' ? 't-hand' : n === 'text' || n === 'read' ? 't-text' : n === 'select' ? 't-select' : 't-draw'}`;
   if (n === 'crop' && !crop) void cropSelected();
   emit('tool'); overlay();

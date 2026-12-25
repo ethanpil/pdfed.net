@@ -647,7 +647,25 @@ await go('File', 'Save a smaller copy…'); await press('Continue'); await page.
 ok('a copy is made smaller', s.name === 'Images-small.pdf' && s.bytes.length < 600000 && s.bytes.includes('DCTDecode'), `${said} ${s.bytes.length}`);
 clean('filing', errs);
 };
-const parts = { filing, stamping, placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);
+const noting = async () => {
+const { page, errs, idle, open, spot, dragBy, snap } = await start();
+const comments = async () => { await page.getByRole('tab', { name: 'Comments' }).click(); await idle(400); return page.locator('.cm').evaluateAll((x) => x.map((e) => `${e.querySelector('b').textContent}:${e.querySelector('p')?.textContent ?? ''}`)); };
+const ta = page.locator('textarea.boxed'), at = async (x, y) => page.mouse.click(...(await spot(x, y)));
+await open(words('Page', 700));
+await page.keyboard.press('b'); await at(100, 600); await page.keyboard.type('First line'); await page.keyboard.press('Enter'); await page.keyboard.type('Second'); await snap('38-typing');
+await at(400, 200); await idle(600); ok('a text box is typed on the page', (await comments()).join() === 'Text box:First line\nSecond', (await comments()).join());
+await page.keyboard.press('b'); await at(100, 300); await at(400, 100); await idle(400); ok('an empty one leaves nothing', (await comments()).length === 1);
+await page.keyboard.press('q'); await dragBy(await spot(300, 400), await spot(420, 480)); await page.keyboard.type('Look here'); await page.keyboard.press('Escape'); await idle(600); await snap('39-callout');
+ok('a callout points at what was pressed', (await comments()).some((c) => c === 'Callout:Look here') && (await page.locator('[data-tip]').count()) === 1);
+await dragBy(await spot(300, 400), await spot(250, 350)); await idle(600); const tip = await page.locator('[data-tip]').boundingBox(), want = await spot(250, 350); ok('its end can be moved', Math.hypot(tip.x + tip.width / 2 - want[0], tip.y + tip.height / 2 - want[1]) < 3);
+await page.locator('#props').getByLabel('Size').fill('18'); await page.keyboard.press('Enter'); await idle(500); await page.locator('#props').getByRole('button', { name: 'Edit text' }).click(); ok('it can be changed', (await ta.inputValue()) === 'Look here' && Math.abs(parseFloat(await ta.evaluate((e) => getComputedStyle(e).fontSize)) - 18 * (await page.locator('.pg canvas').first().evaluate(() => 1)) * (await page.evaluate(() => document.querySelector('.page')?.getBoundingClientRect().width / 612 || 0))) < 0.6, await ta.evaluate((e) => getComputedStyle(e).fontSize));
+await page.keyboard.press('End'); await page.keyboard.type('!'); await page.keyboard.press('Control+s'); await idle(900); ok('saving includes what is being typed', (await comments()).includes('Callout:Look here!'), (await comments()).join());
+await page.keyboard.press('v'); await page.keyboard.press('d'); await page.getByRole('button', { name: 'CONFIDENTIAL' }).click(); await page.getByLabel('Add name and date').check(); await snap('40-stamps'); await at(300, 250); await idle(700); await snap('41-stamped');
+ok('a stamp goes where it is put', (await comments()).some((c) => c.startsWith('Stamp:CONFIDENTIAL')), (await comments()).join());
+await page.keyboard.press('d'); await page.getByLabel('Words on the stamp').fill('TOP SECRET'); await page.getByRole('button', { name: 'Add', exact: true }).click(); await page.reload(); await idle(800); ok('own stamps are remembered', (await page.evaluate(() => localStorage.getItem('stamps'))).includes('TOP SECRET'));
+clean('noting', errs);
+};
+const parts = { noting, filing, stamping, placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);
 if (odd.length) { console.log(`There is no part called ${odd}`); process.exit(1); }
 await Promise.all(Object.entries(parts).filter(([n]) => only.includes(n)).map(async ([n, f]) => { const t = Date.now(); await f().catch((e) => ok('ran to the end', false, e.stack)); if (process.env.TIMES) console.log(`ok ${n} took ${Math.round((Date.now() - t) / 1000)}s`); }));
 await browser.close(); console.log(`${good} checks passed, ${bad} failed`); process.exit(bad ? 1 : 0);

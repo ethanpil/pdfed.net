@@ -232,3 +232,9 @@ input.ff::selection,textarea.ff::selection{background:#2f8cff55}
 .sig>button:first-child{flex:1;min-width:0;display:grid;place-items:center;height:54px;padding:4px 8px;background:#fff;border:2px solid transparent;overflow:hidden;font-size:24px;white-space:nowrap}
 .sig>.on{border-color:var(--acc)}
 .sig svg:not(.ic),.sig img{max-width:100%;max-height:42px;object-fit:contain}
+.boxed{position:absolute;z-index:4;margin:0;border:0;outline:1.5px solid;outline-offset:0;resize:none;overflow:hidden;line-height:1.2;transform-origin:0 0;border-radius:0;white-space:pre-wrap;overflow-wrap:break-word;cursor:text;user-select:text}
+.lead{fill:none;stroke-width:1.5;pointer-events:none;vector-effect:non-scaling-stroke}
+.stamps{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:6px 0 8px}
+.stp{background:#fff;border:2px solid;border-radius:6px;font-weight:700;font-size:11px;padding:6px 4px;min-height:30px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stp.on{outline:2px solid var(--sel);outline-offset:1px}
+.own{display:flex;gap:4px;margin-bottom:6px}.own .stp{flex:1;min-width:0}
