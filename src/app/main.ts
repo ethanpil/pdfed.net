@@ -99,6 +99,24 @@ const save = async (as = false) => {
     emit('tabs', 'doc'); toast(hd ? `Saved ${t.name}` : `Downloaded ${t.name}`);
   } catch (e) { toast(`Couldn’t save: ${(e as Error).message}`, 'error'); }
 };
+/** Saves the selected image as a file of its own. */
+const exportImage = async () => {
+  const t = app.cur, w = window as unknown as Picker;
+  if (!t || !(await settled(t, () => t.sel.page)) || app.cur !== t) return;
+  const one = oneItem('image'), { page, items: [i] } = t.sel, { id } = t.info;
+  if (!one) return;
+  try {
+    const at = await api.version(id), type = await api.pictureType(id, page, i), mime = type === 'jpg' ? 'image/jpeg' : 'image/png', name = `${t.name.replace(/\.pdf$/i, '')} image.${type}`;
+    let hd: FileSystemFileHandle | undefined;
+    // The dialog comes first, as browsers only allow it right after a click.
+    if (w.showSaveFilePicker) { try { hd = await w.showSaveFilePicker({ suggestedName: name, types: [{ description: type === 'jpg' ? 'JPEG image' : 'PNG image', accept: { [mime]: type === 'jpg' ? ['.jpg', '.jpeg'] : ['.png'] } }] }); } catch (e) { if ((e as Error).name === 'AbortError') return; } }
+    toast('Exporting…');
+    if ((await api.version(id)) !== at) throw new Error('the page has changed meanwhile. Please try again.');
+    const blob = new Blob([(await api.pictureFile(id, page, i)).bytes as BlobPart], { type: mime });
+    if (hd) { const o = await hd.createWritable(); await o.write(blob); await o.close(); } else download(blob, name);
+    toast(`${hd ? 'Saved' : 'Downloaded'} ${hd?.name ?? name}${one.clipped ? '. It includes the parts that were cropped away.' : ''}`);
+  } catch (e) { toast(`Couldn’t export the image: ${(e as Error).message}`, 'error'); }
+};
 const closing = new Set<Tab>();
 const closeTab = async (t: Tab) => {
   // Closing can wait on edits or a dialog; a second click meanwhile must not close another tab.
@@ -289,6 +307,7 @@ register({
   hide: () => setShown(false), show: () => setShown(true), showAll,
   duplicate: () => { const t = app.cur; showSel(); if (t?.sel.items.length) void edit(async (d) => { await api.copy(d.info.id, t.sel.page, t.sel.items); return api.paste(d.info.id, t.sel.page); }); },
   replaceImage: async () => { const t = app.cur; if (!t?.sel.items.length) return; const [f] = await pickFiles(IMG); if (f) try { const im = await readImage(f); void edit(async () => { const { page, items: [i] } = t.sel; return i === undefined ? null : api.addImage(t.info.id, page, im, [1, 0, 0, 1, 0, 0], i); }, false, t); } catch (e) { toast((e as Error).message, 'error'); } },
+  exportImage: () => void exportImage(),
   resetCrop: () => void edit(async (d) => ((await ready(d)) ? api.cropItem(d.info.id, d.sel.page, d.sel.items[0], null) : null)),
   group: () => void edit(async (d) => (d.sel.items.length > 1 ? api.group(d.info.id, d.sel.page, d.sel.items) : null)),
   ungroup: () => void edit(async (d) => ((await ready(d, 'form')) ? api.ungroup(d.info.id, d.sel.page, d.sel.items[0]) : null)),
@@ -435,7 +454,7 @@ on(['doc'], () => findBar?.again());
 
 // ---- menus
 const objectMenu = (): MenuItem[] => { const t = app.cur, off = !t?.sel.items.length, any = !sel(), k = oneItem()?.kind; return [
-  ...(k === 'text' ? [{ label: 'Edit text', run: () => cmd('editText') }, '-' as const] : []), ...(k === 'image' ? [{ label: 'Crop image', run: cropSelected }, { label: 'Replace image…', run: () => cmd('replaceImage') }, { label: 'Reset crop', run: () => cmd('resetCrop'), off: !oneItem()?.clipped }, '-' as const] : []), ...((t?.sel.items.length ?? 0) > 1 ? [{ label: 'Group', key: `${C}G`, run: () => cmd('group') }, '-' as const] : k === 'form' ? [{ label: 'Split group', key: `${C}${S}G`, run: () => cmd('ungroup') }, '-' as const] : []),
+  ...(k === 'text' ? [{ label: 'Edit text', run: () => cmd('editText') }, '-' as const] : []), ...(k === 'image' ? [{ label: 'Crop image', run: cropSelected }, { label: 'Replace image…', run: () => cmd('replaceImage') }, { label: 'Export this image…', run: () => cmd('exportImage') }, { label: 'Reset crop', run: () => cmd('resetCrop'), off: !oneItem()?.clipped }, '-' as const] : []), ...((t?.sel.items.length ?? 0) > 1 ? [{ label: 'Group', key: `${C}G`, run: () => cmd('group') }, '-' as const] : k === 'form' ? [{ label: 'Split group', key: `${C}${S}G`, run: () => cmd('ungroup') }, '-' as const] : []),
   { label: 'Bring to front', key: `${S}${C}]`, run: () => arrange('front'), off }, { label: 'Bring forward', key: `${C}]`, run: () => arrange('forward'), off }, { label: 'Send backward', key: `${C}[`, run: () => arrange('backward'), off }, { label: 'Send to back', key: `${S}${C}[`, run: () => arrange('back'), off }, '-',
   { label: 'Rotate right 90°', run: () => rot(1), off: any }, { label: 'Rotate left 90°', run: () => rot(-1), off: any }, '-',
   allOff() ? { label: 'Show', run: () => setShown(true) } : { label: 'Hide', key: `${C}3`, run: () => setShown(false), off }, { label: 'Show all on this page', key: `${C}${A}3`, run: showAll, off: !t }, '-',
@@ -507,7 +526,8 @@ const drawStatus = () => {
 const HINT: Record<Tool, string> = { freetext: 'Click or drag where the text box should go, then type.', callout: 'Press on what you want to point at, drag to where the text should be, then type.', stamp: 'Pick a stamp on the right, then click where it should go.', redact: 'Drag across what should be removed. Nothing is removed until you apply it.', sign: 'Pick a signature on the right, then click where it should go.', read: 'Drag across text to select it, then copy or mark it.', select: 'Click to select. Drag to move. Double-click text to edit it, or an image to crop it.', text: 'Click text to edit it, or click an empty spot to add text.', hand: 'Drag to move around the page.', rect: 'Drag to draw a box. Hold Shift for a square.', ellipse: 'Drag to draw. Hold Shift for a circle.', line: 'Drag to draw. Hold Shift for straight angles.', arrow: 'Drag from the tail to the tip.', ink: 'Drag to draw freehand.', highlight: 'Drag across text to highlight it.', underline: 'Drag across text to underline it.', strike: 'Drag across text to strike it out.', note: 'Click where the note should go.', crop: 'Drag the handles, then choose Crop.' };
 on(['page', 'zoom', 'tabs', 'tool', 'doc'], drawStatus);
 
-$('#welcome').append(h('div', { class: 'wel' }, h('h1', null, 'Edit any PDF, right here in your browser'), h('p', null, 'Change text, move objects, swap images, draw, comment and rearrange pages. Files are opened on this computer and never uploaded.'),
+$('#welcome').append(h('div', { class: 'wel' }, h('h1', null, 'Edit any PDF, right here in your browser'), h('p', null, 'Nothing is ever sent to a remote server. Change text, move objects, swap images, draw, comment, rearrange pages and a lot more!'),
+  h('a', { class: 'src', href: 'https://github.com/ethanpil/pdfed.net', target: '_blank', rel: 'noopener noreferrer' }, icon('github'), 'PDFed on GitHub'),
   h('button', { type: 'button', class: 'zone', onclick: open }, icon('open'), h('b', null, 'Open a PDF'), h('span', null, 'or drop one anywhere on this window')), h('div', { class: 'alt' }, h('button', { type: 'button', class: 'b', onclick: () => fromImages() }, 'PDF from images'), h('button', { type: 'button', class: 'b', onclick: newDoc }, 'New blank document'), h('button', { type: 'button', class: 'b', onclick: async () => { try { const r = await fetch('./sample.pdf'); if (!r.ok) throw new Error(); await openFile(new File([await r.blob()], 'Sample.pdf', { type: 'application/pdf' }), undefined, false); } catch { toast('The sample couldn’t be loaded.', 'error'); } } }, 'Try the sample')),
   startKeep({ file: openFile, draft: async (b, d, pw) => {
     await endText();

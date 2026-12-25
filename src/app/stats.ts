@@ -1,5 +1,6 @@
 // The middle of the status bar: what is known of the open file, and how much
 // memory all of it takes.
+import { IDENT } from '../core/geom';
 import { app, cached, on } from './app';
 import { h } from './dom';
 import { weigh } from './files';
@@ -22,7 +23,7 @@ const used = () => {
 const picked = (): string | null => {
   const t = app.cur, c = t && cached(t, t.sel.page), n = t ? t.sel.items.length + t.sel.annots.length : 0;
   if (!t || !c || !n || text) return null;
-  const f = selFrame(t, c), side = f && !c.items[t.sel.items[0]]?.F && t.info.pages[t.sel.page].rot % 180;
+  const f = selFrame(t, c), side = f?.F === IDENT && t.info.pages[t.sel.page].rot % 180;
   if (!f) return null;
   const [w, q] = [f.b[2] - f.b[0], f.b[3] - f.b[1]].map(Math.round), what = n > 1 ? `${n} objects` : t.sel.annots.length ? 'Comment' : KIND[c.items[t.sel.items[0]]?.kind] ?? 'Object';
   return `${what} ${side ? `${q} × ${w}` : `${w} × ${q}`} pt`;
@@ -32,7 +33,7 @@ const item = (cls: string, label: string, v: string, tip: string) => h('span', {
 export const drawStats = () => {
   const t = app.cur;
   if (!t) { stats.replaceChildren(); return; }
-  const m = used(), [w, q] = pageSize(t, Math.min(t.page, t.info.pages.length - 1)), sel = picked();
+  const m = used(), i = Math.min(t.page, t.info.pages.length - 1), [w, q] = pageSize(t, i).map((v) => v * t.info.pages[i].unit), sel = picked();
   stats.replaceChildren(
     item('s1', 'File:', t.size ? weigh(t.size) : 'not saved yet', t.size ? `Size of ${t.name}${t.info.dirty ? ' when it was last saved' : ''}` : 'This document has no file yet'),
     ...(m ? [item('s2', 'Mem:', weigh(m.all), m.tip)] : []),

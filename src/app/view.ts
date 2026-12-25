@@ -1,7 +1,7 @@
 import type { AnnotSpec } from '../core/annots';
 import type { Bitmap, ItemInfo, PageContent, Region, TextOp, TextState, TextStyle } from '../core/engine';
 import { apply, boxMat, fromView, graphemes, IDENT, inv, mul, quads, toView, turn, union, viewPt, within, type Box, type Mat } from '../core/geom';
-import { app, busy, cached, edit, emit, getContent, noSel, on, pageNo, settle, settled, type Tab, type Tool, type Guide } from './app';
+import { app, busy, cached, edit, emit, getContent, noSel, on, pageNo, settle, settled, whenFonts, type Tab, type Tool, type Guide } from './app';
 import { $, btn, h, hex, s, toast } from './dom';
 import { api, renderApi } from './rpc';
 
@@ -109,6 +109,7 @@ const render = (t: Tab, e: PageEl) => {
     job.then((b) => {
       if (e.asked !== key) return;
       e.shown = key; e.asked = '';
+      whenFonts(b, () => { if (live.get(e.id) === e && app.cur === t) { e.shown = e.dshown = ''; render(t, e); } });
       if (e.hold >= p.rev) return; // a live edit is showing instead
       paint(e.base, b);
       e.hold = -1;

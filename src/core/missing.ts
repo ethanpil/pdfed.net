@@ -25,14 +25,18 @@ const fontsOn = (doc: Doc, page: Dict, res: Obj | undefined) => {
   return out;
 };
 type Given = { num: number; was: Dict; font: Dict; desc: Dict; key: string; file: Uint8Array; sub?: Name };
-/** Finds fonts for a file, or for a small copy made of a part of it, which shares `there`: the fonts that are in the file, by name. */
+/** Finds fonts for a file, or for a small copy made of a part of it, which looks in the file, `of`, too but leaves nothing there: such copies come and go. */
 export class Supply {
   private pages = new Map<number, string>();
   private done = new WeakSet<Dict>();
   private given: Given[] = [];
+  /** Fonts that nothing was found for so far, by name. */
+  private missed = new Map<string, Dict[]>();
+  /** The fonts that are in the file, by name. */
+  private there: Map<string, { doc: Doc; d: Dict }[]>;
   /** Bundled fonts that would help. */
   wants = new Set<string>();
-  constructor(private doc: Doc, readonly there = new Map<string, { doc: Doc; d: Dict }[]>()) {}
+  constructor(private doc: Doc, private of?: Supply) { this.there = of?.there ?? new Map(); }
 
   /** Looks for the fonts of a page. True if there is something new to draw with. */
   page(n: number, res: Obj | undefined, face: (key: string) => TTF | undefined): boolean {
@@ -46,18 +50,26 @@ export class Supply {
       if (this.done.has(f)) continue;
       const desc = descOf(doc, f);
       if (FILES.some((k) => desc?.has(k))) {
-        const k = plainName(doc.name(f.get('BaseFont')));
-        this.there.set(k, [...(this.there.get(k) ?? []), { doc, d: f }]);
         this.done.add(f);
+        if (this.of) continue;
+        // The same font is read anew now and then.
+        const k = plainName(doc.name(f.get('BaseFont'))), old = this.there.get(k) ?? [], as = ser(f);
+        if (old.some((x) => ser(x.d) === as)) continue;
+        this.there.set(k, [...old, { doc, d: f }]);
+        // It may be what pages seen before were missing.
+        const late = this.missed.get(k);
+        if (late) { this.missed.delete(k); for (const x of late) this.done.delete(x); this.pages.clear(); this.pages.set(n, at); }
       } else if (num && desc && /^(TrueType|Type1|MMType1)$/.test(doc.name(f.get('Subtype'))) && doc.get(f.get('Widths')) !== null) bare.push([num, f]);
       else this.done.add(f);
     }
     for (const [num, f] of bare) {
+      const as = ser(f);
+      if (this.given.some((x) => x.num === num && ser(x.was) === as)) { this.done.add(f); continue; }
       let g: Given | string | null = null;
       try { g = this.find(num, f, face); } catch { /* a font that can't be read is of no help */ }
       if (typeof g === 'string') { this.wants.add(g); continue; }
       this.done.add(f);
-      if (g) { this.given.push(g); more = true; }
+      if (g) { this.given.push(g); more = true; } else { const k = plainName(doc.name(f.get('BaseFont'))); this.missed.set(k, [...(this.missed.get(k) ?? []), f]); }
     }
     return more;
   }
@@ -76,24 +88,29 @@ export class Supply {
     const make = (file: Uint8Array, key: string, type: string, flags: number, sub?: Name): Given => {
       const desc: Dict = new Map(old), font: Dict = new Map(d);
       desc.set('Flags', flags); font.set('Subtype', N(type));
+      // Without an encoding, codes would be looked up in the file as they are, and quotes and dashes aren't found there.
+      if (doc.name(d.get('Subtype')) === 'TrueType' && !(flags & 4) && doc.get(d.get('Encoding')) === null) font.set('Encoding', N('WinAnsiEncoding'));
       return { num, was: d, font, desc, key, file, sub };
     };
     for (const x of this.there.get(plainName(f.name)) ?? []) {
       const g = new PdfFont(x.doc, x.d), at = (u: string) => (/^\s$/.test(u) ? g.encode(u)?.w ?? f.encode(u)?.w ?? null : g.encode(u)?.w ?? null);
       if (g.unsure || !fits(at, true)) continue;
-      const own = descOf(x.doc, x.d)!, key = FILES.find((k) => own.has(k))!, s = x.doc.get(own.get(key));
-      if (!(s instanceof Stream)) continue;
+      // What was added and undone since isn't there any more.
+      const own = descOf(x.doc, x.d), key = FILES.find((k) => own?.has(k)), s = key && x.doc.get(own!.get(key));
+      if (!own || !key || !(s instanceof Stream)) continue;
       const data = x.doc.data(s);
       if (!g.composite) {
         const t = x.doc.name(x.d.get('Subtype')), symbolic = !!(x.doc.num(own.get('Flags')) & 4);
         if (t === 'Type3' || (symbolic && (need.some(([c, u]) => g.encode(u)?.code !== c) || x.d.get('Encoding') !== d.get('Encoding')))) continue;
         const sub = s.dict.get('Subtype');
-        return make(data, key, t, x.doc.num(own.get('Flags'), 32), sub instanceof Name ? sub : undefined);
+        return make(key === 'FontFile2' ? sfnt([...unboxed(data)]) : data, key, t, x.doc.num(own.get('Flags'), 32), sub instanceof Name ? sub : undefined);
       }
       if (key !== 'FontFile2') continue;
       const map = new Map<number, number>();
-      for (const [, u] of need) { const y = g.encode(u), i = y && g.gid(y.code); if (i && [...u].length === 1) map.set(u.codePointAt(0)!, i); }
-      return make(sfnt([...tables(data)].filter(([n]) => n !== 'cmap').concat([['cmap', cmapOf(map)]])), key, 'TrueType', 32);
+      // Letters drawn as one, as in "fi", can't be told by a single character, so they would be missing.
+      if (need.some(([, u]) => [...u].length > 1)) continue;
+      for (const [, u] of need) { const y = g.encode(u), i = y && g.gid(y.code); if (i) map.set(u.codePointAt(0)!, i); }
+      return make(sfnt([...unboxed(data)].filter(([n]) => n !== 'cmap').concat([['cmap', cmapOf(map)]])), key, 'TrueType', 32);
     }
     const like = likeName(f.name);
     if (!like) return null;
@@ -112,6 +129,12 @@ export class Supply {
     }));
   }
 }
+/** The parts of a font, with nothing to draw for characters it doesn't have. Spaces are often among those, and would show as boxes. */
+const unboxed = (b: Uint8Array): Map<string, Uint8Array> => {
+  const m = tables(b), head = m.get('head'), loca = m.get('loca')?.slice(), n = head?.[51] === 1 ? 4 : 2;
+  if (head && loca && loca.length >= n * 2) { loca.copyWithin(0, n, n * 2); m.set('loca', loca); }
+  return m;
+};
 /** A character map with one entry for each letter. */
 const cmapOf = (m: Map<number, number>): Uint8Array => {
   const es = [...m].filter(([c]) => c < 0xffff).sort((a, b) => a[0] - b[0]), n = es.length + 1, len = 16 + n * 8, b = new Uint8Array(12 + len), v = new DataView(b.buffer), lg = Math.floor(Math.log2(n));

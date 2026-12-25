@@ -1,4 +1,4 @@
-import type { DocInfo, EditResult, PageContent, TextStyle } from '../core/engine';
+import type { Bitmap, DocInfo, EditResult, PageContent, TextStyle } from '../core/engine';
 import type { RGB } from '../core/content';
 import { toast } from './dom';
 import { api } from './rpc';
@@ -87,3 +87,10 @@ export const getContent = async (t: Tab, page: number): Promise<PageContent | nu
 /** What is on a page once no edit is left that could still change it. `at` tells which page that is by then. */
 export const settled = async (t: Tab, at: () => number): Promise<PageContent | null> => { for (;;) { await busy(); const c = await getContent(t, at()); if (!busy()) return c; } };
 export const cached = (t: Tab, page: number): PageContent | null => { const p = t.info.pages[page], c = p && t.content.get(p.id); return c && c.rev === p.rev ? c : null; };
+
+const tried = new Set<string>();
+/** Something was drawn before all of its fonts had come. Waits for them, not in the way of anything else, and has it drawn `again`. */
+export const whenFonts = (b: Bitmap, again: () => void) => {
+  const ks = b.late?.filter((k) => !tried.has(k));
+  if (ks?.length) void Promise.all(ks.map(async (k) => { const r = await fetch(`./fonts/${k}.ttf`); if (!r.ok) throw new Error(); await r.arrayBuffer(); })).then(() => api.retryFonts(ks)).then(() => { again(); for (const k of ks) tried.add(k); }).catch(() => { /* no connection */ });
+};

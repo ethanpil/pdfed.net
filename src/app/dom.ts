@@ -23,6 +23,7 @@ export const s = <K extends keyof SVGElementTagNameMap>(t: K, p: Props | null = 
 export const $ = <T extends HTMLElement>(q: string) => document.querySelector<T>(q)!;
 
 const I: Record<string, string> = {
+  github: 'M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z',
   select: 'M5 2.5v13l3.4-3.2 2.3 5 2-.9-2.3-4.9h4.6z', text: 'M4 6V4h12v2M10 4v12M7.5 16h5', hand: 'M7 10V4.8a1.2 1.2 0 0 1 2.4 0V9m0-5.4a1.2 1.2 0 0 1 2.4 0V9m0-4a1.2 1.2 0 0 1 2.4 0v5.5c0 4-1.6 6.5-5 6.5-2.8 0-3.8-1.400-5.200-4L3 10.800c-.5-1.100 1-2 1.900-1L7 12',
   rect: 'M3.500 5h13v10h-13z', ellipse: 'M10 4.500c4 0 7 2.400 7 5.500s-3 5.500-7 5.500-7-2.400-7-5.500 3-5.500 7-5.500z', line: 'M4 16 16 4', arrow: 'M4 16 15.500 4.500M9 4.500h6.500V11', ink: 'M3 14c2-6 4-8 5-7s-3 7-1 8 4-7 6-6-1 5 0 6 2 0 4-2',
   highlight: 'm6 11 6.500-7 4 3.500-6.500 7H7zM6 11l-1.500 3.500L7 14.500M3 17.500h14', underline: 'M6 3v6a4 4 0 0 0 8 0V3M5 17h10', strike: 'M3 10h14M14 6c-.5-1.700-2-2.500-4-2.500S6 4.500 6 6.500 8 9 10 10s4 1.500 4 3.500-1.700 3-4 3-3.700-1-4-2.500',
@@ -36,7 +37,7 @@ const I: Record<string, string> = {
   up: 'M5 12l5-5 5 5', down: 'M5 8l5 5 5-5', front: 'M3 3h8v8H3zM9 14v3h8V9h-3', back: 'M9 9h8v8H9zM11 6V3H3v8h3', left: 'M3 5h14M3 9h9M3 13h14M3 17h7', center: 'M3 5h14M5.500 9h9M3 13h14M6.500 17h7', right: 'M3 5h14M8 9h9M3 13h14M10 17h7', justify: 'M3 5h14M3 9h14M3 13h14M3 17h14',
   sun: 'M10 6.500a3.500 3.500 0 1 1 0 7 3.500 3.500 0 0 1 0-7zM10 1.500v2M10 16.500v2M1.500 10h2M16.500 10h2M4 4l1.400 1.400M14.600 14.600 16 16M4 16l1.400-1.400M14.600 5.400 16 4', search: 'M9 3.500a5.500 5.500 0 1 1 0 11 5.500 5.500 0 0 1 0-11zM13 13l4.500 4.500', pages: 'M5 3h7l3 3v11H5zM12 3v3h3', group: 'M4 4h7v7H4zM9 9h7v7H9z', path: 'M4 15C6 5 14 15 16 5', layer: 'M10 3l7.500 4L10 11 2.500 7zM3 11l7 4 7-4', lock: 'M5 9h10v8H5zM7 9V6.500a3 3 0 0 1 6 0V9', open: 'M2.500 16V4.500h5l1.500 2h7V9M2.500 16 5 9h13l-2.500 7z', shading: 'M3 4h14v12H3zM3 16 17 4M3 10l7-6M10 16l7-6',
 };
-export const icon = (n: string) => s('svg', { viewBox: '0 0 20 20', class: 'ic', 'aria-hidden': 'true' }, s('path', { d: I[n] ?? '' }));
+export const icon = (n: string) => s('svg', { viewBox: n === 'github' ? '0 0 16 16' : '0 0 20 20', class: 'ic', 'aria-hidden': 'true' }, s('path', { d: I[n] ?? '' }));
 export const btn = (ic: string, label: string, on: (e: MouseEvent) => void, p: Props = {}) => h('button', { type: 'button', class: 'ib', title: label, 'aria-label': label, onclick: on, ...p }, icon(ic));
 
 let toastTimer = 0;

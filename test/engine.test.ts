@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { constants, deflateSync } from 'node:zlib';
+import { constants, deflateSync, inflateSync } from 'node:zlib';
 import { expect, test } from 'vitest';
 import type { ShapeSpec } from '../src/core/annots';
 import { Doc, Name, PStr, Ref, ser, Stream, toLatin1, type Obj } from '../src/core/cos';
@@ -12,6 +12,7 @@ import { apply, inv, turn, within, type Mat } from '../src/core/geom';
 import { matches } from '../src/core/read';
 import { diff, makeEngine } from './node-engine';
 
+const JPG = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wAARCAAIAAgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwC2Z16AID7tRRRURowfQ9GnkmDt8J//2Q==';
 const REG = { scale: 1, x: 0, y: 0, w: 612, h: 792 };
 const shape = (x: number, o: Partial<ShapeSpec> = {}): ShapeSpec => ({ kind: 'rect', geo: [x, 100, x + 50, 150], color: [1, 0, 0], fill: [0, 1, 0], width: 2, alpha: 0.5, ...o });
 const items = (e: Engine, id: number, page: number) => e.content(id, page).items;
@@ -1551,6 +1552,74 @@ test('fonts that a file only names are found in the file or among those that com
   // Another font of that name isn't used, nor one that can't be had.
   const wide = e.open((bare('BebasNeue', [900, 900, 900, 900]))).id; expect(diff(e.render(wide, 0, REG).data, await shot(e, wide))).toBe(0);
   const off = none.open((bare('BebasNeue'))).id; expect(diff(await shot(none, off), plain)).toBe(0);
+});
+test('fonts for a file that only names them are found in new files too, once, and not kept for what is dragged', async () => {
+  const t = new TTF(new Uint8Array(readFileSync('public/fonts/bebas-regular.ttf'))), ws = [...'2345'].map((c) => Math.round(t.adv(t.gid(c.codePointAt(0)!))));
+  const bare = () => pdf({ content: 'BT /F 60 Tf 100 600 Td (25) Tj ET', res: '/Font<</F 5 0 R>>', more: [`<</Type/Font/Subtype/TrueType/BaseFont/BebasNeue/Encoding/WinAnsiEncoding/FirstChar 50/LastChar 53/Widths[${ws.join(' ')}]/FontDescriptor<</Type/FontDescriptor/FontName/BebasNeue/Flags 32/FontBBox[0 0 1000 1000]/ItalicAngle 0/Ascent 900/Descent -200/CapHeight 700/StemV 80>>>>`] });
+  type Inner = { docs: Map<number, { fonts: { tail(): Uint8Array; there: Map<string, unknown[]> } }> };
+  const e = await makeEngine(), shot = async (d: number, p = 0) => (await e.renderPage(d, e.info(d).pages[p].id, REG)).data, fonts = (d: number) => (e as unknown as Inner).docs.get(d)!.fonts;
+  const { id } = e.open(bare()), right = await shot(id), own = e.create(612, 792).id;
+  await e.insertFile(own, 1, bare());
+  expect(diff(await shot(own, 1), right)).toBe(0);
+  const size = fonts(id).tail().length;
+  for (const x of [100, 200, 300]) { e.addShape(id, 0, shape(x)); await shot(id); }
+  expect(fonts(id).tail().length).toBeLessThan(size * 1.1);
+  await e.addText(id, 0, { text: '5432', family: 'bebas', size: 20, rgb: [0, 0, 0], m: [1, 0, 0, 1, 100, 300] });
+  await shot(id);
+  const kept = () => [...fonts(id).there.values()].flat().length, was = kept();
+  for (let i = 0; i < 3; i++) { e.lift(id, 0, [0], [], REG, REG); e.addShape(id, 0, shape(50 * i)); }
+  expect(kept()).toBe(was);
+  // Not with one that was undone.
+  const gone = e.create(612, 792).id;
+  await e.addText(gone, 0, { text: '2345', family: 'bebas', size: 20, rgb: [0, 0, 0], m: [1, 0, 0, 1, 100, 300] });
+  await shot(gone); e.undo(gone); await e.insertFile(gone, 1, bare());
+  expect(diff(await shot(gone, 1), right)).toBe(0);
+  // A page seen before the one that has the font gets it as well.
+  const none = await makeEngine(() => false), late = none.open(bare()).id, see = async (p: number) => (await none.renderPage(late, none.info(late).pages[p].id, REG)).data, plain = await see(0);
+  await none.insertFile(late, 1, e.save(id)); await see(1);
+  expect(diff(await see(0), plain)).toBeGreaterThan(0);
+});
+test('spaces and quotes in fonts that a file only names are not drawn as boxes', async () => {
+  const t = new TTF(new Uint8Array(readFileSync('public/fonts/bebas-regular.ttf'))), us: Record<number, string> = { 0x20: ' ', 0x32: '2', 0x33: '3', 0x92: '\u2019', 0x93: '\u201c' };
+  const bare = (hex: string, last: number, enc = '/Encoding/WinAnsiEncoding') => pdf({ content: `BT /F 60 Tf 100 600 Td <${hex}> Tj ET`, res: '/Font<</F 5 0 R>>', more: [`<</Type/Font/Subtype/TrueType/BaseFont/BebasNeue${enc}/FirstChar 32/LastChar ${last}/Widths[${Array.from({ length: last - 31 }, (_, i) => (us[i + 32] ? Math.round(t.adv(t.gid(us[i + 32].codePointAt(0)!))) : 0)).join(' ')}]/FontDescriptor<</Type/FontDescriptor/FontName/BebasNeue/Flags 32/FontBBox[0 0 1000 1000]/ItalicAngle 0/Ascent 900/Descent -200/CapHeight 700/StemV 80>>>>`] });
+  const e = await makeEngine(), none = await makeEngine(() => false), shot = async (x: Engine, id: number, p = 0) => (await x.renderPage(id, x.info(id).pages[p].id, REG)).data;
+  // Cut down to the letters in use, the font in the file has no space.
+  const own = e.create(612, 792).id; await e.addText(own, 0, { text: '23', family: 'bebas', size: 20, rgb: [0, 0, 0], m: [1, 0, 0, 1, 100, 300] });
+  const id = none.open(e.save(own)).id; await shot(none, id); await none.insertFile(id, 1, bare('322033', 0x33));
+  expect(diff(await shot(none, id, 1), await shot(e, e.open(bare('322033', 0x33)).id))).toBe(0);
+  expect(diff(await shot(e, e.open(bare('329233', 0x93, '')).id), await shot(e, e.open(bare('329233', 0x93)).id))).toBe(0);
+});
+test('tells how large the units of a page are', async () => {
+  const e = await makeEngine();
+  expect([pdf({ page: '/UserUnit 2' }), pdf({})].map((b) => e.open(b).pages[0].unit)).toEqual([2, 1]);
+});
+test('images can be had as files, photos as they are and others as PNG', async () => {
+  const e = await makeEngine(), { id } = e.create(612, 792), W = 40, H = 30, m = [80, 30, -30, 60, 100, 300] as Mat;
+  const rgb = new Uint8Array(W * H * 3).map((_, i) => (i * 53) % 256), alpha = new Uint8Array(W * H).map((_, i) => 1 + ((i * 7) % 255));
+  const read = async (page: number, i: number) => {
+    const f = await e.pictureFile(id, page, i); expect(f.type).toBe('png'); expect(e.pictureType(id, page, i)).toBe('png');
+    const b = Buffer.from(f.bytes), ch = [1, 0, 3, 0, 2, 0, 4][b[25]], w = b.readUInt32BE(16), h = b.readUInt32BE(20), z = inflateSync(b.subarray(41, 41 + b.readUInt32BE(33))), px = new Uint8Array(w * h * ch), line = w * ch;
+    for (let y = 0; y < h; y++) for (let x = 0; x < line; x++) {
+      const p = y * line + x, a = x < ch ? 0 : px[p - ch], u = y ? px[p - line] : 0, c = y && x >= ch ? px[p - line - ch] : 0, q = a + u - c, d = [a, u, c].map((v) => Math.abs(q - v)), k = z[y * (line + 1)];
+      px[p] = z[y * (line + 1) + 1 + x] + (k === 1 ? a : k === 2 ? u : k === 4 ? (d[0] <= d[1] && d[0] <= d[2] ? a : d[1] <= d[2] ? u : c) : 0);
+    }
+    return { w, h, ch, px };
+  };
+  e.addImage(id, 0, { w: W, h: H, rgb }, m); e.addImage(id, 0, { w: W, h: H, rgb, alpha }, m);
+  const a = await read(0, 0), b = await read(0, 1);
+  expect([a.w, a.h, a.ch, b.w, b.h, b.ch]).toEqual([W, H, 3, W, H, 4]);
+  expect(Buffer.compare(a.px, rgb)).toBe(0);
+  expect([...b.px.filter((_, i) => i % 4 === 3)]).toEqual([...alpha]);
+  // Cropped, it's still all there.
+  e.cropItem(id, 0, 0, [100, 310, 120, 330]); expect(Buffer.compare((await read(0, 0)).px, rgb)).toBe(0);
+  // A photo comes out byte for byte, unless something is see-through or the PDF says how to read it.
+  const jpg = Uint8Array.from(Buffer.from(JPG, 'base64')), at = (x: string) => pdf({ content: 'q 100 0 0 100 50 50 cm /I Do Q', res: '/XObject<</I 5 0 R>>', more: [`<</Type/XObject/Subtype/Image/Width 8/Height 8/BitsPerComponent 8/ColorSpace/DeviceRGB${x}/Filter[/ASCIIHexDecode/DCTDecode]/Length ${jpg.length * 2 + 1}>>\nstream\n${Buffer.from(jpg).toString('hex')}>\nendstream`] });
+  const p = e.open(at('')).id; expect(e.pictureType(p, 0, 0)).toBe('jpg'); expect(Buffer.compare((await e.pictureFile(p, 0, 0)).bytes, jpg)).toBe(0);
+  expect(e.pictureType(e.open(at('/Decode[1 0 1 0 1 0]')).id, 0, 0)).toBe('png');
+  // One that is only a shape has the color it is drawn in.
+  const s = e.open(pdf({ content: 'q 1 0 0 rg 100 0 0 100 50 50 cm BI /W 8 /H 1 /IM true /BPC 1 ID \x0f EI Q' })).id, r = Buffer.from((await e.pictureFile(s, 0, 0)).bytes);
+  expect([r.readUInt32BE(16), r.readUInt32BE(20), r[25]]).toEqual([8, 1, 6]);
+  expect(() => e.pictureType(id, 0, 9)).toThrow('isn’t an image');
 });
 test('whole words include their accents', () => {
   const at = (s: string, text: string) => matches([...s], { text, whole: true }).map((m) => m.a);

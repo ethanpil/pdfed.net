@@ -668,6 +668,23 @@ ok('a stamp goes where it is put', (await comments()).some((c) => c.startsWith('
 await page.keyboard.press('d'); await page.getByLabel('Words on the stamp').fill('TOP SECRET'); await page.getByRole('button', { name: 'Add', exact: true }).click(); await page.reload(); await idle(800); ok('own stamps are remembered', (await page.evaluate(() => localStorage.getItem('stamps'))).includes('TOP SECRET'));
 clean('noting', errs);
 };
+const exporting = async () => {
+const { page, errs, idle, open, spot } = await start();
+ok('the welcome screen links to the source', await page.locator('.wel a.src').getAttribute('href') === 'https://github.com/ethanpil/pdfed.net' && (await page.locator('.wel p').first().textContent()).startsWith('Nothing is ever sent to a remote server.'));
+await open(words('Picture', 700)); await idle(500);
+const px = Buffer.from(await page.evaluate(async () => { const c = document.createElement('canvas'); c.width = 60; c.height = 40; const g = c.getContext('2d'); g.fillStyle = '#c03020'; g.fillRect(0, 0, 60, 40); g.fillStyle = '#2040c0'; g.fillRect(10, 10, 20, 20); return c.toDataURL('image/png').split(',')[1]; }), 'base64');
+// The test browser sometimes loses the first request for the dialog.
+const ask = () => { const p = page.waitForEvent('filechooser', { timeout: 4000 }); void page.keyboard.press('i'); return p; }, pick = ask().catch(ask); await (await pick).setFiles({ name: 'x.png', mimeType: 'image/png', buffer: px }); await idle(900);
+await page.keyboard.press('Escape'); const at = await spot(306, 396); await page.mouse.click(...at, { button: 'right' }); await idle(300);
+const got = page.waitForEvent('download'); await page.getByRole('menuitem', { name: 'Export this image…' }).click(); const d = await got, b = fs.readFileSync(await d.path());
+ok('an image can be exported from its menu', /^.+ image\.png$/.test(d.suggestedFilename()) && b.readUInt32BE(16) === 60 && b.readUInt32BE(20) === 40, d.suggestedFilename());
+ok('with the right colors', await page.evaluate(async (s) => { const i = await createImageBitmap(new Blob([Uint8Array.from(atob(s), (c) => c.charCodeAt(0))])), c = document.createElement('canvas'); c.width = 60; c.height = 40; const g = c.getContext('2d'); g.drawImage(i, 0, 0); return [...g.getImageData(15, 15, 1, 1).data, ...g.getImageData(1, 1, 1, 1).data].join(); }, b.toString('base64')) === '32,64,192,255,192,48,32,255');
+// Where there is a dialog for it, that one is used.
+await page.evaluate(() => { window.asked = null; window.wrote = 0; window.showSaveFilePicker = async (o) => { window.asked = o; return { name: 'mine.png', createWritable: async () => ({ write: async (x) => { window.wrote = x.size; }, close: async () => {} }) }; }; });
+await page.locator('#dock, .dock, body').first().getByRole('button', { name: 'Export…' }).click(); await idle(700);
+ok('or into the file picked in the dialog', await page.evaluate((n) => window.asked?.types[0].accept['image/png'] && window.wrote === n, b.length), await page.evaluate(() => window.wrote));
+clean('exporting', errs);
+};
 const status = async () => {
 const { page, errs, idle, open, spot, dragBy } = await start();
 const bar = () => page.locator('.stats').innerText();
@@ -706,7 +723,7 @@ await swipe([200, 300], [200, 700]); await page.keyboard.press('r'); await swipe
 await page.keyboard.press('q'); await swipe([100, 500], [180, 420]); await page.keyboard.type('Look'); await page.keyboard.press('Escape'); await idle(700); const tipAt = () => page.locator('circle.hd[data-tip]').evaluate((e) => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }), t1 = await tipAt(); await T('touchStart', [t1[0] - 14, t1[1] + 8]); await T('touchMove', [t1[0] - 13, t1[1] + 8]); await T('touchEnd'); await idle(700); const t2 = await tipAt(); ok('touching near the tip of a callout leaves it there', Math.hypot(t2[0] - t1[0], t2[1] - t1[1]) < 2, [t1, t2].join());
 clean('touching', errs);
 };
-const parts = { status, touching, noting, filing, stamping, placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);
+const parts = { exporting, status, touching, noting, filing, stamping, placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);
 if (odd.length) { console.log(`There is no part called ${odd}`); process.exit(1); }
 await Promise.all(Object.entries(parts).filter(([n]) => only.includes(n)).map(async ([n, f]) => { const t = Date.now(); await f().catch((e) => ok('ran to the end', false, e.stack)); if (process.env.TIMES) console.log(`ok ${n} took ${Math.round((Date.now() - t) / 1000)}s`); }));
 await browser.close(); console.log(`${good} checks passed, ${bad} failed`); process.exit(bad ? 1 : 0);

@@ -4,7 +4,7 @@ import type { AlignTo, Align, EditResult, ItemInfo, PageContent, TextOp, TextSty
 import type { RGB } from '../core/content';
 import { FAMILY_LIST, familyOf } from '../core/families';
 import { apply, toView, fromView, IDENT, turn, within, type Mat } from '../core/geom';
-import { app, busy, cached, edit, emit, getContent, on, pageNo, settled, store, type Tab, type Tool } from './app';
+import { app, busy, cached, edit, emit, getContent, on, pageNo, settled, store, whenFonts, type Tab, type Tool } from './app';
 import { $, btn, dialog, field, h, hex, icon, redraw, showMenu, unhex } from './dom';
 import { cmd, pageMenu } from './commands';
 import { applyT, cropSelected, endText, formatText, goPage, onNote, pageSize, paint, reveal, selBox, selFrame, setTool, text, textSend, textStyleNow, toolPanels, toText } from './view';
@@ -112,7 +112,7 @@ const itemProps = (t: Tab, c: PageContent): Node[] => {
     out.push(h4('Appearance'), row(color('Fill', x.fill ?? null, (v) => over({ fill: v }), true), color('Line', x.stroke ?? null, (v) => over({ stroke: v }), true)),
       row(number('Width', x.lw ?? 1, (n) => over({ lw: n }), { min: 0, step: 0.5, title: 'Line width in points' }), opacity(x.alpha, (n) => over({ alpha: n }))));
   } else if (its.length) out.push(h4('Appearance'), row(opacity(its[0].alpha, (n) => over({ alpha: n }))));
-  if (one?.kind === 'image') out.push(h4('Image'), row(h('button', { type: 'button', class: 'b', onclick: () => void cropSelected() }, icon('crop'), 'Crop'), h('button', { type: 'button', class: 'b', onclick: () => cmd('replaceImage') }, 'Replace…')),
+  if (one?.kind === 'image') out.push(h4('Image'), row(h('button', { type: 'button', class: 'b', onclick: () => void cropSelected() }, icon('crop'), 'Crop'), h('button', { type: 'button', class: 'b', onclick: () => cmd('replaceImage') }, 'Replace…'), h('button', { type: 'button', class: 'b', onclick: () => cmd('exportImage') }, 'Export…')),
     ...(one.clipped ? [row(h('button', { type: 'button', class: 'b', onclick: () => cmd('resetCrop') }, 'Reset crop'))] : []));
   if (one?.kind === 'form') out.push(row(h('button', { type: 'button', class: 'b', onclick: () => cmd('ungroup') }, 'Split group')), h('p', { class: 'hint' }, 'Split the group to edit the text and shapes inside it.'));
   if (annots.length && !its.length) {
@@ -308,7 +308,7 @@ const thumb = (x: Thumb) => {
   x.cv.style.width = w * f + 'px'; x.cv.style.height = q * f + 'px';
   if (x.key === key || !x.seen) return;
   x.key = key;
-  idleApi.renderPage(t.info.id, p.id, { scale: f * d, x: 0, y: 0, w: w * f * d, h: q * f * d }).then((b) => { if (x.key === key) paint(x.cv, b); }, () => { x.key = ''; });
+  idleApi.renderPage(t.info.id, p.id, { scale: f * d, x: 0, y: 0, w: w * f * d, h: q * f * d }).then((b) => { if (x.key === key) paint(x.cv, b); whenFonts(b, () => { x.key = ''; thumb(x); }); }, () => { x.key = ''; });
 };
 const organizing = () => document.body.classList.contains('org');
 /** How many pages stand side by side. */

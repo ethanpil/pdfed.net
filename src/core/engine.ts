@@ -2,7 +2,7 @@
 // in the app and directly in Node for tests.
 import { zlibSync } from 'fflate';
 import type { WrappedPdfiumModule } from '@embedpdf/pdfium';
-import { concat, dict, Doc, latin1, N, nameStr, num, PStr, Ref, Stream, strText, textStr, type Dict, type Obj } from './cos';
+import { concat, dict, Doc, latin1, N, nameStr, num, PStr, Ref, Stream, strText, textStr, type Dict, type Obj, Name, isDict } from './cos';
 import { addAnnot, listAnnots, removeAnnots, shapeOps, updateAnnot, type AnnotChange, type AnnotInfo, type AnnotSpec, type ShapeSpec } from './annots';
 import { freeFace, stampFaces, type Kit, type StampLook } from './freetext';
 import { artAt, isClipped, layersAt, parseContent, type Content, type PObj, type RGB } from './content';
@@ -16,11 +16,13 @@ import { matches, placed, wording, type Pos, type Query, type ReadBlock, type Re
 export type { Query } from './read';
 import { better, bilevel, measure, type Shown, type Smaller } from './shrink';
 import { annotsUnder, areaOf, carryOut, dropFields, grown, inlineDict, leftUnder, plan, rowsUnder, trimmed, type Area, type Picture } from './redact';
+import { decodeStream } from './filters';
 import { Supply } from './missing';
+import { png } from './png';
 import { addStyle, facesFor, fallbackFace, layout, loosen, lost, makeChar, plain, setText, standIns, writeBlock, type Align, type Block, type Ch, type Style } from './text';
 
 export type { Align, Field, Pos, ReadBlock, ReadPage };
-export type PageInfo = { id: number; rev: number; box: Box; rot: number };
+export type PageInfo = { id: number; rev: number; box: Box; rot: number; /** How many points one unit on the page stands for. */ unit: number };
 export type DocInfo = { id: number; pages: PageInfo[]; canUndo: boolean; canRedo: boolean; layers: LayerInfo[]; dirty: boolean; signed: boolean; wasEncrypted: boolean; form: boolean; /** How many areas are marked to be redacted. */ marks: number };
 export type TextStyle = { family: string; bold: boolean; italic: boolean; under: boolean; size: number; rgb: RGB; label: string };
 export type LineInfo = { s: number; e: number; v: number; xs: number[]; asc: number; desc: number };
@@ -34,7 +36,7 @@ export type ItemInfo = {
   ang: number; F?: Mat; fb?: Box;
 };
 export type PageContent = { rev: number; items: ItemInfo[]; annots: AnnotInfo[]; fonts: { res: string; name: string }[]; error?: string };
-export type Bitmap = { data: Uint8ClampedArray; w: number; h: number };
+export type Bitmap = { data: Uint8ClampedArray; w: number; h: number; /** Fonts that weren't there in time to draw it with. */ late?: string[] };
 export type Region = { scale: number; x: number; y: number; w: number; h: number };
 /** Letters missing in one edit and those in another. */
 const both = (a: string, b = '') => [...new Set(`${a} ${b}`.split(' ').filter(Boolean))].slice(0, 12).join(' ');
@@ -66,7 +68,7 @@ class DocState {
   fonts: Supply;
   /** Where the file ends in the renderer's copy, and what doesn't belong to it starts. */
   end = Infinity;
-  constructor(readonly id: number, public doc: Doc, of?: DocState) { this.pages = pageRefs(doc); this.fonts = new Supply(doc, of?.fonts.there); }
+  constructor(readonly id: number, public doc: Doc, of?: DocState) { this.pages = pageRefs(doc); this.fonts = new Supply(doc, of?.fonts); }
 }
 /** A header, footer or watermark. In its text, {page} and {pages} stand for numbers, and {page:6} for one with six digits. */
 export type StampSpec = {
@@ -94,6 +96,18 @@ const blank = () => {
 };
 /** The most pixels a picture keeps when parts of it are painted over. */
 const MAXPIX = 60e6;
+/** The JPEG file that a picture is stored as, unless it only looks right along with what the PDF says about it. */
+const photo = (doc: Doc, f: Stream): Uint8Array | null => {
+  const { dict: d } = f, last = (v: Obj | undefined) => { const x = doc.get(v); return Array.isArray(x) ? doc.get(x[x.length - 1]) : x; };
+  const kind = last(d.get('Filter')), how = last(d.get('DecodeParms'));
+  if (!(kind instanceof Name) || !/^(DCTDecode|DCT)$/.test(kind.name) || ['SMask', 'Mask', 'Decode'].some((k) => doc.get(d.get(k)) !== null) || (isDict(how) && how.has('ColorTransform'))) return null;
+  const cs = doc.get(d.get('ColorSpace')), [a, b] = Array.isArray(cs) ? cs.map((x) => doc.get(x)) : [cs], name = a instanceof Name ? a.name : '';
+  const n = /^(DeviceRGB|RGB|CalRGB)$/.test(name) ? 3 : /^(DeviceGray|G|CalGray)$/.test(name) ? 1 : name === 'ICCBased' && b instanceof Stream ? doc.num(b.dict.get('N')) : 0;
+  const j = decodeStream(f, (o) => doc.get(o));
+  if (j[0] !== 0xff || j[1] !== 0xd8) return null;
+  for (let i = 2; i + 9 < j.length && j[i] === 0xff;) { const m = j[i + 1]; if (m === 0xff) { i++; continue; } if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return n && j[i + 9] === n ? j : null; i += 2 + (j[i + 2] << 8) + j[i + 3]; }
+  return null;
+};
 /** An upright box as a rectangle, which is drawn with sharper edges than other shapes. */
 const bboxed = (v: number[][]): string | null => { const b = bboxOf(v); return v.every(([x, y]) => Math.min(Math.abs(x - b[0]), Math.abs(x - b[2])) + Math.min(Math.abs(y - b[1]), Math.abs(y - b[3])) < 1e-3) ? `${[b[0], b[1], b[2] - b[0], b[3] - b[1]].map(num).join(' ')} re f\n` : null; };
 /** Turns red, green and blue bytes into a JPEG file, where the browser can. */
@@ -168,9 +182,9 @@ export class Engine {
     const s = new DocState(this.nextId++, new Doc(blank()));
     s.doc.put(s.pages[0], dict({ Type: N('Page'), Parent: new Ref(2), MediaBox: [0, 0, w, h], Resources: new Map() }));
     s.doc.commit();
-    s.doc = new Doc(s.doc.buf.slice(0, s.doc.len));
-    this.docs.set(s.id, s);
-    return this.info(s);
+    const t = new DocState(s.id, new Doc(s.doc.buf.slice(0, s.doc.len)));
+    this.docs.set(t.id, t);
+    return this.info(t);
   }
   close(id: number) {
     const s = this.docs.get(id);
@@ -220,7 +234,7 @@ export class Engine {
     const { doc } = s;
     return {
       id: s.id, canUndo: doc.canUndo, canRedo: doc.canRedo, dirty: doc.vi !== s.savedVi, layers: layers(doc).filter((l) => !l.own), signed: s.signed, wasEncrypted: s.wasEncrypted, form: hasForm(doc), marks: s.pages.reduce((n, r) => n + this.marksOn(s as DocState, r), 0),
-      pages: s.pages.map((r) => { const d = doc.dict(r)!; return { id: r.num, rev: (s as DocState).rev.get(r.num) ?? 0, box: pageBoxOf(doc, d), rot: rotationOf(doc, d) }; }),
+      pages: s.pages.map((r) => { const d = doc.dict(r)!; return { id: r.num, rev: (s as DocState).rev.get(r.num) ?? 0, box: pageBoxOf(doc, d), rot: rotationOf(doc, d), unit: doc.num(d.get('UserUnit'), 1) || 1 }; }),
     };
   }
 
@@ -234,13 +248,18 @@ export class Engine {
     // Without them it's drawn in another font, as it would be on a computer that doesn't have them.
     const get = [...fonts.wants].filter((k) => !this.faces.has(k) && (this.failed.get(k) ?? 0) < Date.now());
     if (get.length) await Promise.all(get.map((k) => this.need([k], true).catch(() => this.failed.set(k, Date.now() + 60000))));
-    return this.render(id, this.indexOf(id, pid), r);
+    const b = this.render(id, this.indexOf(id, pid), r), late = [...fonts.wants].filter((k) => !this.faces.has(k));
+    return late.length ? { ...b, late } : b;
   }
+  /** They can be had now. */
+  retryFonts(keys: string[]) { for (const k of keys) this.failed.delete(k); }
   private failed = new Map<string, number>();
   /** Gets fonts that the file only names for what is on a page. */
   private supply(s: DocState, page: number) {
     const ref = s.pages[page], d = s.doc.dict(ref);
-    if (d && s.fonts.page(ref.num, inherited(s.doc, d, 'Resources'), (k) => this.faces.get(k))) s.doc.dirtyFrom = Math.min(s.doc.dirtyFrom, s.doc.len);
+    // A page with something unreadable on it can still be drawn without them.
+    const found = () => { try { return !!d && s.fonts.page(ref.num, inherited(s.doc, d, 'Resources'), (k) => this.faces.get(k)); } catch { return false; } };
+    if (found()) s.doc.dirtyFrom = Math.min(s.doc.dirtyFrom, s.doc.len);
   }
   pageContent(id: number, pid: number): PageContent { return this.content(id, this.indexOf(id, pid)); }
   private draw(s: DocState, page: number, r: Region, { annots = true, clear = false } = {}): Bitmap {
@@ -443,6 +462,29 @@ export class Engine {
     });
   }
   /** Show only `box` of an object, or everything again when `box` is null. */
+  private picture(id: number, page: number, item: number) {
+    const s = this.ds(id), { doc } = s, q = this.parse(s, page), it = q.items[item], o = it && q.c.objs[it.objs[0]];
+    if (o?.type !== 'image') throw new Error('This isn’t an image.');
+    const f = o.name === undefined ? null : doc.get(doc.dict(q.res?.get('XObject'))?.get(o.name)), body = q.c.data.subarray(o.s, o.e), d = f instanceof Stream ? f.dict : inlineDict(body);
+    if (!d || (o.name !== undefined && !(f instanceof Stream))) throw new Error('This image can’t be read.');
+    return { doc, q, o, d, body, f: f instanceof Stream ? f : null, photo: f instanceof Stream ? photo(doc, f) : null };
+  }
+  /** What kind of file a picture would become. */
+  pictureType(id: number, page: number, item: number): 'jpg' | 'png' { return this.picture(id, page, item).photo ? 'jpg' : 'png'; }
+  /** A picture as a file of its own, with all its pixels: photos just as they are, others as PNG. */
+  async pictureFile(id: number, page: number, item: number): Promise<{ type: 'jpg' | 'png'; bytes: Uint8Array }> {
+    const { doc, q, o, d, body, f, photo } = this.picture(id, page, item);
+    if (photo) return { type: 'jpg', bytes: photo.slice() };
+    const all = [d, doc.dict(d.get('SMask')), doc.dict(d.get('Mask'))].filter((x): x is Dict => !!x), dim = (k: string, l: string) => Math.max(...all.map((x) => doc.num(x.get(k) ?? x.get(l))));
+    let w = dim('Width', 'W'), h = dim('Height', 'H');
+    if (!(w > 0 && h > 0)) throw new Error('This image can’t be read.');
+    const k = Math.min(1, Math.sqrt(MAXPIX / (w * h)));
+    w = Math.max(1, Math.round(w * k)); h = Math.max(1, Math.round(h * k));
+    const px = new Uint8Array(w * h * 4);
+    // Some are only a shape, which takes its color from the page.
+    this.alone(doc, f, body, q.res, w, h, null, `${(o.st.fill ?? [0, 0, 0]).map(num).join(' ')} rg `, [w, 0, 0, h, 0, 0], (data, at) => px.set(data, at * 4));
+    return { type: 'png', bytes: await png(px, w, h) };
+  }
   cropItem(id: number, page: number, item: number, box: Box | null, F: Mat = IDENT) {
     return this.editPage(id, page, (_, q) => {
       const it = q.items[item], P = (x: number, y: number) => apply(F, x, y).map((v) => +v.toFixed(3)).join(' ');
@@ -567,6 +609,7 @@ export class Engine {
   }
   private clone(b: Block): Block { return { ...b, chars: b.chars.map((c) => ({ ...c })), styles: b.styles.map((s) => ({ ...s })), lines: b.lines.slice() }; }
   private miniFor(s: DocState, page: number, whole: boolean): DocState {
+    this.supply(s, page);
     const src = s.doc.dict(s.pages[page])!, m = new DocState(0, new Doc(blank()), s), take = importer(s.doc, m.doc);
     const pg = m.pages[0], d: Dict = new Map([['Type', N('Page')], ['Parent', new Ref(2)]] as [string, Obj][]);
     for (const k of ['MediaBox', 'CropBox', 'Rotate']) { const v = inherited(s.doc, src, k); if (v !== undefined) d.set(k, take(s.doc.get(v))); }
@@ -910,6 +953,27 @@ export class Engine {
     s.marks.set(r.num, { rev, n });
     return n;
   }
+  /** Draws a picture on its own at `w` by `h` pixels, which gives them whatever format it is in. */
+  private alone(doc: Doc, f: Stream | null, body: Uint8Array, res: Dict | null, w: number, h: number, box: Mat | null, before: string, T: Mat, use: (data: Uint8ClampedArray, at: number) => void) {
+    const m = new DocState(0, new Doc(blank())), pe = new PageEdit(m.doc, m.pages[0], new Map()), take = importer(doc, m.doc);
+    try {
+      let ops: string;
+      if (f) {
+        const d: Dict = new Map(f.dict);
+        for (const x of ['OC', 'Interpolate', 'Metadata', 'Alternates', 'OPI', 'StructParent']) d.delete(x);
+        ops = `/${pe.add('XObject', 'I', m.doc.add(take(new Stream(d, f.raw))))} Do`;
+      } else {
+        const cs = res?.get('ColorSpace');
+        if (cs !== undefined && !box) pe.res.set('ColorSpace', take(doc.get(cs)));
+        ops = inlineContent(body, res, doc, pe, take, box);
+      }
+      pe.page.set('MediaBox', [0, 0, w, h]);
+      pe.setData(latin1(`q ${before}${T.map(num).join(' ')} cm\n${ops}\nQ\n`));
+      m.doc.commit();
+      const band = Math.max(1, Math.floor(8e6 / w));
+      for (let y = 0; y < h; y += band) use(this.draw(m, 0, { scale: 1, x: 0, y, w, h: Math.min(band, h - y) }, { annots: false, clear: true }).data, y * w);
+    } finally { this.dispose(m); }
+  }
   /** A picture with the parts under `areas` painted over, or null if it can't be read, in which case it has to go altogether. */
   private async paintOver(s: DocState, o: PObj, body: Uint8Array, res: Dict | null, areas: Area[], fills: RGB[], box?: Box): Promise<Picture | null> {
     const { doc } = s, f = box || o.name === undefined ? null : doc.get(doc.dict(res?.get('XObject'))?.get(o.name)), src = box ? new Map() as Dict : f instanceof Stream ? f.dict : inlineDict(body);
@@ -928,50 +992,32 @@ export class Engine {
     w = Math.max(1, Math.round(w * k)); h = Math.max(1, Math.round(h * k));
     /** To the picture's own pixels, counted from the bottom. */
     const T: Mat = box ? [w / (box[2] - box[0]), 0, 0, h / (box[3] - box[1]), (-box[0] * w) / (box[2] - box[0]), (-box[1] * h) / (box[3] - box[1])] : [w, 0, 0, h, 0, 0];
-    // Drawn on its own at its own size, which gives its pixels whatever format it is in.
-    const m = new DocState(0, new Doc(blank())), pe = new PageEdit(m.doc, m.pages[0], new Map()), take = importer(doc, m.doc);
-    try {
-      let ops: string;
-      if (f instanceof Stream) {
-        const d: Dict = new Map(f.dict);
-        for (const x of ['OC', 'Interpolate', 'Metadata', 'Alternates', 'OPI', 'StructParent']) d.delete(x);
-        ops = `/${pe.add('XObject', 'I', m.doc.add(take(new Stream(d, f.raw))))} Do`;
-      } else {
-        const cs = res?.get('ColorSpace');
-        if (cs !== undefined && !box) pe.res.set('ColorSpace', take(doc.get(cs)));
-        ops = inlineContent(body, res, doc, pe, take, box ? T : null);
+    const rgb = stencil ? null : new Uint8Array(w * h * 3), alpha = new Uint8Array(w * h);
+    this.alone(doc, f instanceof Stream ? f : null, body, res, w, h, box ? T : null, '', T, (data, at) => {
+      for (let i = 0, p = at; i < data.length; i += 4, p++) {
+        alpha[p] = data[i + 3];
+        if (rgb) { rgb[p * 3] = data[i]; rgb[p * 3 + 1] = data[i + 1]; rgb[p * 3 + 2] = data[i + 2]; }
       }
-      pe.page.set('MediaBox', [0, 0, w, h]);
-      pe.setData(latin1(`q ${T.map(num).join(' ')} cm\n${ops}\nQ\n`));
-      m.doc.commit();
-      const rgb = stencil ? null : new Uint8Array(w * h * 3), alpha = new Uint8Array(w * h), band = Math.max(1, Math.floor(8e6 / w));
-      let gray = true, bits = true, clear = false;
-      for (let y = 0; y < h; y += band) {
-        const n = Math.min(band, h - y), { data } = this.draw(m, 0, { scale: 1, x: 0, y, w, h: n }, { annots: false, clear: true });
-        for (let i = 0, p = y * w; i < data.length; i += 4, p++) {
-          alpha[p] = data[i + 3];
-          if (rgb) { rgb[p * 3] = data[i]; rgb[p * 3 + 1] = data[i + 1]; rgb[p * 3 + 2] = data[i + 2]; }
-        }
-      }
-      const to = mul(box ? T : mul(inv(o.st.ctm), T), [1, 0, 0, -1, 0, h]), ink = fills.map((f) => f.map((v) => Math.round(v * 255)));
-      areas.forEach((a, i) => rowsUnder(areaOf(a.map(([x, y]) => apply(to, x, y))), w, h, (y, x0, x1) => {
-        for (let p = y * w + x0; p < y * w + x1; p++) { alpha[p] = 0; if (rgb) rgb.set(ink[i], p * 3); }
-      }));
-      const base = { Type: N('XObject'), Subtype: N('Image'), Width: w, Height: h, OC: f instanceof Stream ? f.dict.get('OC') : undefined };
-      const pack = (v: (p: number) => boolean) => { const line = (w + 7) >> 3, out = new Uint8Array(line * h); for (let y = 0, p = 0; y < h; y++) for (let x = 0; x < w; x++, p++) if (v(p)) out[y * line + (x >> 3)] |= 128 >> (x & 7); return out; };
-      if (!rgb) return { dict: dict({ ...base, ImageMask: true, BitsPerComponent: 1 }), data: pack((p) => alpha[p] < 128) };
-      for (let p = 0, i = 0; p < alpha.length; p++, i += 3) {
-        if (alpha[p] < 255) clear = true;
-        if (rgb[i] !== rgb[i + 1] || rgb[i] !== rgb[i + 2]) { gray = bits = false; } else if (rgb[i] && rgb[i] !== 255) bits = false;
-      }
-      // What was painted over is only see-through if other parts are. Otherwise it's a hole that nobody asked for.
-      if (clear) { clear = false; const under = new Uint8Array(w * h); for (const a of areas) rowsUnder(areaOf(a.map(([x, y]) => apply(to, x, y))), w, h, (y, x0, x1) => under.fill(1, y * w + x0, y * w + x1)); for (let p = 0; p < alpha.length && !clear; p++) if (alpha[p] < 255 && !under[p]) clear = true; }
-      const mask = clear ? { dict: dict({ Type: N('XObject'), Subtype: N('Image'), Width: w, Height: h, BitsPerComponent: 8, ColorSpace: N('DeviceGray') }), data: alpha } : undefined;
-      if (bits) return { dict: dict({ ...base, BitsPerComponent: 1, ColorSpace: N('DeviceGray') }), data: pack((p) => rgb[p * 3] > 0), mask };
-      const jpeg = /DCT|JPX/.test(from) ? await this.jpeg?.(rgb, w, h, 0.92).catch(() => null) : null;
-      if (jpeg) return { dict: dict({ ...base, BitsPerComponent: 8, ColorSpace: N('DeviceRGB'), Filter: N('DCTDecode') }), data: jpeg, mask };
-      return { dict: dict({ ...base, BitsPerComponent: 8, ColorSpace: N(gray ? 'DeviceGray' : 'DeviceRGB') }), data: gray ? rgb.filter((_, i) => i % 3 === 0) : rgb, mask };
-    } finally { this.dispose(m); }
+    });
+    let gray = true, bits = true, clear = false;
+    const to = mul(box ? T : mul(inv(o.st.ctm), T), [1, 0, 0, -1, 0, h]), ink = fills.map((f) => f.map((v) => Math.round(v * 255)));
+    areas.forEach((a, i) => rowsUnder(areaOf(a.map(([x, y]) => apply(to, x, y))), w, h, (y, x0, x1) => {
+      for (let p = y * w + x0; p < y * w + x1; p++) { alpha[p] = 0; if (rgb) rgb.set(ink[i], p * 3); }
+    }));
+    const base = { Type: N('XObject'), Subtype: N('Image'), Width: w, Height: h, OC: f instanceof Stream ? f.dict.get('OC') : undefined };
+    const pack = (v: (p: number) => boolean) => { const line = (w + 7) >> 3, out = new Uint8Array(line * h); for (let y = 0, p = 0; y < h; y++) for (let x = 0; x < w; x++, p++) if (v(p)) out[y * line + (x >> 3)] |= 128 >> (x & 7); return out; };
+    if (!rgb) return { dict: dict({ ...base, ImageMask: true, BitsPerComponent: 1 }), data: pack((p) => alpha[p] < 128) };
+    for (let p = 0, i = 0; p < alpha.length; p++, i += 3) {
+      if (alpha[p] < 255) clear = true;
+      if (rgb[i] !== rgb[i + 1] || rgb[i] !== rgb[i + 2]) { gray = bits = false; } else if (rgb[i] && rgb[i] !== 255) bits = false;
+    }
+    // What was painted over is only see-through if other parts are. Otherwise it's a hole that nobody asked for.
+    if (clear) { clear = false; const under = new Uint8Array(w * h); for (const a of areas) rowsUnder(areaOf(a.map(([x, y]) => apply(to, x, y))), w, h, (y, x0, x1) => under.fill(1, y * w + x0, y * w + x1)); for (let p = 0; p < alpha.length && !clear; p++) if (alpha[p] < 255 && !under[p]) clear = true; }
+    const mask = clear ? { dict: dict({ Type: N('XObject'), Subtype: N('Image'), Width: w, Height: h, BitsPerComponent: 8, ColorSpace: N('DeviceGray') }), data: alpha } : undefined;
+    if (bits) return { dict: dict({ ...base, BitsPerComponent: 1, ColorSpace: N('DeviceGray') }), data: pack((p) => rgb[p * 3] > 0), mask };
+    const jpeg = /DCT|JPX/.test(from) ? await this.jpeg?.(rgb, w, h, 0.92).catch(() => null) : null;
+    if (jpeg) return { dict: dict({ ...base, BitsPerComponent: 8, ColorSpace: N('DeviceRGB'), Filter: N('DCTDecode') }), data: jpeg, mask };
+    return { dict: dict({ ...base, BitsPerComponent: 8, ColorSpace: N(gray ? 'DeviceGray' : 'DeviceRGB') }), data: gray ? rgb.filter((_, i) => i % 3 === 0) : rgb, mask };
   }
   /**
    * Removes everything under the areas marked for it: letters, parts of lines and shapes, pixels,
