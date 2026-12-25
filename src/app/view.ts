@@ -1,7 +1,7 @@
 import type { AnnotSpec } from '../core/annots';
 import type { Bitmap, ItemInfo, PageContent, Region, TextOp, TextState, TextStyle } from '../core/engine';
 import { apply, boxMat, fromView, graphemes, IDENT, inv, mul, quads, toView, turn, union, viewPt, within, type Box, type Mat } from '../core/geom';
-import { app, busy, cached, edit, emit, getContent, noSel, on, pageNo, settle, settled, type Tab, type Tool } from './app';
+import { app, busy, cached, edit, emit, getContent, noSel, on, pageNo, settle, settled, type Tab, type Tool, type Guide } from './app';
 import { $, btn, h, hex, s, toast } from './dom';
 import { api, renderApi } from './rpc';
 
@@ -187,6 +187,9 @@ scroll.addEventListener('gesturechange', (e) => { e.preventDefault(); const g = 
 type Pt = [number, number];
 let hover: { page: number; item: number } | null = null;
 let marquee: { page: number; a: Pt; b: Pt } | null = null;
+/** Told about the page and its guides by the rulers. */
+export const guideDown: { on: ((ev: PointerEvent, pid: number, g: Guide) => boolean) | null } = { on: null };
+export const overlays: (() => void)[] = [];
 let guides: { page: number; l: [number, number, number, number][] } | null = null;
 export let draft: { page: number; el: SVGElement[] } | null = null;
 let ghost: { page: number; T: Mat } | null = null;
@@ -259,11 +262,13 @@ export const enders: (() => void)[] = [];
 export const toolDown: Partial<Record<Tool, (ev: PointerEvent) => void>> = {};
 export const overlay = () => {
   const t = app.cur;
+  for (const f of overlays) f();
   if (!t) return;
   for (const e of live.values()) {
     const out: SVGElement[] = [], c = cached(t, e.i);
     for (const f of pageLayers) f(t, e);
     e.div.style.zIndex = (crop ? crop.page : t.sel.page) === e.i ? '1' : ''; // handles can reach over the next page
+    for (const [i, g] of (t.guides?.get(e.id) ?? []).entries()) { const b = t.info.pages[e.i].box, p = g.axis ? { x1: b[0], x2: b[2], y1: g.at, y2: g.at } : { x1: g.at, x2: g.at, y1: b[1], y2: b[3] }; out.push(s('line', { ...p, class: 'gl' }), s('line', { ...p, class: `gl hit g${(g.axis === 1) !== (t.info.pages[e.i].rot % 180 !== 0) ? 'h' : 'v'}`, 'data-g': i })); }
     for (const f of finds) if (f.page === e.i) f.quads.forEach((m, j) => { for (const q of m) out.push(qpoly(q, `find${findCur === `${e.i}:${j}` ? ' cur' : ''}`)); });
     if (text && text.el === e) out.push(...textOverlay());
     else if (crop?.page === e.i) {
@@ -404,10 +409,17 @@ const release = (e: PageEl) => { e.hold = -1; };
 const snapMove = (t: Tab, page: number, c: PageContent, b: Box, dx: number, dy: number): Pt => {
   const tol = 5 / k(), f = t.info.pages[page].box, S = new Set(t.sel.items), xs = [f[0], (f[0] + f[2]) / 2, f[2]], ys = [f[1], (f[1] + f[3]) / 2, f[3]];
   if (c.items.length < 400) c.items.forEach((o, i) => { if (!S.has(i) && !o.hidden) { xs.push(o.box[0], (o.box[0] + o.box[2]) / 2, o.box[2]); ys.push(o.box[1], (o.box[1] + o.box[3]) / 2, o.box[3]); } });
+  for (const g of t.guides?.get(t.info.pages[page].id) ?? []) (g.axis ? ys : xs).push(g.at);
   const best = (own: number[], all: number[]) => { let d = tol, at: number | null = null; for (const o of own) for (const a of all) if (Math.abs(a - o) < Math.abs(d)) { d = a - o; at = a; } return at === null ? null : { d, at }; };
   const x = best([b[0] + dx, (b[0] + b[2]) / 2 + dx, b[2] + dx], xs), y = best([b[1] + dy, (b[1] + b[3]) / 2 + dy, b[3] + dy], ys);
   guides = { page, l: [...(x ? [[x.at, f[1], x.at, f[3]] as [number, number, number, number]] : []), ...(y ? [[f[0], y.at, f[2], y.at] as [number, number, number, number]] : [])] };
   return [dx + (x?.d ?? 0), dy + (y?.d ?? 0)];
+};
+/** A point on the guides it is close to. Ctrl leaves it where it is. */
+const toGuides = (t: Tab, e: PageEl, p: Pt, m: PointerEvent): Pt => {
+  const q: Pt = [...p], d = [6 / k(), 6 / k()];
+  if (!m.ctrlKey && !m.metaKey) for (const g of t.guides?.get(e.id) ?? []) { const x = Math.abs(g.at - p[g.axis]); if (x < d[g.axis]) { d[g.axis] = x; q[g.axis] = g.at; } }
+  return q;
 };
 /** Change the selection by T, or by what a function makes of it once the edits before this one are done. */
 export const applyT = (by: Mat | ((t: Tab, c: PageContent) => Mat | null)): Promise<unknown> => edit(async (t) => {
@@ -453,7 +465,7 @@ const resizeSel = (ev: PointerEvent, t: Tab, e: PageEl, c: PageContent, name: st
   const a = rot ? apply(F, ...mid) : apply(I, ...pts[anchorOf[name]]), g = rot ? pts[name] : apply(I, ...pts[name]), from = o?.ang ?? 0;
   drag(ev, e, (m) => {
     if (!moved && Math.hypot(m.clientX - ev.clientX, m.clientY - ev.clientY) < 3) return;
-    const p = rot ? ptIn(e, m) : apply(I, ...ptIn(e, m));
+    const p = rot ? ptIn(e, m) : apply(I, ...toGuides(t, e, ptIn(e, m), m));
     moved = true;
     if (rot) {
       // Snap to the angle the object ends up at, not to how far it turned.
@@ -537,11 +549,11 @@ const selectDown = async (ev: PointerEvent) => {
 const drawDown = (ev: PointerEvent) => {
   const a = pageAt(ev), t = app.cur!, { tool, opts: o } = app;
   if (!a) return;
-  const { e, p } = a, pts: number[] = [...p];
+  const { e } = a, p = tool === 'ink' ? a.p : toGuides(t, e, a.p, ev), pts: number[] = [...p];
   let q = p;
   const col = hex(o.color), sty = `fill:none;stroke:${col};stroke-width:${o.width * k()}px;opacity:${o.alpha};stroke-linejoin:round;stroke-linecap:${tool === 'ink' ? 'round' : 'butt'}${o.dash ? `;stroke-dasharray:${o.width * 3 * k()} ${o.width * 2 * k()}` : ''}`;
   drag(ev, e, (m) => {
-    q = ptIn(e, m);
+    q = tool === 'ink' ? ptIn(e, m) : toGuides(t, e, ptIn(e, m), m);
     const dx = q[0] - p[0], dy = q[1] - p[1];
     if (m.shiftKey && tool !== 'ink') {
       if (tool === 'line' || tool === 'arrow') { const r = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4), L = Math.hypot(dx, dy); q = [p[0] + Math.cos(r) * L, p[1] + Math.sin(r) * L]; }
@@ -855,7 +867,7 @@ export const setTool = (n: typeof app.tool) => {
   app.tool = n; hover = null;
   const t = app.cur, wait = busy(), clear = () => { if (t) { t.sel = noSel(t.page); emit('sel'); } };
   if (/^(rect|ellipse|line|arrow|ink|highlight|underline|strike|note|text|read|sign|redact)$/.test(n)) { if (wait) void wait.then(clear); else clear(); }
-  scroll.className = `scroll ${n === 'hand' ? 't-hand' : n === 'text' || n === 'read' ? 't-text' : n === 'select' ? '' : 't-draw'}`;
+  scroll.className = `scroll ${n === 'hand' ? 't-hand' : n === 'text' || n === 'read' ? 't-text' : n === 'select' ? 't-select' : 't-draw'}`;
   if (n === 'crop' && !crop) void cropSelected();
   emit('tool'); overlay();
 };
@@ -888,6 +900,8 @@ scroll.addEventListener('pointerdown', (ev) => {
   const near = pageAt(ev);
   if (near) touch(near.e.i);
   if (crop) return cropDown(ev);
+  const gi = app.tool === 'select' && !text ? (ev.target as Element).getAttribute?.('data-g') : null, gd = gi && near ? app.cur.guides?.get(near.e.id)?.[+gi] : null;
+  if (gd && guideDown.on?.(ev, near!.e.id, gd)) return;
   if (text) { void textDown(ev); return; }
   if (toolDown[app.tool]) return toolDown[app.tool]!(ev);
   switch (app.tool) {

@@ -279,7 +279,9 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
         let b: Box = [0, 0, 1, 1], m = st.ctm;
         if (form) {
           const bb = doc.nums(x.dict.get('BBox')), fm = doc.nums(x.dict.get('Matrix'));
-          if (bb.length === 4) b = bb as Box;
+          // Our own groups leave some room for letters that stick out, and say how large they look.
+          const own = doc.nums(x.dict.get('PEdBox'));
+          if (own.length === 4) b = own as Box; else if (bb.length === 4) b = bb as Box;
           if (fm.length === 6) m = mul(fm as unknown as Mat, m);
         }
         push({ type: form ? 'form' : 'image', name: nm(0), s: argStart, e: lx.p, snap: snap(), ...framed([[b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]]].map(([p, q]) => apply(m, p, q))) });

@@ -1198,3 +1198,54 @@ test('replaces letters that share a glyph', async () => {
   await e.replace(id, pages[0].id, { text: 'f' }, 'x', 1);
   expect(read()).toBe('ofxice');
 });
+
+test('groups objects and splits them again, on their layers and looking the same', async () => {
+  const e = await makeEngine(), f = pdf({
+    content: '1 0 0 rg 100 100 80 80 re f BT 0 g /F 24 Tf 120 300 Td (Grouped) Tj ET /OC /L BDC 0 0 1 rg 200 100 50 90 re f EMC 0 1 0 RG 6 w 90 90 m 260 200 l S',
+    res: '/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>/Properties<</L 5 0 R>>', cat: '/OCProperties<</OCGs[5 0 R]/D<</Order[5 0 R]>>>>', more: ['<</Type/OCG/Name(Blue)>>'],
+  });
+  const { id } = e.open(f), R = { scale: 1, x: 0, y: 0, w: 612, h: 792 }, before = e.render(id, 0, R).data, kinds = () => e.content(id, 0).items.map((i) => i.kind).join();
+  expect(kinds()).toBe('path,text,path,path');
+  const r = e.group(id, 0, [0, 1, 2]);
+  expect(r.sel!.items).toEqual([0]);
+  expect(kinds()).toBe('form,path');
+  expect(diff(before, e.render(id, 0, R).data)).toBeLessThan(2e-4);
+  // As large as what is in it
+  const b = e.content(id, 0).items[0].box;
+  expect(b[0]).toBeCloseTo(100, 0); expect(b[1]).toBeCloseTo(100, 0); expect(b[2]).toBeCloseTo(250, 0);
+  // Layers still work inside, also in the saved file.
+  const n = e.open(e.save(id)).id, blue = (d: Uint8ClampedArray) => { const i = (500 + 0) * 0 + ((792 - 150) * 612 + 230) * 4; return d[i + 2] > 200 && d[i] < 60; };
+  expect(blue(e.render(n, 0, R).data)).toBe(true);
+  const l = e.info(n).layers[0].id;
+  e.toggleLayer(n, l, false);
+  expect(blue(e.render(n, 0, R).data)).toBe(false);
+  e.transform(id, 0, [0], [1, 0, 0, 1, 40, 30]);
+  e.ungroup(id, 0, 0);
+  expect(kinds()).toBe('path,text,path,path');
+  expect(e.content(id, 0).items[1].chars!.join('')).toBe('Grouped');
+  expect(e.content(id, 0).items[0].box[0]).toBeCloseTo(140, 0);
+  expect(() => e.group(id, 0, [0])).toThrow(/two or more/);
+});
+test('lines objects up and spaces them, as seen on a turned page too', async () => {
+  const e = await makeEngine(), boxes = (id: number) => e.content(id, 0).items.map((i) => i.box.map(Math.round));
+  const c = '0 g 100 100 20 20 re f 200 150 40 40 re f 400 300 60 20 re f';
+  const { id } = e.open(pdf({ content: c }));
+  e.align(id, 0, [0, 1, 2], [], 'left', false);
+  expect(boxes(id).map((b) => b[0])).toEqual([100, 100, 100]);
+  e.undo(id);
+  const r = e.align(id, 0, [0, 1, 2], [], 'across', false);
+  expect(boxes(id).map((b) => [b[0], b[2]])).toEqual([[100, 120], [240, 280], [400, 460]]);
+  expect(r.sel!.items).toEqual([0, 1, 2]);
+  e.undo(id);
+  e.align(id, 0, [1], [], 'middle', false);
+  expect(boxes(id)[1]).toEqual([200, 376, 240, 416]);
+  e.align(id, 0, [0, 1, 2], [], 'top', true);
+  expect(boxes(id).map((b) => b[3])).toEqual([792, 792, 792]);
+  const t = e.open(pdf({ content: c, page: '/Rotate 90' })).id;
+  e.align(t, 0, [0, 1, 2], [], 'left', false); // left on screen is the bottom of the page
+  expect(boxes(t).map((b) => b[1])).toEqual([100, 100, 100]);
+  const a = e.addAnnot(id, 0, { type: 'Square', geo: [[10, 10, 50, 50]], color: [1, 0, 0], fill: null, width: 1, alpha: 1 }).annot!, v = e.version(id);
+  e.align(id, 0, [0], [a], 'right', true);
+  expect(e.content(id, 0).annots[0].box[2]).toBeCloseTo(612, 0);
+  expect(e.version(id)).toBe(v + 1);
+});

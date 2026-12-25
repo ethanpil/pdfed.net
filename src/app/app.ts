@@ -4,7 +4,9 @@ import { toast } from './dom';
 import { api } from './rpc';
 
 export type Sel = { page: number; items: number[]; annots: number[] };
-export type Tab = { info: DocInfo; name: string; handle?: FileSystemFileHandle; /** The password it was opened with. */ pw?: string; zoom: number; sx: number; sy: number; page: number; /** The page last jumped to or clicked, and how far the view was scrolled then. */ aim?: { page: number; top: number }; content: Map<number, PageContent>; sel: Sel; psel: Set<number> };
+/** A line to place things along, on the page: 0 for one with the same x everywhere, 1 for the same y. */
+export type Guide = { axis: 0 | 1; at: number };
+export type Tab = { info: DocInfo; name: string; handle?: FileSystemFileHandle; /** The password it was opened with. */ pw?: string; /** By page id. They help with placing things and aren't saved. */ guides?: Map<number, Guide[]>; zoom: number; sx: number; sy: number; page: number; /** The page last jumped to or clicked, and how far the view was scrolled then. */ aim?: { page: number; top: number }; content: Map<number, PageContent>; sel: Sel; psel: Set<number> };
 export type Tool = 'select' | 'read' | 'text' | 'hand' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'ink' | 'highlight' | 'underline' | 'strike' | 'note' | 'redact' | 'sign' | 'crop';
 type Ev = 'doc' | 'sel' | 'tool' | 'page' | 'zoom' | 'text' | 'tabs' | 'content';
 const subs: [Ev[], () => void][] = [];

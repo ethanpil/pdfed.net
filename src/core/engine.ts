@@ -1,7 +1,7 @@
 // Document engine: PDFium renders, the COS layer edits. Runs inside a worker
 // in the app and directly in Node for tests.
 import type { WrappedPdfiumModule } from '@embedpdf/pdfium';
-import { concat, dict, Doc, latin1, N, num, PStr, Ref, Stream, strText, textStr, type Dict, type Obj } from './cos';
+import { concat, dict, Doc, latin1, N, nameStr, num, PStr, Ref, Stream, strText, textStr, type Dict, type Obj } from './cos';
 import { addAnnot, listAnnots, removeAnnots, shapeOps, updateAnnot, type AnnotInfo, type AnnotSpec, type AnnotStyle, type ShapeSpec } from './annots';
 import { isClipped, layersAt, parseContent, type Content, type PObj, type RGB } from './content';
 import { angleOf, cleaned, emitItem, emitObj, frameOf, importer, inherited, inlineContent, itemBox, itemsOf, pageBoxOf, pageData, PageEdit, paintOp, rewrite, type Item, type Over } from './edit';
@@ -11,7 +11,7 @@ import { faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
 import { apply, bboxOf, fromView, graphemes, IDENT, intersect, inv, mul, quads, toView, union, type Box, type Mat } from './geom';
 import { addLayer, dropWording, fieldLooks, hider, importPages, isHider, layerOf, layers, newPage, pageRefs, rotationOf, setLayers, setPages, switchedOff, trimPages, type LayerInfo } from './pages';
 import { occurrences, placed, wording, type Pos, type ReadBlock, type ReadPage } from './read';
-import { annotsUnder, areaOf, carryOut, dropFields, grown, inlineDict, leftUnder, plan, rowsUnder, type Area, type Picture } from './redact';
+import { annotsUnder, areaOf, carryOut, dropFields, grown, inlineDict, leftUnder, plan, rowsUnder, trimmed, type Area, type Picture } from './redact';
 import { addStyle, facesFor, fallbackFace, layout, loosen, makeChar, plain, setText, standIns, writeBlock, type Align, type Block, type Ch, type Style } from './text';
 
 export type { Align, Field, Pos, ReadBlock, ReadPage };
@@ -58,6 +58,7 @@ class DocState {
   signed = false; wasEncrypted = false;
   constructor(readonly id: number, public doc: Doc) { this.pages = pageRefs(doc); }
 }
+export type AlignTo = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom' | 'across' | 'down';
 /** What to look for: with the same capitals, or only as a whole word. */
 export type Query = { text: string; exact?: boolean; whole?: boolean };
 type Change = (pe: PageEdit, q: Parsed) => { data: Uint8Array; sel: number[]; said?: Set<number>; left?: Set<number> };
@@ -441,6 +442,39 @@ export class Engine {
     });
     if (!at) this.clip = { ...c, from: id, page: num, n };
     return r;
+  }
+  /** Makes one object of several, in front of what lies between them. */
+  group(id: number, page: number, items: number[]): EditResult {
+    return this.editPage(id, page, (pe, q) => {
+      const { doc } = pe, its = items.map((i) => q.items[i]).filter(Boolean).sort((a, b) => a.at - b.at), top = its[its.length - 1];
+      if (its.length < 2) throw new Error('Select two or more objects to group them.');
+      const box = union(its.map((i) => itemBox(q.c, i))), layers = (it: Item) => layersAt(q.c.objs[it.objs[0]].mk), on = layers(top);
+      // The group is on the layers of its topmost object. Others stay on their own inside it.
+      const ops = its.map((it) => { const s = emitItem(q.c, it, IDENT, {}, null, false, true), own = layers(it).filter((n) => !on.includes(n)); return own.map((n) => `/OC ${nameStr(n)} BDC\n`).join('') + s + 'EMC\n'.repeat(own.length); }).join('');
+      const pad = Math.max(2, ...its.flatMap((it) => (it.block ? it.block.styles.map((y) => y.size * 0.5) : it.objs.map((i) => { const { st } = q.c.objs[i]; return 2 * st.lw * Math.hypot(...st.ctm.slice(0, 4)); })))), data = latin1(ops);
+      const name = pe.add('XObject', 'PEg', doc.add(new Stream(dict({ Type: N('XObject'), Subtype: N('Form'), BBox: [box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad], PEdBox: box, Resources: trimmed(doc, q.res ?? new Map(), data) }), data)));
+      return rewrite(q.c, its, (it) => (it === top ? `q\n${nameStr(name)} Do\nQ\n` : ''), 'same', (it) => (it === top ? 1 : 0));
+    });
+  }
+  /** Lines objects up with each other or, with `toPage`, with the page, or spaces them evenly. Goes by what it looks like on screen. */
+  align(id: number, page: number, items: number[], annots: number[], how: AlignTo, toPage: boolean): EditResult {
+    const s = this.ds(id), d = s.doc.dict(s.pages[page])!, pb = pageBoxOf(s.doc, d), rot = rotationOf(s.doc, d), q = this.parse(s, page), as = listAnnots(s.doc, d).filter((a) => annots.includes(a.id));
+    const all = [...items.map((i) => ({ i, a: -1, v: toView(pb, rot, itemBox(q.c, q.items[i])) })), ...as.map((a) => ({ i: -1, a: a.id, v: toView(pb, rot, a.box) }))];
+    const [w, h] = rot % 180 ? [pb[3] - pb[1], pb[2] - pb[0]] : [pb[2] - pb[0], pb[3] - pb[1]], ref: Box = toPage || all.length < 2 ? [0, 0, w, h] : union(all.map((x) => x.v));
+    const n = /^(left|center|right|across)$/.test(how) ? 0 : 1, by = new Map<(typeof all)[number], number>();
+    if (how === 'across' || how === 'down') {
+      const line = [...all].sort((x, y) => x.v[n] + x.v[n + 2] - y.v[n] - y.v[n + 2]), gap = (ref[n + 2] - ref[n] - line.reduce((t, x) => t + x.v[n + 2] - x.v[n], 0)) / (line.length - 1);
+      if (line.length < 2) throw new Error('Select two or more objects to space them evenly.');
+      let at = ref[n];
+      for (const x of line) { by.set(x, at - x.v[n]); at += x.v[n + 2] - x.v[n] + gap; }
+    } else for (const x of all) by.set(x, how === 'left' || how === 'top' ? ref[n] - x.v[n] : how === 'right' || how === 'bottom' ? ref[n + 2] - x.v[n + 2] : (ref[n] + ref[n + 2] - x.v[n] - x.v[n + 2]) / 2);
+    const o = fromView(pb, rot, 0, 0), move = (x: (typeof all)[number]): Mat => { const p = fromView(pb, rot, n ? 0 : by.get(x)!, n ? by.get(x)! : 0); return [1, 0, 0, 1, p[0] - o[0], p[1] - o[1]]; };
+    const far = all.filter((x) => Math.abs(by.get(x)!) > 1e-3);
+    if (!far.length) return { info: this.info(s) };
+    const marks = () => { for (const x of far) if (x.a >= 0) updateAnnot(s.doc, as.find((a) => a.id === x.a)!, { T: move(x) }); };
+    if (far.every((x) => x.i < 0)) return this.annotTx(s, page, marks);
+    // All that are selected are written again, so that they stay selected.
+    return this.editPage(id, page, (pe, q) => { marks(); const T = new Map(all.filter((x) => x.i >= 0).map((x) => [q.items[x.i], Math.abs(by.get(x)!) > 1e-3 ? move(x) : IDENT])); return rewrite(q.c, [...T.keys()], (it) => emitItem(q.c, it, T.get(it)!, {}, pe), 'same'); });
   }
   /** Break a grouped form apart into directly editable objects. */
   ungroup(id: number, page: number, item: number) {

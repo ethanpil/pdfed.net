@@ -68,6 +68,18 @@ svg.ov *{vector-effect:non-scaling-stroke}
 .mq{fill:#2f8cff22;stroke:var(--sel);stroke-width:1}
 .hd{fill:#fff;stroke:var(--sel);stroke-width:1.4}
 .guide{stroke:#ff3dbb;stroke-width:1}
+.gl{stroke:#16b8d6;stroke-width:1;pointer-events:none}
+.gl.hit{stroke:transparent;stroke-width:7}
+body:not(.glock) .t-select .gl.hit{pointer-events:stroke}
+.gh{cursor:ns-resize}.gv{cursor:ew-resize}
+.ruler{display:none;position:absolute;touch-action:none}
+.rulers .ruler{display:block}
+.rulers .scroll{inset:18px 0 0 18px}
+.rulers #float{top:28px}
+.rh{top:0;left:18px;width:calc(100% - 18px);height:18px;border-bottom:1px solid var(--line);cursor:ns-resize}
+.rv{left:0;top:18px;width:18px;height:calc(100% - 18px);border-right:1px solid var(--line);cursor:ew-resize}
+.rc{left:0;top:0;width:18px;height:18px;background:var(--chrome);border-radius:0;border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
+.rc::after{content:"";position:absolute;inset:5px;border:solid var(--dim);border-width:1px 0 0 1px}
 .find{fill:#ffd40066}.find.cur{fill:#ff8a0088}
 .shade{fill:#0009;pointer-events:none}
 .tsel{fill:#2f8cff44}

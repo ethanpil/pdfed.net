@@ -1,5 +1,5 @@
 import type { AnnotInfo } from '../core/annots';
-import type { Align, EditResult, ItemInfo, PageContent, TextOp, TextStyle } from '../core/engine';
+import type { AlignTo, Align, EditResult, ItemInfo, PageContent, TextOp, TextStyle } from '../core/engine';
 import type { RGB } from '../core/content';
 import { FAMILY_LIST } from '../core/families';
 import { apply, toView, fromView, IDENT, turn, within, type Mat } from '../core/geom';
@@ -47,6 +47,13 @@ const textControls = (st: TextStyle, align: Align, leading: number, fonts: PageC
   ].filter((x): x is HTMLDivElement => !!x);
 };
 const arrangeRow = () => row(btn('front', 'Bring to front', () => cmd('front')), btn('up', 'Bring forward', () => cmd('forward')), btn('down', 'Send backward', () => cmd('backward')), btn('back', 'Send to back', () => cmd('back')), h('span', { class: 'grow' }), btn('copy', 'Duplicate', () => cmd('duplicate')), btn('trash', 'Delete', () => cmd('delete')));
+let toPage = false;
+const alignRows = (n: number) => {
+  const to = n < 2 || toPage, go = (how: AlignTo) => () => void edit((d) => (d.sel.items.length || d.sel.annots.length ? api.align(d.info.id, d.sel.page, d.sel.items, d.sel.annots, how, to) : Promise.resolve(null)), true);
+  const b = (how: AlignTo, label: string, off = false) => btn(`a${how}`, label, go(how), { disabled: off });
+  return [row(b('left', 'Align left edges'), b('center', 'Center left to right'), b('right', 'Align right edges'), b('top', 'Align top edges'), b('middle', 'Center top to bottom'), b('bottom', 'Align bottom edges')),
+    n > 1 ? row(b('across', 'Space evenly across', n < 3 && !to), b('down', 'Space evenly down', n < 3 && !to), h('span', { class: 'grow' }), h('label', { style: 'white-space:nowrap' }, h('input', { type: 'checkbox', checked: toPage, onchange: (e: Event) => { toPage = (e.target as HTMLInputElement).checked; emit('sel'); } }), 'To the page')) : null].filter((x) => !!x);
+};
 /** Where the selection is on screen, how large and how far turned. A turned object is measured along its own axes. */
 const measure = (t: Tab, c: PageContent) => {
   const { box, rot } = t.info.pages[t.sel.page], v = toView(box, rot, selBox(t, c)!), { F, b } = selFrame(t, c)!, turned = F !== IDENT;
@@ -82,6 +89,8 @@ const itemProps = (t: Tab, c: PageContent): Node[] => {
   out.push(h('h3', null, its.length + annots.length > 1 ? `${its.length + annots.length} objects` : its[0] ? names[its[0].kind] : ''));
   out.push(...geometry(t, c));
   if (its.length) { out.push(h4('Order')); out.push(arrangeRow()); }
+  out.push(h4('Align'), ...alignRows(its.length + annots.length));
+  if (its.length > 1) out.push(row(h('button', { type: 'button', class: 'b', onclick: () => cmd('group') }, icon('group'), 'Group')));
   const texts = its.filter((x) => x.kind === 'text' && x.lines?.length), shapes = its.filter((x) => x.kind === 'path'), one = its.length === 1 && !annots.length ? its[0] : null;
   // Runs on what is selected when its turn comes: the edits before it can give objects other numbers.
   const run = (f: (id: number, page: number, items: number[]) => Promise<EditResult>) => void edit(async (d) => (d.sel.items.length ? f(d.info.id, d.sel.page, d.sel.items) : null), true);

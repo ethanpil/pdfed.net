@@ -9,8 +9,8 @@ const root = path.resolve('dist'), MIME = { '.html': 'text/html', '.js': 'text/j
 // Served from a sub-folder, as GitHub Pages does.
 const serve = () => http.createServer((q, r) => { const u = decodeURIComponent(q.url.split('?')[0]).replace(/^\/pdfed\.net\//, '/'), f = path.join(root, u.endsWith('/') ? u + 'index.html' : u); fs.readFile(f, (e, d) => { r.writeHead(e ? 404 : 200, { 'content-type': MIME[path.extname(f)] ?? 'application/octet-stream' }); r.end(d); }); }).listen(0);
 const browser = await pw[kind].launch();
-let bad = 0;
-const ok = (n, v, x = '') => { if (!v) bad++; console.log(v ? 'ok  ' : 'FAIL', n, v ? '' : x); };
+let bad = 0, good = 0;
+const ok = (n, v, x = '') => { if (v) good++; else bad++; console.log(v ? 'ok  ' : 'FAIL', n, v ? '' : x); };
 /** A separate browser profile with the sample open, so the parts below can run side by side. */
 const start = async (init, own = false) => {
 const srv = serve(), base = `http://localhost:${srv.address().port}/pdfed.net/`;
@@ -581,6 +581,28 @@ await page.setViewportSize({ width: 390, height: 800 }); await idle(300); const 
 ok('the find bar fits on a phone', bar.x >= 0 && kids, bar);
 clean('replacing', errs);
 };
-const parts = { replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY?.split(',');
-await Promise.all(Object.entries(parts).filter(([n]) => !only || only.includes(n)).map(async ([n, f]) => { const t = Date.now(); await f().catch((e) => ok('ran to the end', false, e.stack)); if (process.env.TIMES) console.log(`ok ${n} took ${Math.round((Date.now() - t) / 1000)}s`); }));
-await browser.close(); console.log(bad ? `${bad} failed` : 'all passed'); process.exit(bad ? 1 : 0);
+const placing = async () => {
+const { page, errs, idle, open, spot, dragBy, listed, heading, val, snap } = await start();
+const x = () => val('Distance from left, in points'), y = () => val('Distance from top, in points'), hit = (n) => page.locator('#props').getByRole('button', { name: n, exact: true }).click().then(() => idle(500));
+await open('0 g 100 600 40 40 re f 0 0 1 rg 200 500 60 60 re f 1 0 0 rg 400 300 50 50 re f');
+await page.mouse.click(...(await spot(300, 700))); await page.keyboard.press('Control+a'); await idle(400); await snap('28-align');
+await hit('Align left edges'); await hit('Space evenly down');
+await page.mouse.click(...(await spot(300, 700))); const cs = []; for (const n of [2, 1, 0]) { await page.locator('#panel .ob').nth(n).click(); await idle(300); cs.push([await x(), await y()]); }
+ok('objects line up and are spaced evenly', cs.every((c) => c[0] === 100) && cs[0][1] === 152 && cs[2][1] === 442 && Math.abs(cs[1][1] - 287) < 1, cs);
+await page.mouse.click(...(await spot(300, 700))); await page.keyboard.press('Control+a'); await page.keyboard.press('Control+g'); await idle(600);
+ok('objects can be grouped', (await listed()).length === 1 && (await heading()) === 'Group', await listed());
+await page.keyboard.press('Control+Shift+g'); await idle(600); ok('and split again', (await listed()).length === 3, await listed());
+// A guide out of the ruler, and an object that snaps to it
+const r = await page.locator('.ruler.rv').boundingBox(), to = await spot(300, 400);
+await dragBy([r.x + 8, r.y + 300], to); ok('a guide comes out of the ruler', (await page.locator('.gl.hit').count()) === 1); await snap('29-guide');
+await page.mouse.click(...(await spot(500, 700))); const k = (await page.locator('.page').first().boundingBox()).width / 612;
+const [sx, sy] = await spot(120, 170), dx = (300 - 100) * k - 3; await dragBy([sx, sy], [sx + dx, sy]);
+ok('objects snap to it', Math.abs((await x()) - 300) < 0.6, await x());
+await dragBy(await spot(300, 700), [r.x + 5, r.y + 400]); ok('and it goes away when it is dragged back', (await page.locator('.gl.hit').count()) === 0);
+await page.locator('[data-m="View"]').click(); await page.getByRole('menuitem', { name: 'Rulers' }).click(); await idle(300); ok('the rulers can be hidden', !(await page.locator('.ruler.rv').isVisible()));
+clean('placing', errs);
+};
+const parts = { placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);
+if (odd.length) { console.log(`There is no part called ${odd}`); process.exit(1); }
+await Promise.all(Object.entries(parts).filter(([n]) => only.includes(n)).map(async ([n, f]) => { const t = Date.now(); await f().catch((e) => ok('ran to the end', false, e.stack)); if (process.env.TIMES) console.log(`ok ${n} took ${Math.round((Date.now() - t) / 1000)}s`); }));
+await browser.close(); console.log(`${good} checks passed, ${bad} failed`); process.exit(bad ? 1 : 0);

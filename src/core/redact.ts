@@ -267,7 +267,7 @@ export const carryOut = (p: Plan, re: ResEdit): { data: Uint8Array; said: Set<nu
   return rewrite(c, items, (it) => now.get(it.objs[0]) ?? emitObj(c, c.objs[it.objs[0]], IDENT), 'same', undefined, true);
 };
 /** Resources without the entries that `data` has no use for. A group that has none of its own may get at names in these. */
-const trimmed = (doc: Doc, res: Dict, data: Uint8Array): Dict => {
+export const trimmed = (doc: Doc, res: Dict, data: Uint8Array): Dict => {
   const used = namesIn(data), out: Dict = new Map(res);
   const groups = (r: Dict, depth = 0) => { for (const [k, v] of doc.dict(r.get('XObject')) ?? []) { const f = doc.get(v); if (used.has(k) && f instanceof Stream && doc.name(f.dict.get('Subtype')) === 'Form' && !doc.dict(f.dict.get('Resources')) && depth < 5) { const n = used.size; for (const x of namesIn(doc.data(f))) used.add(x); if (used.size > n) groups(r, depth + 1); } } };
   groups(res);
