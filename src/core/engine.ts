@@ -448,12 +448,12 @@ export class Engine {
     return this.editPage(id, page, (pe, q) => {
       const { doc } = pe, its = items.map((i) => q.items[i]).filter(Boolean).sort((a, b) => a.at - b.at), top = its[its.length - 1];
       if (its.length < 2) throw new Error('Select two or more objects to group them.');
-      const box = union(its.map((i) => itemBox(q.c, i))), layers = (it: Item) => layersAt(q.c.objs[it.objs[0]].mk), on = layers(top);
-      // The group is on the layers of its topmost object. Others stay on their own inside it.
+      const box = union(its.map((i) => itemBox(q.c, i))), layers = (it: Item) => layersAt(q.c.objs[it.objs[0]].mk), on = layers(top).filter((n) => its.every((it) => layers(it).includes(n)));
+      // The group is on the layers they all share. Any others stay inside, so that hiding one object doesn't hide the rest.
       const ops = its.map((it) => { const s = emitItem(q.c, it, IDENT, {}, null, false, true), own = layers(it).filter((n) => !on.includes(n)); return own.map((n) => `/OC ${nameStr(n)} BDC\n`).join('') + s + 'EMC\n'.repeat(own.length); }).join('');
       const pad = Math.max(2, ...its.flatMap((it) => (it.block ? it.block.styles.map((y) => y.size * 0.5) : it.objs.map((i) => { const { st } = q.c.objs[i]; return 2 * st.lw * Math.hypot(...st.ctm.slice(0, 4)); })))), data = latin1(ops);
       const name = pe.add('XObject', 'PEg', doc.add(new Stream(dict({ Type: N('XObject'), Subtype: N('Form'), BBox: [box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad], PEdBox: box, Resources: trimmed(doc, q.res ?? new Map(), data) }), data)));
-      return rewrite(q.c, its, (it) => (it === top ? `q\n${nameStr(name)} Do\nQ\n` : ''), 'same', (it) => (it === top ? 1 : 0));
+      return rewrite(q.c, its, (it) => (it === top ? `q\n${nameStr(name)} Do\nQ\n` : ''), 'same', (it) => (it === top ? 1 : 0), false, its.some((it) => layers(it).length !== on.length) ? () => on : undefined);
     });
   }
   /** Lines objects up with each other or, with `toPage`, with the page, or spaces them evenly. Goes by what it looks like on screen. */
@@ -486,7 +486,7 @@ export class Engine {
       const bb = doc.nums(f.dict.get('BBox')), mt = doc.nums(f.dict.get('Matrix'));
       const res = doc.dict(f.dict.get('Resources')) ?? q.res;
       const body = inlineContent(doc.data(f), res, doc, pe, (x) => x, mul(mt.length === 6 ? (mt as unknown as Mat) : IDENT, o.st.ctm));
-      const head = `${mt.length === 6 ? mt.join(' ') + ' cm\n' : ''}${bb.length === 4 ? `${bb[0]} ${bb[1]} ${bb[2] - bb[0]} ${bb[3] - bb[1]} re W n\n` : ''}`;
+      const head = `${mt.length === 6 ? mt.join(' ') + ' cm\n' : ''}${bb.length === 4 && !f.dict.has('PEdBox') ? `${bb[0]} ${bb[1]} ${bb[2] - bb[0]} ${bb[3] - bb[1]} re W n\n` : ''}`;
       const probe = parseContent(doc, latin1(body), pe.res, [-1e6, -1e6, 1e6, 1e6]);
       if (!probe.objs.length) throw new Error('This group is empty.');
       const bal = probe.badQ.length ? (() => { const d = latin1(body); for (const p of probe.badQ) d[p] = 32; return d; })() : latin1(body);
@@ -1084,26 +1084,29 @@ export class Engine {
 
   // ---- search, metadata and saving
   /** Where a query is in each text object of a page: from which character to which, and how much of those two isn't part of it. */
-  private hits(s: DocState, q: Parsed, { text: want, exact, whole }: Query): { item: number; at: { a: number; b: number; pre: string; post: string }[] }[] {
+  private hits(s: DocState, q: Parsed, { text: want, exact, whole }: Query): { item: number; /** Text inside a group can be found, but not edited there. */ inner: boolean; b: Parameters<typeof quads>[0]; at: { a: number; b: number; pre: string; post: string }[] }[] {
     const low = (t: string) => (exact ? t : t.toLowerCase()), needle = low(want), away = this.away(s, q);
     return !needle ? [] : q.items.flatMap((it, item) => {
       const b = it.block;
-      if (!b?.chars.length || away(q.c.objs[it.objs[0]])) return [];
+      if (away(q.c.objs[it.objs[0]])) return [];
+      return (b ? [{ b: b as Parameters<typeof quads>[0], us: b.chars.map((c) => c.u) }] : q.c.objs[it.objs[0]].type === 'form' ? this.readBlocks(s, { ...q, items: [it] }).map((x) => ({ b: x, us: x.chars })) : []).flatMap(({ b, us }) => {
+      if (!us.length) return [];
       let text = '';
       const at: number[] = [], start: number[] = [], out: { a: number; b: number; pre: string; post: string }[] = [];
-      b.chars.forEach((c, i) => { const u = low(c.u === '\n' ? ' ' : c.u); start.push(text.length); for (let k = 0; k < u.length; k++) at.push(i); text += u; });
+      us.forEach((c, i) => { const u = low(c === '\n' ? ' ' : c); start.push(text.length); for (let k = 0; k < u.length; k++) at.push(i); text += u; });
       for (const i of occurrences(text, needle, whole)) {
         // One glyph can stand for several letters, such as fi.
         const e = i + needle.length, a = at[i], z = at[e - 1];
-        out.push({ a, b: z + 1, pre: b.chars[a].u.slice(0, i - start[a]), post: b.chars[z].u.slice(e - start[z]) });
+        out.push({ a, b: z + 1, pre: us[a].slice(0, i - start[a]), post: us[z].slice(e - start[z]) });
       }
-      return out.length ? [{ item, at: out }] : [];
+      return out.length ? [{ item, inner: !it.block, b, at: out }] : [];
+      });
     });
   }
   /** The outlines of each match on a page. One that goes over the end of a line has several. */
   find(id: number, page: number, query: Query): number[][][] {
     const s = this.ds(id), q = this.parse(s, page);
-    return this.hits(s, q, query).flatMap((h) => h.at.map((m) => quads(q.items[h.item].block!, m.a, m.b)));
+    return this.hits(s, q, query).flatMap((h) => h.at.map((m) => quads(h.b, m.a, m.b)));
   }
   /** Replaces the matches on a page, or only the one with the number `nth`. `missed` are those that couldn't be. */
   async replace(id: number, pid: number, query: Query, to: string, nth = -1): Promise<EditResult & { done: number; missed: number }> {
@@ -1114,6 +1117,7 @@ export class Engine {
       n -= h.at.length;
       const at = h.at.filter((_, i) => nth < 0 || n + i === nth);
       if (!at.length) continue;
+      if (h.inner) { missed += at.length; continue; }
       try {
         await this.textBegin(id, page, h.item, 0.01);
         const { chars } = this.session!.b, edits: { a: number; b: number; text: string; post: string }[] = [];

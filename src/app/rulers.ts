@@ -20,6 +20,7 @@ export const setRulers = (v: boolean, keep = true) => { document.body.classList.
 const stride = (px: number) => { for (let s = 1; ; s *= 10) for (const m of [1, 2, 5]) if (s * m * px >= 38) return s * m; };
 const draw = () => {
   const t = app.cur;
+  for (const c of [across, down, corner]) c.style.visibility = t ? '' : 'hidden';
   if (!rulers()) return;
   const e = t && live.get(t.info.pages[t.page]?.id), css = getComputedStyle(document.documentElement), fg = css.getPropertyValue('--dim'), bg = css.getPropertyValue('--chrome'), lit = css.getPropertyValue('--raise'), d = Math.min(3, devicePixelRatio || 1);
   for (const c of [across, down]) {

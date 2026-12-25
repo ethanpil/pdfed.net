@@ -1249,3 +1249,22 @@ test('lines objects up and spaces them, as seen on a turned page too', async () 
   expect(e.content(id, 0).annots[0].box[2]).toBeCloseTo(612, 0);
   expect(e.version(id)).toBe(v + 1);
 });
+
+test('a group doesn’t hide, cut off or lose track of what is in it', async () => {
+  const e = await makeEngine(), { id, pages } = e.open(pdf({ content: 'BT /F 20 Tf 100 700 Td (Secret) Tj ET BT /F 20 Tf 100 500 Td (Other) Tj ET 1 0 0 rg 300 300 50 50 re f', res: '/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>' }));
+  const R = { scale: 1, x: 0, y: 0, w: 612, h: 792 }, look = () => e.render(id, 0, R).data;
+  e.setHidden(id, 0, [2], true, []);
+  const before = look();
+  e.group(id, 0, [0, 1, 2]);
+  expect(e.content(id, 0).items.map((i) => [i.kind, i.hidden])).toEqual([['form', false]]);
+  expect(diff(before, look())).toBeLessThan(2e-4);
+  expect(e.find(id, 0, { text: 'secret' })).toHaveLength(1);
+  expect(await e.replace(id, pages[0].id, { text: 'secret' }, 'x')).toMatchObject({ done: 0, missed: 1 });
+  e.ungroup(id, 0, 0);
+  expect(e.content(id, 0).items.map((i) => i.hidden)).toEqual([false, false, true]);
+  expect(e.content(id, 0).items[0].clipped).toBeFalsy();
+  await e.replace(id, pages[0].id, { text: 'other' }, 'Other text that goes on well past the group');
+  const d = look();
+  let dark = 0; for (let y = 270; y < 295; y++) for (let x = 400; x < 470; x++) if (d[(y * 612 + x) * 4] < 100) dark++;
+  expect(dark).toBeGreaterThan(20);
+});
