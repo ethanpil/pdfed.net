@@ -34,7 +34,7 @@ export type PObj = {
 export type Tag = { W: number; L: number; A: number; B: number[]; I: number; raw: boolean };
 /** `mk` is the marked content around the range, not counting its own. */
 export type Range = { s: number; e: number; o0: number; o1: number; kind: 'q' | 'tag' | 'oc'; mk: Mark | null };
-export type Content = { data: Uint8Array; objs: PObj[]; clean: boolean; units: Range[]; badQ: number[]; open: number; end: Snap; fonts: Map<string, PdfFont>; /** Text that cuts out what follows, whether or not it's seen itself. */ cuts: PObj[] };
+export type Content = { data: Uint8Array; objs: PObj[]; clean: boolean; units: Range[]; badQ: number[]; open: number; end: Snap; fonts: Map<string, PdfFont>; /** Text that cuts out what follows, whether or not it's seen itself. */ cuts: PObj[]; /** Whether there is text in a font that isn't there, about which nothing else is known. */ blind: boolean };
 
 const g2 = (v: number): RGB => { const x = Math.max(0, Math.min(1, v)); return [x, x, x]; };
 const cmyk = (c: number, m: number, y: number, k: number): RGB => [(1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k)];
@@ -71,6 +71,7 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
   const stack: { st: GState; s: number; o0: number; mc: number; mcMin: number }[] = [];
   const mcs: { mk: Mark; pe: Tag | null; depth: number; kind: Range['kind'] | '' }[] = [];
   const badQ: number[] = [], cuts: PObj[] = [];
+  let blind = false;
   let clean = true, args: Obj[] = [], argStart = -1;
   let tlm: Mat | null = null, tm: Mat = IDENT, adv = 0;
   let segs: number[] = [], pathStart = -1, cx = 0, cy = 0, clipPending = '';
@@ -139,7 +140,7 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
   const show = (parts: Obj[], s: number, before = '') => {
     let font = fonts.get(st.font);
     if (!font) { const f = getFont(doc, res, st.font); if (f) fonts.set(st.font, (font = f)); }
-    if (!font) return;
+    if (!font) { if (parts.some((p) => p instanceof PStr && p.b.length)) blind = true; return; }
     const { fs, tz, tc, tw, ts } = st, glyphs: TextRun['glyphs'] = [];
     let x = 0;
     for (const p of parts) {
@@ -322,7 +323,7 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
     args = []; argStart = -1;
   }
   if (stack.length || lv.depth) clean = false;
-  return { data, objs, clean, units, badQ, open: stack.length, end: { lv, n: lv.log.length, tlm: null, adv: 0 }, fonts, cuts };
+  return { data, objs, clean, units, badQ, open: stack.length, end: { lv, n: lv.log.length, tlm: null, adv: 0 }, fonts, cuts, blind };
 };
 
 // State operators collapse to the shortest equivalent sequence. Logs only ever

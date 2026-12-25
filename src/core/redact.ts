@@ -2,7 +2,7 @@
 // lines and shapes are cut off at its edge, and the pixels of pictures are
 // painted over in the picture itself.
 import { concat, EOF, isDict, latin1, Lexer, Name, nameStr, num, Op, Ref, Stream, type Dict, type Doc, type Obj } from './cos';
-import { parseContent, type Content, type PObj } from './content';
+import { parseContent, segPts, type Content, type PObj } from './content';
 import { cleaned, emitObj, rewrite, ResEdit, type Item } from './edit';
 import { apply, bboxOf, IDENT, inv, mul, type Box, type Mat } from './geom';
 import { dropWording, namesIn } from './pages';
@@ -179,14 +179,16 @@ export const rowsUnder = (a: Area, w: number, h: number, f: (y: number, x0: numb
 // ---- a page or a group
 export type Picture = { dict: Dict; data: Uint8Array; mask?: { dict: Dict; data: Uint8Array } };
 /** What happens to an object: a group is rewritten, a picture replaced, and null takes it away. */
-type Plan = { /** Whether something is gone from `c` already. */ cut: boolean; c: Content; res: Dict | null; areas: Area[]; at: Map<number, { group: Plan; form: Stream } | { pic: Picture } | null> };
-export type Paint = (o: PObj, res: Dict | null, areas: Area[], body: Uint8Array) => Promise<Picture | null>;
+type Plan = { /** Whether something is gone from `c` already. */ cut: boolean; c: Content; res: Dict | null; areas: Area[]; at: Map<number, { group: Plan; form: Stream } | { pic: Picture; box?: Box } | null> };
+/** Paints over a picture or, with `box`, over anything else, which is turned into a picture of that part of the page. */
+export type Paint = (o: PObj, res: Dict | null, areas: Area[], body: Uint8Array, box?: Box) => Promise<Picture | null>;
 const whole = (q: number[][], areas: Area[]) => areas.some((a) => q.every((p) => a.every((c, i) => side(c, a[(i + 1) % a.length], p) >= -1e-6)));
 const quadOf = (o: PObj) => areaOf([o.quad![0], o.quad![1], o.quad![3], o.quad![2]]);
 const WIDE: Box = [-1e7, -1e7, 1e7, 1e7];
 
 /** Works out what has to go. Pictures are painted over by `paint`, which can take a while, so nothing is changed yet. */
 export const plan = async (doc: Doc, c: Content, res: Dict | null, areas: Area[], paint: Paint, depth = 0): Promise<Plan> => {
+  if (c.blind) throw new Error('has text in a font that’s missing from the file, which can’t be removed safely');
   // Letters that cut out what follows them are repeated wherever that is written again, so they go before anything else.
   const cut = c.cuts.map((o) => ({ o, gone: lettersUnder(o, areas) })).filter((x) => x.gone.some(Boolean));
   if (cut.length) {
@@ -210,11 +212,19 @@ export const plan = async (doc: Doc, c: Content, res: Dict | null, areas: Area[]
       if (depth > 12 || Math.abs(M[0] * M[3] - M[1] * M[2]) < 1e-12) continue;
       const own = doc.dict(f.dict.get('Resources')) ?? res, I = inv(M), inner = await plan(doc, cleaned(doc, parseContent(doc, doc.data(f), own, WIDE), own, WIDE), own, areas.map((a) => moved(a, I)), paint, depth + 1);
       if (touches(inner)) out.at.set(o.i, { group: inner, form: f });
+    } else if (o.type === 'path') {
+      // Tiles can hold pictures and words, which would still be there for the rest of the shape.
+      const tiled = [/^[fFBb]/.test(o.paint!) && o.st.fp, /^[SsBb]/.test(o.paint!) && o.st.sp].some((p) => p && doc.num(doc.dict(doc.dict(res?.get('Pattern'))?.get(p.name))?.get('PatternType')) === 1);
+      if (!tiled || !areas.some((a) => !apart(o.box, bboxOf(a)))) continue;
+      const pic = o.box[2] - o.box[0] > 0 && o.box[3] - o.box[1] > 0 ? await paint(o, res, areas, latin1(emitObj(c, o, IDENT)), o.box) : null;
+      out.at.set(o.i, pic && { pic, box: o.box });
     } else if (o.type === 'shading' && o.st.clip && whole([[o.st.clip[0], o.st.clip[1]], [o.st.clip[2], o.st.clip[1]], [o.st.clip[2], o.st.clip[3]], [o.st.clip[0], o.st.clip[3]]], areas)) out.at.set(o.i, null);
   }
   return out;
 };
 const pathAfter = (o: PObj, areas: Area[]): { geo: string; paint: string }[] | null => {
+  const lw = o.st.lw * Math.hypot(...o.st.ctm.slice(0, 4)), b = bboxOf(segPts(o.segs!)), wide: Box = [b[0] - lw, b[1] - lw, b[2] + lw, b[3] + lw];
+  if (areas.every((a) => apart(wide, bboxOf(a)))) return null;
   const M = o.st.ctm, det = Math.abs(M[0] * M[3] - M[1] * M[2]);
   if (det < 1e-12) return null;
   const I = inv(M), all = subs(o.segs!, I), p = o.paint!, close = /^[sb]/.test(p), w = (o.st.lw * Math.sqrt(det)) / 2, out: { geo: string; paint: string }[] = [];
@@ -235,12 +245,13 @@ export const carryOut = (p: Plan, re: ResEdit): { data: Uint8Array; said: Set<nu
   for (const o of c.objs) {
     const w = p.at.get(o.i);
     if (o.type === 'text') { const gone = lettersUnder(o, areas); if (gone.some(Boolean)) now.set(o.i, gone.every(Boolean) ? '' : emitObj(c, { ...o, run: { ...o.run!, body: without(o, gone) } }, IDENT)); }
-    else if (o.type === 'path') { const r = pathAfter(o, areas); if (r) now.set(o.i, r.map((x) => emitObj(c, { ...o, ...x }, IDENT)).join('')); }
+    else if (o.type === 'path' && w === undefined) { const r = pathAfter(o, areas); if (r) now.set(o.i, r.map((x) => emitObj(c, { ...o, ...x }, IDENT)).join('')); }
     else if (w === null) now.set(o.i, '');
     else if (w && 'pic' in w) {
-      const { dict: d, data, mask } = w.pic;
+      const { dict: d, data, mask } = w.pic, b = w.box;
       if (mask) d.set('SMask', doc.add(new Stream(mask.dict, mask.data)));
-      now.set(o.i, swap(o, re.add('XObject', 'PEi', doc.add(new Stream(d, data)))));
+      const name = re.add('XObject', 'PEi', doc.add(new Stream(d, data)));
+      now.set(o.i, b ? `q\n${[b[2] - b[0], 0, 0, b[3] - b[1], b[0], b[1]].map(num).join(' ')} cm\n${nameStr(name)} Do\nQ\n` : swap(o, name));
     } else if (w) {
       const sub = new ResEdit(doc, re.embeds, new Map(w.group.res ?? [])), r = carryOut(w.group, sub), d: Dict = new Map(w.form.dict);
       for (const k of ['Filter', 'DecodeParms', 'Length', 'DL', 'PieceInfo', 'Metadata', 'LastModified', 'OPI', 'Ref', 'AF']) d.delete(k);

@@ -129,7 +129,7 @@ const spec = (m: Mark): Omit<AnnotSpec, 'geo'> => m === 'redact' ? redactSpec() 
 export const markPicked = (m: Mark) => { const x = picked; if (x && x.t === app.cur) void edit((d) => api.markText(d.info.id, x.a, x.b, spec(m)), true); };
 on(['tool'], () => {
   if (!picked) return;
-  if (app.tool in MARKS) { markPicked(app.tool as Mark); if (app.tool !== 'redact') setTool('read'); } else if (app.tool !== 'read') unpickText();
+  if (app.tool in MARKS) { markPicked(app.tool as Mark); if (app.tool === 'redact') unpickText(); else setTool('read'); } else if (app.tool !== 'read') unpickText();
 });
 on(['doc', 'tabs'], () => {
   const x = picked;

@@ -801,15 +801,18 @@ export class Engine {
     return n;
   }
   /** A picture with the parts under `areas` painted over, or null if it can't be read, in which case it has to go altogether. */
-  private async paintOver(s: DocState, o: PObj, body: Uint8Array, res: Dict | null, areas: Area[], fill: RGB): Promise<Picture | null> {
-    const { doc } = s, f = o.name === undefined ? null : doc.get(doc.dict(res?.get('XObject'))?.get(o.name)), src = f instanceof Stream ? f.dict : inlineDict(body);
+  private async paintOver(s: DocState, o: PObj, body: Uint8Array, res: Dict | null, areas: Area[], fill: RGB, box?: Box): Promise<Picture | null> {
+    const { doc } = s, f = box || o.name === undefined ? null : doc.get(doc.dict(res?.get('XObject'))?.get(o.name)), src = box ? new Map() as Dict : f instanceof Stream ? f.dict : inlineDict(body);
     if (!src) return null;
     const both = [src, doc.dict(src.get('SMask')), doc.dict(src.get('Mask'))].filter((d): d is Dict => !!d), dim = (k: string, l: string) => Math.max(...both.map((d) => doc.num(d.get(k) ?? d.get(l))));
     const stencil = doc.get(src.get('ImageMask') ?? src.get('IM')) === true, from = JSON.stringify([src.get('Filter') ?? src.get('F')].flat().map((x) => (x instanceof Ref ? doc.arr(x).map((y) => doc.name(y)).join() || doc.name(x) : doc.name(x))));
-    let w = dim('Width', 'W'), h = dim('Height', 'H');
+    const sharp = box ? Math.min(6, Math.sqrt(8e6 / ((box[2] - box[0]) * (box[3] - box[1])))) : 0;
+    let w = box ? Math.ceil((box[2] - box[0]) * sharp) : dim('Width', 'W'), h = box ? Math.ceil((box[3] - box[1]) * sharp) : dim('Height', 'H');
     if (!(w > 0 && h > 0)) return null;
     const k = Math.min(1, Math.sqrt(MAXPIX / (w * h)));
     w = Math.max(1, Math.round(w * k)); h = Math.max(1, Math.round(h * k));
+    /** To the picture's own pixels, counted from the bottom. */
+    const T: Mat = box ? [w / (box[2] - box[0]), 0, 0, h / (box[3] - box[1]), (-box[0] * w) / (box[2] - box[0]), (-box[1] * h) / (box[3] - box[1])] : [w, 0, 0, h, 0, 0];
     // Drawn on its own at its own size, which gives its pixels whatever format it is in.
     const m = new DocState(0, new Doc(blank())), pe = new PageEdit(m.doc, m.pages[0], new Map()), take = importer(doc, m.doc);
     try {
@@ -818,9 +821,13 @@ export class Engine {
         const d: Dict = new Map(f.dict);
         for (const x of ['OC', 'Interpolate', 'Metadata', 'Alternates', 'OPI', 'StructParent']) d.delete(x);
         ops = `/${pe.add('XObject', 'I', m.doc.add(take(new Stream(d, f.raw))))} Do`;
-      } else ops = inlineContent(body, res, doc, pe, take);
+      } else {
+        const cs = res?.get('ColorSpace');
+        if (cs !== undefined && !box) pe.res.set('ColorSpace', take(doc.get(cs)));
+        ops = inlineContent(body, res, doc, pe, take, box ? T : null);
+      }
       pe.page.set('MediaBox', [0, 0, w, h]);
-      pe.setData(latin1(`q ${w} 0 0 ${h} 0 0 cm\n${ops}\nQ\n`));
+      pe.setData(latin1(`q ${T.map(num).join(' ')} cm\n${ops}\nQ\n`));
       m.doc.commit();
       const rgb = stencil ? null : new Uint8Array(w * h * 3), alpha = new Uint8Array(w * h), band = Math.max(1, Math.floor(8e6 / w));
       let gray = true, bits = true, clear = false;
@@ -831,7 +838,7 @@ export class Engine {
           if (rgb) { rgb[p * 3] = data[i]; rgb[p * 3 + 1] = data[i + 1]; rgb[p * 3 + 2] = data[i + 2]; }
         }
       }
-      const to = mul(inv(o.st.ctm), [w, 0, 0, -h, 0, h]), ink = fill.map((v) => Math.round(v * 255));
+      const to = mul(box ? T : mul(inv(o.st.ctm), T), [1, 0, 0, -1, 0, h]), ink = fill.map((v) => Math.round(v * 255));
       for (const a of areas) rowsUnder(areaOf(a.map(([x, y]) => apply(to, x, y))), w, h, (y, x0, x1) => {
         for (let p = y * w + x0; p < y * w + x1; p++) { alpha[p] = 0; if (rgb) rgb.set(ink, p * 3); }
       });
@@ -864,13 +871,17 @@ export class Engine {
       if (!marks.length) continue;
       let q: Parsed;
       try { q = this.parse(s, i); } catch { throw new Error(`Page ${i + 1} is built in a way that can’t be redacted safely. Nothing was changed.`); }
-      todo.push({ r, q, areas, marks, p: await plan(doc, q.c, q.res, areas, (o, res, at, body) => this.paintOver(s, o, body, res, at, marks[0].fill ?? [1, 1, 1])) });
+      const p = await plan(doc, q.c, q.res, areas, (o, res, at, body, box) => this.paintOver(s, o, body, res, at, marks[0].fill ?? [1, 1, 1], box)).catch((e: Error) => { throw new Error(`Page ${i + 1} ${/^has /.test(e.message) ? e.message : 'is built in a way that can’t be redacted safely'}. Nothing was changed.`); });
+      todo.push({ r, q, areas, marks, p });
     }
     if (!todo.length) return { info: this.info(s) };
     return this.tx(s, todo.map((x) => x.r.num), () => {
       let fields = false;
       for (const { r, areas, marks, p } of todo) {
-        const pe = new PageEdit(doc, r, s.embeds), gone = annotsUnder(doc, pe.page, areas), o = carryOut(p, pe);
+        const pe = new PageEdit(doc, r, s.embeds);
+        // Those written straight into the list are looked at like all others.
+        pe.page.set('Annots', doc.arr(pe.page.get('Annots')).map((a) => (a instanceof Ref ? a : doc.add(a))));
+        const gone = annotsUnder(doc, pe.page, areas), o = carryOut(p, pe);
         if (leftUnder(doc, o.data, pe.res, areas)) throw new Error(`Some text on page ${s.pages.findIndex((x) => x.num === r.num) + 1} can’t be removed safely. Nothing was changed.`);
         for (const n of gone) if (doc.name(doc.dict(new Ref(n))?.get('Subtype')) === 'Widget') fields = true;
         for (const a of marks) gone.add(a.id);

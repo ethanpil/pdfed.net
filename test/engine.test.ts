@@ -1132,3 +1132,20 @@ test('redaction takes comments, links and answers in forms with it', async () =>
   expect(s).not.toMatch(/Top secret|Private note|\/Redact/);
   expect(e.fields(id, e.info(id).pages[0].id).fields.length).toBe(f.length - 1);
 });
+
+test('redaction gets at pictures in patterns, inline colors and annotations, and says when it can’t', async () => {
+  const e = await makeEngine(), str = (d: string, b: string) => `<<${d}/Length ${b.length}>>\nstream\n${b}\nendstream`;
+  const px = Array.from({ length: 64 }, (_, i) => String.fromCharCode(60 + i)).join('');
+  // The picture fills the shape as one large tile. The area covers the lower left quarter of it.
+  edge = 0.012;
+  const a = await same(e, pdf({ content: '/Pattern cs /P scn 100 200 m 500 200 l 500 600 l 100 600 l h f', res: '/Pattern<</P 5 0 R>>', more: [str('/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 400 400]/XStep 400/YStep 400/Matrix[1 0 0 1 100 200]/Resources<</XObject<</I 6 0 R>>>>', 'q 400 0 0 400 0 0 cm /I Do Q'), str('/Type/XObject/Subtype/Image/Width 8/Height 8/ColorSpace/DeviceGray/BitsPerComponent 8', px)] }), [100, 200, 300, 400]);
+  expect(inside(a.out)).not.toMatch(/PatternType|<=>\?@/);
+  await same(e, pdf({ content: 'q 400 0 0 400 100 200 cm BI /W 2 /H 2 /BPC 8 /CS /Cs1 ID \x00\x01\x02\x01 EI Q', res: '/ColorSpace<</Cs1[/Indexed/DeviceRGB 2<FF000000FF000000FF>]>>' }), [100, 200, 300, 400]);
+  edge = 2e-4;
+  const l = await same(e, pdf({ page: '/Annots[<</Type/Annot/Subtype/Link/Border[0 0 0]/Rect[100 100 200 120]/A<</S/URI/URI(http://secret.example)>>>>]' }), [90, 90, 210, 130]);
+  expect(inside(l.out)).not.toMatch(/secret/);
+  const { id } = e.open(pdf({ content: 'BT /F9 20 Tf 100 700 Td (Hidden) Tj ET' }));
+  mark(e, id, [90, 690, 300, 720]);
+  await expect(e.redact(id)).rejects.toThrow(/Page 1 has text in a font/);
+  expect(e.info(id).marks).toBe(1);
+});

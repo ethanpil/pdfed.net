@@ -509,6 +509,8 @@ await page.locator('[data-m=Tools]').click(); await menu('Apply redactions'); aw
 await page.keyboard.press('v'); await idle(400); await page.mouse.move(5, 5); await snap('25-redacted'); const objs = await page.locator('#panel').innerText(); ok('applying takes the words out', !/SECRET/.test(objs) && /Second line/.test(objs), objs);
 const dl = page.waitForEvent('download'); await page.keyboard.press('Control+s'); const f = path.resolve('test/out/redacted.pdf'); await (await dl).saveAs(f);
 await open(fs.readFileSync(f)); await idle(500); const o2 = await page.locator('#panel').innerText(); ok('and saving keeps them out', !/SECRET/.test(o2) && /Second line/.test(o2), o2);
+await page.keyboard.press('x'); await idle(300); await page.mouse.dblclick(...(await spot(120, 185))); await idle(300); await page.keyboard.press('m'); await said('Remove 1 marked area'); await page.keyboard.press('m'); await idle(500); ok('selected text is marked once', await said('Remove 1 marked area'), await page.locator('#props').innerText());
+await page.locator('[data-m=Page]').click(); await menu('as new PDF'); ok('extracting pages warns about marks too', await page.getByText('Redaction isn’t finished').waitFor({ timeout: 3000 }).then(() => true, () => false)); await page.getByRole('button', { name: 'Cancel' }).click();
 clean('redacting', errs); await page.context().close();
 };
 const parts = { redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY?.split(',');

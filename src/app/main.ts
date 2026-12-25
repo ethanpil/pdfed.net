@@ -238,7 +238,7 @@ const insertFile = async () => {
   }
   if (at > first) { goPage(first); toast(`Added ${plural(at - first, 'page')}.`); }
 };
-const extract = async () => { const t = app.cur!; await endText(); const p = pickedPages(t); try { download(new Blob([(await api.save(t.info.id, p)) as BlobPart], { type: 'application/pdf' }), t.name.replace(/\.pdf$/i, '') + `-pages-${p.length > 1 ? `${p[0] + 1}-${p[p.length - 1] + 1}` : p[0] + 1}.pdf`); toast(`Saved ${plural(p.length, 'page')} as a new PDF.`); } catch (e) { toast((e as Error).message, 'error'); } };
+const extract = async () => { const t = app.cur!; await endText(); const p = pickedPages(t); if (!(await checkMarks(p)) || app.cur !== t) return; try { download(new Blob([(await api.save(t.info.id, p)) as BlobPart], { type: 'application/pdf' }), t.name.replace(/\.pdf$/i, '') + `-pages-${p.length > 1 ? `${p[0] + 1}-${p[p.length - 1] + 1}` : p[0] + 1}.pdf`); toast(`Saved ${plural(p.length, 'page')} as a new PDF.`); } catch (e) { toast((e as Error).message, 'error'); } };
 const exportPng = async () => {
   const t = app.cur!;
   await endText();

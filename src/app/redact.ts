@@ -29,10 +29,11 @@ export const applyRedactions = async (): Promise<boolean> => {
   if (done) toast('Redacted. Save the file to keep it that way.');
   return done;
 };
-/** Before saving: what is marked but not removed can still be read by anyone. Returns whether to go on. */
-export const checkMarks = async (): Promise<boolean> => {
+/** Before saving all or some pages: what is marked but not removed can still be read by anyone. Returns whether to go on. */
+export const checkMarks = async (pages?: number[]): Promise<boolean> => {
   const t = app.cur, n = t?.info.marks ?? 0;
-  if (!n) return true;
+  if (!t || !n) return true;
+  if (pages && !(await api.comments(t.info.id)).some((x) => pages.includes(x.page) && x.annots.some((a) => a.type === 'Redact'))) return true;
   const r = await dialog('Redaction isn’t finished', [h('p', null, `This document has ${areas(n)}, but nothing under them has been removed yet. Anyone who opens the file could still read it.`)], 'Redact and save', { alt: 'Save with marks only' });
   if (!r) return false;
   return r.action === 'alt' || applyRedactions();
