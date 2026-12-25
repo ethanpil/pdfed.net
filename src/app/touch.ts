@@ -3,7 +3,7 @@
 // the view, whatever the tool. A pen works like a mouse.
 import { app } from './app';
 import { $ } from './dom';
-import { crop, fingers, grab, openAt, overlay, setZoom, text, twice } from './view';
+import { crop, fingers, grab, keepCaret, keysUp, openAt, overlay, setZoom, text, twice } from './view';
 
 const scroll = $('#scroll'), content = $('#content');
 /** Tools that are dragged across the page. The others only need a tap, so the page can be scrolled with them. */
@@ -24,7 +24,7 @@ const down = new Set<number>();
 
 /** Fields and buttons over the page take care of themselves. */
 const control = (t: Element) => !!t.closest('input,select,textarea,button');
-const forTool = (t: Element) => !!crop || t.hasAttribute('data-g') || t.hasAttribute('data-tip') || (DRAGGED.test(app.tool) && !text);
+const forTool = (t: Element) => !!crop || t.hasAttribute('data-g') || t.hasAttribute('data-tip') || t.hasAttribute('data-tc') || (DRAGGED.test(app.tool) && !text);
 const drop = () => { if (one) clearTimeout(one.timer); one = null; };
 const fire = (type: string, id: number, on: Element, t: At) => on.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: id, pointerType: 'touch', isPrimary: true, button: type === 'pointercancel' ? -1 : 0, buttons: type === 'pointerdown' ? 1 : 0, clientX: t.clientX, clientY: t.clientY, shiftKey: type === 'pointerdown' && app.more }));
 const stop = (e: Event) => { if (e.cancelable) e.preventDefault(); };
@@ -147,3 +147,20 @@ scroll.addEventListener('touchcancel', cancel);
 scroll.addEventListener('gesturechange', (e) => { if (two) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
 // Safari zooms the whole window otherwise.
 document.addEventListener('gesturestart', (e) => e.preventDefault());
+
+// ---- the keyboard on the screen, which covers the lower part of the window without making it smaller
+const vv = window.visualViewport, root = document.documentElement;
+if (vv) {
+  let was = false;
+  const fitIn = () => {
+    const up = keysUp();
+    root.style.setProperty('--vh', up ? `${vv.height}px` : ''); root.style.setProperty('--vt', up ? `${vv.offsetTop}px` : '');
+    if (up === was) return;
+    was = up; document.body.classList.toggle('keys', up);
+    // Once everything has moved to its new place.
+    requestAnimationFrame(() => { if (!up) return; if (text) keepCaret(); else { const f = document.activeElement as HTMLElement | null; if (f && scroll.contains(f) && f !== scroll) f.scrollIntoView({ block: 'nearest' }); } });
+  };
+  vv.addEventListener('resize', fitIn); vv.addEventListener('scroll', fitIn);
+}
+// Safari on phones zooms in on fields with small letters. This stops that, but not zooming by hand.
+if (/iP(hone|ad|od)/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) document.querySelector('meta[name=viewport]')?.setAttribute('content', 'width=device-width,initial-scale=1,maximum-scale=1');

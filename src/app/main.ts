@@ -19,7 +19,7 @@ import { api, idleApi, PasswordError } from './rpc';
 import { drawStats, stats } from './stats';
 import { clearGuides, hasGuides, locked, lockGuides, rulers, setRulers } from './rulers';
 import './touch';
-import { applyT, beginText, confirmCrop, crop, cropSelected, endCrop, endText, fit, goPage, insert, overlay, pageSize, pickedText, reveal, rotateBy, selBox, selectAt, setFinds, setTool, setZoom, showSel, showTab, spot, startCrop, text, textSpot, toText } from './view';
+import { applyT, beginText, confirmCrop, crop, cropSelected, endCrop, endText, fit, goPage, insert, overlay, pageSize, pickedText, pickWord, reveal, rotateBy, selBox, selectAllText, selectAt, setFinds, setTool, setZoom, showSel, showTab, spot, startCrop, text, textSpot, toText } from './view';
 
 const mac = /Mac|iP/.test(navigator.platform), C = mac ? '⌘' : 'Ctrl+', S = mac ? '⇧' : 'Shift+', A = mac ? '⌥' : 'Alt+';
 const id = () => app.cur!.info.id;
@@ -459,6 +459,7 @@ const objectMenu = (): MenuItem[] => { const t = app.cur, off = !t?.sel.items.le
   { label: 'Rotate right 90°', run: () => rot(1), off: any }, { label: 'Rotate left 90°', run: () => rot(-1), off: any }, '-',
   allOff() ? { label: 'Show', run: () => setShown(true) } : { label: 'Hide', key: `${C}3`, run: () => setShown(false), off }, { label: 'Show all on this page', key: `${C}${A}3`, run: showAll, off: !t }, '-',
   { label: 'Cut', key: `${C}X`, run: () => clip(true), off: off && !text }, { label: 'Copy', key: `${C}C`, run: () => clip(false), off: off && !text && !picked }, { label: 'Paste', key: `${C}V`, run: pasteAny, off: !t }, { label: 'Duplicate', key: `${C}D`, run: () => cmd('duplicate'), off }, { label: 'Delete', key: 'Del', run: erase, off: any && !text && !organizing() }]; };
+const editMenu = (): MenuItem[] => { const none = !pickedText(); return [{ label: 'Cut', key: `${C}X`, run: () => clip(true), off: none }, { label: 'Copy', key: `${C}C`, run: () => clip(false), off: none }, { label: 'Paste', key: `${C}V`, run: pasteAny }, '-', { label: 'Select all', key: `${C}A`, run: selectAllText }, { label: 'Finish editing', key: 'Esc', run: () => void endText() }]; };
 const textMenu = (): MenuItem[] => [{ label: 'Copy', key: `${C}C`, run: copyText, off: !picked }, '-', { label: 'Highlight', run: () => markPicked('highlight'), off: !picked }, { label: 'Underline', run: () => markPicked('underline'), off: !picked }, { label: 'Strike out', run: () => markPicked('strike'), off: !picked }, '-', { label: 'Select all text', key: `${C}A`, run: pickAll }];
 const keysDialog = () => dialog('Keyboard shortcuts', [h('div', { class: 'keys' }, ...([['Select', 'V'], ['Text', 'T'], ['Select text to copy', 'X'], ['Hand (or hold Space)', 'H'], ['Rectangle', 'R'], ['Ellipse', 'O'], ['Line', 'L'], ['Arrow', 'A'], ['Pen', 'P'], ['Highlight', 'K'], ['Underline', 'U'], ['Strikethrough', 'S'], ['Sticky note', 'N'], ['Text box comment', 'B'], ['Callout', 'Q'], ['Stamp', 'D'], ['Signature', 'G'], ['Mark for redaction', 'M'], ['Add image', 'I'], ['Crop', 'C'], ['Undo', `${C}Z`], ['Redo', `${C}${S}Z`], ['Save', `${C}S`], ['Find', `${C}F`], ['Bring forward', `${C}]`], ['Send backward', `${C}[`], ['Group', `${C}G`], ['Split group', `${C}${S}G`], ['Hide', `${C}3`], ['Show all on this page', `${C}${A}3`], ['Nudge', 'Arrow keys'], ['Nudge 10 points', 'Shift+arrows'], ['Duplicate while moving', 'Alt+drag'], ['Move in a straight line', 'Shift+drag'], ['Turn off snapping', `${C}drag`], ['Zoom', `${C}scroll`]] as const).map(([a, b]) => h('div', null, a, h('kbd', null, b))))], 'Close', { wide: true, only: true });
 /** The less common fonts are only fetched when they are used, which takes a connection. */
@@ -620,7 +621,7 @@ window.addEventListener('drop', async (e) => {
     else toast(app.cur ? `${f.name} isn’t a PDF or an image.` : 'Drop a PDF to open it.', 'error');
   }
 });
-$('#scroll').addEventListener('contextmenu', (e) => { if (!app.cur || text) return; e.preventDefault(); if (app.tool === 'read') { showMenu(textMenu(), e.clientX, e.clientY); return; } void selectAt(e).then(() => setTimeout(() => cmd('context', e))); });
+$('#scroll').addEventListener('contextmenu', (e) => { if (!app.cur) return; e.preventDefault(); if (text) { pickWord(e); showMenu(editMenu(), e.clientX, e.clientY); return; } if (app.tool === 'read') { showMenu(textMenu(), e.clientX, e.clientY); return; } void selectAt(e).then(() => setTimeout(() => cmd('context', e))); });
 window.addEventListener('beforeunload', (e) => { if (app.tabs.some((t) => t.info.dirty) || text || boxOpen() || typing()) { e.preventDefault(); e.returnValue = true; } });
 (window as unknown as { launchQueue?: { setConsumer: (f: (p: { files: FileSystemFileHandle[] }) => void) => void } }).launchQueue?.setConsumer(async (p) => { for (const f of p.files) await openFile(await f.getFile(), f); });
 

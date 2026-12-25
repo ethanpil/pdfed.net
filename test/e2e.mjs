@@ -685,6 +685,26 @@ await page.locator('#dock, .dock, body').first().getByRole('button', { name: 'Ex
 ok('or into the file picked in the dialog', await page.evaluate((n) => window.asked?.types[0].accept['image/png'] && window.wrote === n, b.length), await page.evaluate(() => window.wrote));
 clean('exporting', errs);
 };
+const phoneTyping = async () => {
+const { page, errs, idle, open, spot } = await start(null, false, { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
+const cdp = await page.context().newCDPSession(page), T = (type, ...pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
+const tap = async (p, n = 1) => { for (; n; n--) { await T('touchStart', p); await idle(30); await T('touchEnd'); await idle(90); } await idle(700); };
+const field = () => page.evaluate(() => { const t = document.querySelector('#ta'); return t && [t.value, t.selectionStart, t.selectionEnd, document.activeElement === t].join('|'); });
+const compose = (text) => cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length }), put = (text) => cdp.send('Input.insertText', { text });
+await open(words('Hello wrld', 700)); await idle(500);
+await tap(await spot(212, 88), 2); ok('two taps edit text, and the keyboard has all of it', (await field()) === 'Hello wrld|10|10|true', await field());
+await compose('!'); await compose('!a'); await idle(300); ok('a word shows while it is put together', (await field()).startsWith('Hello wrld!a|')); await put('!ab'); await idle(300); ok('and stays', (await field()) === 'Hello wrld!ab|13|13|true', await field());
+await page.evaluate(() => { for (let i = 0; i < 3; i++) document.execCommand('delete'); }); await idle(300); ok('erasing with a keyboard that only changes the field', (await field()) === 'Hello wrld|10|10|true', await field());
+await page.evaluate(() => { const t = document.querySelector('#ta'); t.setRangeText('world', 6, 10, 'end'); t.dispatchEvent(new InputEvent('input', { inputType: 'insertReplacementText' })); }); await idle(300); ok('a suggestion replaces the word', (await field()) === 'Hello world|11|11|true', await field());
+await page.evaluate(() => document.querySelector('#ta').setSelectionRange(5, 5)); await idle(300); await put(','); await idle(300); ok('the caret can be moved from the keyboard', (await field()) === 'Hello, world|6|6|true', await field());
+const grip = () => page.locator('circle.grip').evaluateAll((l) => l.map((e) => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }));
+await tap(await spot(112, 88), 2); ok('two taps pick a word', (await field()).startsWith('Hello, world|0|5|'), await field());
+const g = await grip(); await T('touchStart', g[1]); for (let i = 1; i <= 8; i++) { await T('touchMove', [g[1][0] + 12 * i, g[1][1]]); await idle(16); } await T('touchEnd'); await idle(400); ok('its end can be dragged', /\|0\|1[0-2]\|true$/.test(await field()), await field());
+const w = await spot(112, 88); await T('touchStart', w); await idle(650); await T('touchEnd'); await idle(200); ok('holding brings up what can be done with it', await page.getByRole('menuitem', { name: 'Finish editing' }).isVisible() && (await field()).endsWith('true')); await page.getByRole('menuitem', { name: 'Select all' }).tap(); await idle(300); ok('such as selecting everything', (await field()) === 'Hello, world|0|12|true', await field());
+if (shots) await page.screenshot({ path: path.join(shots, '51-phone-typing.png') });
+await put('Bye'); await idle(400); await page.keyboard.press('Escape'); await idle(700); ok('and it all ends up on the page', (await page.locator('#panel .ob').first().textContent()) === 'Bye', await page.locator('#panel .ob').first().textContent());
+clean('phoneTyping', errs);
+};
 const status = async () => {
 const { page, errs, idle, open, spot, dragBy } = await start();
 const bar = () => page.locator('.stats').innerText();
@@ -723,7 +743,7 @@ await swipe([200, 300], [200, 700]); await page.keyboard.press('r'); await swipe
 await page.keyboard.press('q'); await swipe([100, 500], [180, 420]); await page.keyboard.type('Look'); await page.keyboard.press('Escape'); await idle(700); const tipAt = () => page.locator('circle.hd[data-tip]').evaluate((e) => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }), t1 = await tipAt(); await T('touchStart', [t1[0] - 14, t1[1] + 8]); await T('touchMove', [t1[0] - 13, t1[1] + 8]); await T('touchEnd'); await idle(700); const t2 = await tipAt(); ok('touching near the tip of a callout leaves it there', Math.hypot(t2[0] - t1[0], t2[1] - t1[1]) < 2, [t1, t2].join());
 clean('touching', errs);
 };
-const parts = { exporting, status, touching, noting, filing, stamping, placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);
+const parts = { phoneTyping, exporting, status, touching, noting, filing, stamping, placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);
 if (odd.length) { console.log(`There is no part called ${odd}`); process.exit(1); }
 await Promise.all(Object.entries(parts).filter(([n]) => only.includes(n)).map(async ([n, f]) => { const t = Date.now(); await f().catch((e) => ok('ran to the end', false, e.stack)); if (process.env.TIMES) console.log(`ok ${n} took ${Math.round((Date.now() - t) / 1000)}s`); }));
 await browser.close(); console.log(`${good} checks passed, ${bad} failed`); process.exit(bad ? 1 : 0);

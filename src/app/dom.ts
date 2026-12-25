@@ -79,9 +79,10 @@ export const showMenu = (items: MenuItem[], x: number, y: number, side?: (d: num
   if (document.activeElement instanceof HTMLTextAreaElement) writing = document.activeElement; // goes on when the menu closes
   const r = m.getBoundingClientRect();
   m.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + 'px';
-  m.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + 'px';
+  m.style.top = Math.max(4, Math.min(y, document.body.getBoundingClientRect().bottom - r.height - 4)) + 'px';
   const bs = [...m.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
-  bs[0]?.focus();
+  // On a phone the keyboard would go away.
+  if (!writing || !document.body.classList.contains('touch')) bs[0]?.focus();
   m.onkeydown = (e) => {
     const k = bs.indexOf(document.activeElement as HTMLButtonElement);
     if (e.key === 'ArrowDown') bs[(k + 1) % bs.length].focus();

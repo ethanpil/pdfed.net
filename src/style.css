@@ -2,8 +2,10 @@
 :root.light{color-scheme:light;--bg:#c9c9cc;--chrome:#ececee;--panel:#f6f6f7;--raise:#dddde1;--field:#fff;--line:#c2c2c7;--soft:#cfcfd4;--fg:#232326;--dim:#636369;--acc:#b85400;--accfg:#fff;--shadow:0 8px 28px #0003}
 *{box-sizing:border-box}
 html{touch-action:manipulation;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;-webkit-text-size-adjust:100%;text-size-adjust:100%}
-html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none}
-body{display:flex;flex-direction:column;background:var(--bg);color:var(--fg);user-select:none;-webkit-user-select:none}
+html,body{margin:0;overflow:hidden;overscroll-behavior:none}
+html{height:100%;--vh:100vh}
+@supports (height:100dvh){html{--vh:100dvh}}
+body{position:fixed;left:0;right:0;top:var(--vt,0px);height:var(--vh);display:flex;flex-direction:column;background:var(--bg);color:var(--fg);user-select:none;-webkit-user-select:none}
 button,input,select,textarea{font:inherit;color:inherit}
 button{background:none;border:0;border-radius:4px;cursor:pointer}
 button:disabled{opacity:.4;cursor:default}
@@ -99,6 +101,8 @@ body:not(.glock) .t-select .gl.hit{pointer-events:stroke}
 .caret{stroke:#111;stroke-width:1.5;animation:bl 1.06s steps(1) infinite}
 @keyframes bl{50%{opacity:0}}
 @media (prefers-reduced-motion:reduce){.caret{animation:none}}
+#kb{position:fixed;left:0;top:40%;opacity:0;width:2px;height:16px;padding:0;border:0;resize:none;font-size:16px;pointer-events:none}
+.grip{fill:#2f8cff;stroke:#fff;stroke-width:1;vector-effect:non-scaling-stroke;pointer-events:none}
 #ta{position:absolute;opacity:0;width:2px;height:16px;padding:0;border:0;resize:none;z-index:5;font-size:16px;pointer-events:none;overflow:hidden}
 .t-hand .content,.t-hand .page{cursor:grab}.t-hand.grab .content,.t-hand.grab .page{cursor:grabbing}
 .t-draw .page{cursor:crosshair}.t-text .page{cursor:text}
@@ -185,13 +189,13 @@ textarea{resize:vertical;min-height:62px;line-height:1.45}
 .kf small{color:var(--dim);white-space:nowrap}
 .kf .ic{width:15px;height:15px;color:var(--dim)}
 .link{color:var(--acc);text-decoration:underline;padding:0}
-.menu{position:fixed;z-index:60;min-width:200px;max-height:calc(100vh - 8px);overflow-y:auto;background:var(--panel);border:1px solid var(--soft);border-radius:7px;box-shadow:var(--shadow);padding:4px}
+.menu{position:fixed;z-index:60;min-width:200px;max-height:calc(var(--vh) - 8px);overflow-y:auto;background:var(--panel);border:1px solid var(--soft);border-radius:7px;box-shadow:var(--shadow);padding:4px}
 .menu button{display:flex;width:100%;justify-content:space-between;gap:28px;padding:5px 10px 5px 22px;position:relative}
 .menu button:hover:not(:disabled),.menu button:focus{background:var(--acc);color:var(--accfg);outline:0}
 .menu .on::before{content:"✓";position:absolute;left:8px}
 .menu kbd{font:inherit;opacity:.7}
 .menu hr{border:0;border-top:1px solid var(--soft);margin:4px 6px}
-dialog{border:1px solid var(--soft);border-radius:10px;background:var(--panel);color:var(--fg);box-shadow:var(--shadow);padding:18px 20px;width:min(380px,calc(100vw - 24px));max-height:calc(100vh - 24px)}
+dialog{border:1px solid var(--soft);border-radius:10px;background:var(--panel);color:var(--fg);box-shadow:var(--shadow);padding:18px 20px;width:min(380px,calc(100vw - 24px));max-height:calc(var(--vh) - 24px)}
 dialog.wide{width:min(620px,calc(100vw - 24px))}
 dialog::backdrop{background:#0008}
 dialog h2{margin:0 0 12px;font-size:16px}
