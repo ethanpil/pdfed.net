@@ -304,7 +304,9 @@ export class Engine {
 
   // ---- objects
   transform(id: number, page: number, items: number[], T: Mat) {
-    return this.editPage(id, page, (_, q) => rewrite(q.c, items.map((i) => q.items[i]), (it) => emitItem(q.c, it, T), 'same'));
+    // A drawing scaled as a whole scales its lines too. Otherwise lines keep their width.
+    const keep = items.length === 1 || Math.abs(Math.abs(T[0]) - Math.abs(T[3])) > 1e-4;
+    return this.editPage(id, page, (_, q) => rewrite(q.c, items.map((i) => q.items[i]), (it) => emitItem(q.c, it, T, {}, null, keep), 'same'));
   }
   restyle(id: number, page: number, items: number[], over: Over) {
     return this.editPage(id, page, (pe, q) => {

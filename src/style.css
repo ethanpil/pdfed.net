@@ -20,7 +20,7 @@ button:disabled{opacity:.4;cursor:default}
 .ib{display:grid;place-items:center;width:28px;height:26px;flex:none}
 .ib:hover:not(:disabled){background:var(--raise)}
 .ib.on{background:var(--acc);color:var(--accfg)}
-.b{padding:5px 12px;background:var(--raise);min-height:26px;white-space:nowrap}
+.b{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:5px 12px;background:var(--raise);min-height:26px;white-space:nowrap}
 .b:hover:not(:disabled){filter:brightness(1.12)}
 .b.pri{background:var(--acc);color:var(--accfg);font-weight:600}
 .b.pri.danger{background:#d6453d;color:#fff}

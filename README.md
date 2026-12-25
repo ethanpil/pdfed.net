@@ -1,1 +1,52 @@
 # pdfed.net
+
+A full PDF editor that runs entirely in your browser. Open a PDF, change what's on the page, save it. Files are never uploaded: there is no server, no account and no tracking, and after the first visit it works offline.
+
+**Open it: https://ethanpil.github.io/pdfed.net/**
+
+## What it does
+
+- **Text**: double-click a paragraph and type. Lines rewrap as you go, in the PDF's own font where it has the letters you need and a close match where it doesn't. Change font, size, color, alignment and spacing, or add new text.
+- **Images**: add, replace, move, resize, rotate, crop and delete. A crop can be undone later with *Reset crop*.
+- **Shapes**: draw boxes, ellipses, lines, arrows and freehand strokes. Resize them and change their fill, line and opacity, including shapes that were already in the PDF.
+- **Order and layers**: bring objects forward or send them back with buttons, shortcuts or by dragging in the Objects panel. Show, hide, add and assign PDF layers.
+- **Comments**: highlight, underline, strike through, and sticky notes.
+- **Pages**: reorder, rotate, delete, duplicate, insert, crop, number, merge from other PDFs, and extract.
+- Undo and redo, find, tabs, snapping, zoom, keyboard shortcuts (Help menu), dark and light themes.
+
+## Good to know
+
+- Cropping hides content but doesn't remove it from the file. Don't use a crop, or a box drawn on top, to hide something confidential.
+- Filling in forms, signatures, redaction and text recognition for scans are not included.
+- Saving a changed PDF makes any digital signature in it invalid. Copies saved from a password-protected PDF have no password.
+
+## Development
+
+Needs Node 22 or later.
+
+```
+npm install
+npm run dev      # start a local server
+npm test         # engine tests
+npm run build    # write the site to dist/
+npm run e2e      # drive the built site in a browser (needs Playwright)
+```
+
+`test/corpus.sh <folder>` opens every PDF in a folder, moves, edits and saves it, and reports any page that looks different afterwards.
+
+| Folder | What's there |
+| --- | --- |
+| `src/core` | The editing engine: reads and writes PDF structure, page contents, text layout and fonts |
+| `src/worker.ts` | Runs the engine off the main thread so the page stays responsive |
+| `src/app` | The interface, in plain TypeScript with no framework |
+| `public` | Bundled fonts, icon and the sample document |
+
+## Publishing
+
+Every push to `main` tests, builds and publishes the site through `.github/workflows/deploy.yml`. It needs one setting, once: **Settings > Pages > Source: GitHub Actions**. The build uses relative addresses, so it also works from any folder on any static host.
+
+## Credits
+
+- [PDFium](https://pdfium.googlesource.com/pdfium/) draws the pages, through the WebAssembly build from [EmbedPDF](https://github.com/embedpdf/embed-pdf-viewer).
+- [fflate](https://github.com/101arrowz/fflate) handles compression.
+- The bundled fonts are open licensed; see `public/fonts/OFL.txt`.

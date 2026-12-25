@@ -174,3 +174,23 @@ test('edited text replaces itself when objects below it are deleted', async () =
   expect(() => e.textCommit()).toThrow();
   expect(words(e, id, 0)).toEqual([undefined]);
 });
+
+test('stretching a box keeps its line width and lands on the asked-for edges', async () => {
+  const e = await makeEngine();
+  for (const [ctm, x0, y0] of [['1 0 0 1 0 0', 100, 100], ['0 2 -2 0 400 0', 100, 100], ['.5 0 0 -.5 0 792', 100, 100]] as [string, number, number][]) {
+    const { id } = e.open(file(`q ${ctm} cm 0 0 300 300 re W n 4 w 1 0 0 RG ${x0} ${y0} 60 40 re S Q`, image));
+    const a = items(e, id, 0)[0], b = a.box, T = [2, 0, 0, 1, 10 - b[0], 20 - b[1]] as const;
+    e.transform(id, 0, [0], T);
+    const z = items(e, id, 0)[0];
+    expect(z.lw).toBeCloseTo(a.lw!, 3);
+    [T[0] * b[0] + T[4], b[1] + T[5], T[0] * b[2] + T[4], b[3] + T[5]].forEach((v, i) => expect(z.box[i]).toBeCloseTo(v, 2));
+  }
+});
+
+test('a stretched line stays a line', async () => {
+  const e = await makeEngine(), { id } = e.open(file('4 w 100 100 m 200 100 l S', image));
+  e.transform(id, 0, [0], [1.5, 0, 0, 1, 0, 0]);
+  const z = items(e, id, 0)[0];
+  expect(z.lw).toBeCloseTo(4, 6);
+  expect(z.box[3] - z.box[1]).toBeCloseTo(4, 3);
+});
