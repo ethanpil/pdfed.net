@@ -156,3 +156,18 @@ dialog footer{display:flex;gap:8px;margin-top:16px}.grow{flex:1}
 @media (max-width:1100px){.actions .tx span{display:none}.actions .tx:not(.pc){padding:0 7px}}
 @media (max-width:900px){.pages{display:none}.dock{width:224px}.title{display:none}}
 @media (max-width:640px){.dock{display:none}.menubar .logo span{display:none}.menubar button{padding:4px 6px}}
+.ffs[hidden]{display:none}
+.ff{position:absolute;margin:0;padding:0 2px;min-height:0;min-width:0;border:0;border-radius:1px;background:#2f8cff1f;color:transparent;line-height:1.15;font-family:Arial,Helvetica,sans-serif;resize:none;overflow:hidden;appearance:none;-webkit-appearance:none;cursor:text;pointer-events:auto}
+.ff.check,.ff.radio,.ff.combo,.ff.list,.ff.sign{cursor:pointer}
+.ff.radio{border-radius:50%}
+.ff.button{background:none;cursor:default}
+.ff.list{overflow-y:auto}
+.ff:hover{background:#2f8cff33}
+.ff option{color:#111;background:#fff}
+.ff.list:not(:focus,.wait) option{color:transparent;background:none}
+input.ff::selection,textarea.ff::selection{background:#2f8cff55}
+.ff:is(input,textarea,select):not(.locked):focus,.ff.wait{background:#fff;color:#111}
+.ff:focus{outline:2px solid var(--sel);outline-offset:0}
+.ff.locked,.plain .ff:not(:hover,:focus){background:none}
+.ff.need:not(.locked){box-shadow:inset 0 0 0 1px #d6453d99}
+.ffl{display:none}

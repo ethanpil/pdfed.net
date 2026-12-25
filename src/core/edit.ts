@@ -42,16 +42,9 @@ const movePattern = (doc: Doc, p: Obj, T: Mat): Obj => {
 };
 
 /** Mutable view of one page inside the current transaction. */
-export class PageEdit {
-  page: Dict;
-  res: Dict;
-  private moved = new Map<string, string>();
-  constructor(readonly doc: Doc, readonly ref: Ref, readonly embeds: Map<string, Embedded>) {
-    this.page = new Map(doc.dict(ref)!);
-    this.res = new Map(doc.dict(inherited(doc, this.page, 'Resources')) ?? []);
-    this.page.set('Resources', this.res);
-    doc.put(ref, this.page);
-  }
+/** What content refers to by name: fonts, images and so on, on a page or in a picture of its own. */
+export class ResEdit {
+  constructor(readonly doc: Doc, readonly embeds: Map<string, Embedded>, public res: Dict) {}
   private cat(k: string): Dict {
     const d: Dict = new Map(this.doc.dict(this.res.get(k)) ?? []);
     this.res.set(k, d);
@@ -68,17 +61,6 @@ export class PageEdit {
     return prefix + i;
   }
   alpha(a: number) { return this.add('ExtGState', 'PEg', this.doc.add(dict({ Type: N('ExtGState'), ca: a, CA: a }))); }
-  /** Name of a pattern once it has been moved by `T`. */
-  movedPattern(name: string, T: Mat): string {
-    const key = `${name} ${T}`, v = this.doc.dict(this.res.get('Pattern'))?.get(name);
-    if (v !== undefined && !this.moved.has(key)) this.moved.set(key, this.add('Pattern', 'PEp', movePattern(this.doc, v, T)));
-    return this.moved.get(key) ?? name;
-  }
-  setData(b: Uint8Array) {
-    this.page.set('Contents', this.doc.add(new Stream(new Map(), b)));
-    // The thumbnail and other apps' private copies of the page would still show what it looked like before.
-    this.page.delete('Thumb'); this.page.delete('PieceInfo');
-  }
   face(key: string, faces: (k: string) => TTF | undefined, gids: number[]): string {
     let e = this.embeds.get(key);
     if (!e || !this.doc.has(e.font.num)) {
@@ -97,6 +79,29 @@ export class PageEdit {
     const r = this.doc.dict(this.res.get('Font'))?.get(st.res);
     for (const e of this.embeds.values()) if (r instanceof Ref && r.num === e.font.num) for (const g of codes) e.used.add(g);
     return st.res;
+  }
+}
+
+export class PageEdit extends ResEdit {
+  page: Dict;
+  private moved = new Map<string, string>();
+  constructor(doc: Doc, readonly ref: Ref, embeds: Map<string, Embedded>) {
+    const page: Dict = new Map(doc.dict(ref)!);
+    super(doc, embeds, new Map(doc.dict(inherited(doc, page, 'Resources')) ?? []));
+    this.page = page;
+    page.set('Resources', this.res);
+    doc.put(ref, page);
+  }
+  /** Name of a pattern once it has been moved by `T`. */
+  movedPattern(name: string, T: Mat): string {
+    const key = `${name} ${T}`, v = this.doc.dict(this.res.get('Pattern'))?.get(name);
+    if (v !== undefined && !this.moved.has(key)) this.moved.set(key, this.add('Pattern', 'PEp', movePattern(this.doc, v, T)));
+    return this.moved.get(key) ?? name;
+  }
+  setData(b: Uint8Array) {
+    this.page.set('Contents', this.doc.add(new Stream(new Map(), b)));
+    // The thumbnail and other apps' private copies of the page would still show what it looked like before.
+    this.page.delete('Thumb'); this.page.delete('PieceInfo');
   }
 }
 

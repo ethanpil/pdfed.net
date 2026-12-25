@@ -5,15 +5,16 @@ import { dict, Doc, latin1, N, PStr, Ref, Stream, strText, textStr, type Dict, t
 import { addAnnot, listAnnots, removeAnnots, shapeOps, updateAnnot, type AnnotInfo, type AnnotSpec, type AnnotStyle, type ShapeSpec } from './annots';
 import { isClipped, layersAt, parseContent, type Content, type PObj, type RGB } from './content';
 import { angleOf, cleaned, emitItem, emitObj, frameOf, importer, inherited, inlineContent, itemBox, itemsOf, pageBoxOf, pageData, PageEdit, paintOp, rewrite, type Item, type Over } from './edit';
+import { clearFields, drawMissing, faceOf, fillField, formFaces, hasForm, listFields, type Field } from './forms';
 import { FAMILIES, faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
 import { apply, bboxOf, fromView, graphemes, IDENT, intersect, mul, quads, toView, union, type Box, type Mat } from './geom';
-import { addLayer, dropWording, hider, importPages, isHider, layerOf, layers, newPage, pageRefs, rotationOf, setLayers, setPages, switchedOff, trimPages, type LayerInfo } from './pages';
+import { addLayer, dropWording, fieldLooks, hider, importPages, isHider, layerOf, layers, newPage, pageRefs, rotationOf, setLayers, setPages, switchedOff, trimPages, type LayerInfo } from './pages';
 import { placed, wording, type Pos, type ReadBlock, type ReadPage } from './read';
-import { addStyle, fallbackFace, layout, loosen, makeChar, plain, standIns, writeBlock, type Align, type Block, type Ch, type Style } from './text';
+import { addStyle, facesFor, fallbackFace, layout, loosen, makeChar, plain, standIns, writeBlock, type Align, type Block, type Ch, type Style } from './text';
 
-export type { Align, Pos, ReadBlock, ReadPage };
+export type { Align, Field, Pos, ReadBlock, ReadPage };
 export type PageInfo = { id: number; rev: number; box: Box; rot: number };
-export type DocInfo = { id: number; pages: PageInfo[]; canUndo: boolean; canRedo: boolean; layers: LayerInfo[]; dirty: boolean; signed: boolean; wasEncrypted: boolean };
+export type DocInfo = { id: number; pages: PageInfo[]; canUndo: boolean; canRedo: boolean; layers: LayerInfo[]; dirty: boolean; signed: boolean; wasEncrypted: boolean; form: boolean };
 export type TextStyle = { family: string; bold: boolean; italic: boolean; under: boolean; size: number; rgb: RGB; label: string };
 export type LineInfo = { s: number; e: number; v: number; xs: number[]; asc: number; desc: number };
 export type ItemInfo = {
@@ -182,7 +183,7 @@ export class Engine {
     if (typeof s === 'number') s = this.ds(s);
     const { doc } = s;
     return {
-      id: s.id, canUndo: doc.canUndo, canRedo: doc.canRedo, dirty: doc.vi !== s.savedVi, layers: layers(doc).filter((l) => !l.own), signed: s.signed, wasEncrypted: s.wasEncrypted,
+      id: s.id, canUndo: doc.canUndo, canRedo: doc.canRedo, dirty: doc.vi !== s.savedVi, layers: layers(doc).filter((l) => !l.own), signed: s.signed, wasEncrypted: s.wasEncrypted, form: hasForm(doc),
       pages: s.pages.map((r) => { const d = doc.dict(r)!; return { id: r.num, rev: (s as DocState).rev.get(r.num) ?? 0, box: pageBoxOf(doc, d), rot: rotationOf(doc, d) }; }),
     };
   }
@@ -729,6 +730,44 @@ export class Engine {
   comments(id: number): { page: number; annots: AnnotInfo[] }[] {
     const s = this.ds(id);
     return s.pages.map((r, page) => ({ page, annots: listAnnots(s.doc, s.doc.dict(r)!) })).filter((x) => x.annots.length);
+  }
+
+  // ---- forms
+  fields(id: number, pid: number): { rev: number; fields: Field[] } { const s = this.ds(id), i = this.indexOf(id, pid); return { rev: s.rev.get(pid) ?? 0, fields: listFields(s.doc, s.doc.dict(s.pages[i])!) }; }
+  private formCtx(s: DocState) { return { doc: s.doc, embeds: s.embeds, faces: (k: string) => this.faces.get(k) }; }
+  /** Fills in the field that `widget` shows: words, the state of a box or button, or the choices of a list. */
+  async fillField(id: number, widget: number, value: string | string[]): Promise<EditResult> {
+    const s = this.ds(id);
+    if (s.doc.dict(new Ref(widget))) await this.need([...facesFor([value].flat().join(''), faceOf(s.doc, new Ref(widget))), ...(s.doc.dict(s.doc.dict(s.doc.root)?.get('AcroForm'))?.has('CO') ? formFaces(s.doc, s.pages) : [])]);
+    const touched: number[] = [];
+    return this.tx(s, touched, () => { touched.push(...fillField(this.formCtx(s), s.pages, widget, value)); });
+  }
+  async clearForm(id: number): Promise<EditResult> {
+    const s = this.ds(id);
+    await this.need(formFaces(s.doc, s.pages).flatMap((f) => facesFor('é', f)));
+    return this.tx(s, null, () => clearFields(this.formCtx(s), s.pages));
+  }
+  /** Makes what is filled in part of the pages, so that nobody can change it as a form any more. */
+  async flattenForm(id: number): Promise<EditResult> {
+    const s = this.ds(id), { doc } = s, on = s.pages.map((r, i) => ({ r, i, has: doc.arr(doc.dict(r)!.get('Annots')).some((a) => doc.name(doc.dict(a)?.get('Subtype')) === 'Widget') })).filter((x) => x.has);
+    await this.need(formFaces(doc, s.pages).flatMap((f) => facesFor('é', f)));
+    const parsed = on.map((x) => this.parse(s, x.i));
+    return this.tx(s, on.map((x) => x.r.num), () => {
+      drawMissing(this.formCtx(s), s.pages);
+      on.forEach(({ r }, i) => {
+        const looks = fieldLooks(doc, doc.dict(r)!), pe = new PageEdit(doc, r, s.embeds);
+        let ops = '';
+        for (const { ap, m, oc } of looks) {
+          const draw = `q\n${m.map((v) => +v.toFixed(5)).join(' ')} cm\n/${pe.add('XObject', 'PEw', ap)} Do\nQ\n`;
+          ops += oc instanceof Ref ? `/OC /${pe.add('Properties', 'PEo', oc)} BDC\n${draw}EMC\n` : draw;
+        }
+        if (ops) pe.setData(this.append(parsed[i], ops, looks.length).data);
+        const rest = doc.arr(pe.page.get('Annots')).filter((a) => doc.name(doc.dict(a)?.get('Subtype')) !== 'Widget');
+        if (rest.length) pe.page.set('Annots', rest); else pe.page.delete('Annots');
+      });
+      const cat: Dict = new Map(doc.dict(doc.root)!);
+      cat.delete('AcroForm'); doc.put(doc.root, cat);
+    });
   }
 
   // ---- pages

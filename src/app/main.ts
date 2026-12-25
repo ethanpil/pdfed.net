@@ -4,6 +4,7 @@ import type { Mat } from '../core/geom';
 import { app, busy, cached, edit, emit, getContent, noSel, on, pageNo, settle, settled, store, type Tab, type Tool } from './app';
 import { cmd, register } from './commands';
 import { $, btn, closeMenu, dialog, field, h, icon, menuOpen, redraw, showMenu, toast, type MenuItem } from './dom';
+import { firstField } from './fields';
 import { readImage } from './images';
 import { pickedPages, toolKeys } from './panels';
 import { markPicked, pickAll, picked, pickedWords, unpickText } from './pick';
@@ -49,7 +50,7 @@ export const openFile = async (f: File, handle?: FileSystemFileHandle) => {
     const info = await withPassword(f.name, async (pw) => api.open(new Uint8Array(await f.arrayBuffer()), pw));
     if (!info) { toast('Not opened.'); return; }
     await addTab({ info, name: f.name, handle, zoom: 1, sx: 0, sy: 0, page: 0, content: new Map(), sel: noSel(), psel: new Set() });
-    toast(info.signed ? 'This PDF is digitally signed. Saving changes will invalidate the signature.' : info.wasEncrypted ? 'Unlocked. The copy you save won’t be password protected.' : `Opened ${f.name}`);
+    toast(info.signed ? 'This PDF is digitally signed. Saving changes will invalidate the signature.' : info.wasEncrypted ? 'Unlocked. The copy you save won’t be password protected.' : info.form ? 'This PDF is a form. Click a field to fill it in.' : `Opened ${f.name}`);
   } catch (e) { toast((e as Error).message, 'error'); }
 };
 const isPdf = (f: File) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
@@ -271,6 +272,10 @@ const insertItems = (): MenuItem[] => [{ label: 'Blank page', run: () => cmd('in
 register({
   front: () => arrange('front'), back: () => arrange('back'), forward: () => arrange('forward'), backward: () => arrange('backward'),
   delete: del, rotL: () => rot(-1), rotR: () => rot(1), addImage: async () => { if (!app.cur) return; for (const f of await pick(IMG, true)) await placeImage(f); }, loadFont,
+  undo: () => history('undo'), redo: () => history('redo'),
+  fillForm: () => { setTool('select'); void firstField(); },
+  clearForm: async () => { if (await dialog('Clear this form?', [h('p', null, 'Everything filled in so far goes back to how the form started out. You can undo this.')], 'Clear form')) void edit((d) => api.clearForm(d.info.id), true); },
+  flattenForm: async () => { await endText(); if (await dialog('Make the form permanent?', [h('p', null, 'What is filled in becomes part of the page, and the fields go away. Nobody can change it as a form any more. You can undo this until you close the file.')], 'Make permanent')) void edit((d) => api.flattenForm(d.info.id)); },
   copyText,
   hide: () => setShown(false), show: () => setShown(true), showAll,
   duplicate: () => { const t = app.cur; showSel(); if (t?.sel.items.length) void edit(async (d) => { await api.copy(d.info.id, t.sel.page, t.sel.items); return api.paste(d.info.id, t.sel.page); }); },
@@ -344,6 +349,8 @@ const objectMenu = (): MenuItem[] => { const t = app.cur, off = !t?.sel.items.le
 const textMenu = (): MenuItem[] => [{ label: 'Copy', key: `${C}C`, run: copyText, off: !picked }, '-', { label: 'Highlight', run: () => markPicked('highlight'), off: !picked }, { label: 'Underline', run: () => markPicked('underline'), off: !picked }, { label: 'Strike out', run: () => markPicked('strike'), off: !picked }, '-', { label: 'Select all text', key: `${C}A`, run: pickAll }];
 const keysDialog = () => dialog('Keyboard shortcuts', [h('div', { class: 'keys' }, ...([['Select', 'V'], ['Text', 'T'], ['Select text to copy', 'X'], ['Hand (or hold Space)', 'H'], ['Rectangle', 'R'], ['Ellipse', 'O'], ['Line', 'L'], ['Arrow', 'A'], ['Pen', 'P'], ['Highlight', 'K'], ['Underline', 'U'], ['Strikethrough', 'S'], ['Sticky note', 'N'], ['Add image', 'I'], ['Crop', 'C'], ['Undo', `${C}Z`], ['Redo', `${C}${S}Z`], ['Save', `${C}S`], ['Find', `${C}F`], ['Bring forward', `${C}]`], ['Send backward', `${C}[`], ['Hide', `${C}3`], ['Show all on this page', `${C}${A}3`], ['Nudge', 'Arrow keys'], ['Nudge 10 points', 'Shift+arrows'], ['Duplicate while moving', 'Alt+drag'], ['Move in a straight line', 'Shift+drag'], ['Turn off snapping', `${C}drag`], ['Zoom', `${C}scroll`]] as const).map(([a, b]) => h('div', null, a, h('kbd', null, b))))], 'Close', { wide: true, only: true });
 const about = () => dialog('About PDFed', [h('p', null, 'PDFed edits PDFs entirely inside your browser. Files are never uploaded: there is no server, no account and no tracking, and it keeps working offline after your first visit.'), h('p', null, 'Built with PDFium, the PDF engine used in Chrome, and open fonts under the SIL Open Font License.')], 'Close', { only: true });
+const markFields = (v: boolean) => { document.body.classList.toggle('plain', !v); store('fields', v ? '1' : '0'); };
+if (store('fields') === '0') markFields(false);
 const toolbar = (hide: boolean) => { $('#actions').hidden = hide; store('toolbar', hide ? '0' : '1'); };
 const theme = (v?: string) => { const l = v ? v === 'light' : !document.documentElement.classList.contains('light'); document.documentElement.classList.toggle('light', l); store('theme', l ? 'light' : 'dark'); drawActions(); };
 const MENUS: Record<string, () => MenuItem[]> = {
@@ -351,6 +358,7 @@ const MENUS: Record<string, () => MenuItem[]> = {
   Edit: () => { const t = app.cur, off = !t; return [{ label: 'Undo', key: `${C}Z`, run: () => history('undo'), off: !t?.info.canUndo && !text }, { label: 'Redo', key: `${C}${S}Z`, run: () => history('redo'), off: !t?.info.canRedo && !text }, '-', ...objectMenu().slice(-5), '-', { label: 'Select all', key: `${C}A`, run: selectAll, off }, { label: 'Find…', key: `${C}F`, run: find, off }, '-', { label: 'Comment author name…', run: async () => { const r = await dialog('Comment author name', [h('p', null, 'Shown on comments you add. It’s stored only in this browser and in PDFs you save.'), field('Name', h('input', { name: 'n', value: app.author }))], 'Save'); if (r) { app.author = r.data.n.trim(); store('author', app.author); } } }]; },
   Object: () => [{ label: 'Add image…', key: 'I', run: () => cmd('addImage'), off: !app.cur }, '-', ...objectMenu().slice(0, -6)],
   Page: () => [...insertItems().map((x) => (x === '-' ? x : { ...x, label: `Insert ${x.label.toLowerCase().replace('pdf', 'PDF')}` })), { label: 'Add page numbers…', run: numbers, off: !app.cur }, '-', ...pageItems()],
+  Tools: () => { const off = !app.cur?.info.form; return [{ label: 'Fill in form', run: () => cmd('fillForm'), off }, { label: 'Clear form…', run: () => cmd('clearForm'), off }, { label: 'Make form permanent…', run: () => cmd('flattenForm'), off }, { label: 'Highlight form fields', on: store('fields') !== '0', run: () => markFields(store('fields') === '0') }]; },
   View: () => { const off = !app.cur; return [{ label: 'Zoom in', key: `${C}+`, run: () => setZoom(app.cur!.zoom * 1.25), off }, { label: 'Zoom out', key: `${C}−`, run: () => setZoom(app.cur!.zoom / 1.25), off }, { label: 'Actual size', key: `${C}1`, run: () => setZoom(1), off }, { label: 'Fit page', key: `${C}0`, run: () => fit('page'), off }, { label: 'Fit width', key: `${C}2`, run: () => fit('width'), off }, '-', { label: 'Toolbar', run: () => toolbar(!$('#actions').hidden), on: !$('#actions').hidden }, { label: 'Pages panel', run: () => { const p = $('#pages'); p.hidden = !p.hidden; }, on: !$('#pages').hidden }, { label: 'Group text into paragraphs', on: !app.singleLines, run: async () => { await endText(); app.singleLines = !app.singleLines; for (const t of app.tabs) { t.info = await api.setSingleLines(t.info.id, app.singleLines); t.sel = noSel(t.page); } emit('doc', 'sel'); toast(app.singleLines ? 'Text is now edited one line at a time.' : 'Lines are now grouped into paragraphs.'); } }, { label: 'Light theme', on: document.documentElement.classList.contains('light'), run: () => theme() }]; },
   Help: () => [{ label: 'Keyboard shortcuts', run: keysDialog }, { label: 'About PDFed', run: about }],
 };

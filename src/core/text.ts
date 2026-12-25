@@ -3,7 +3,7 @@
 import { hexStr, num } from './cos';
 import { layersAt, replay, segPts, type Content, type PObj, type RGB, type Tag } from './content';
 import { faceKey, familyFor, type PdfFont, type TTF } from './fonts';
-import { apply, bboxOf, inv, mul, type Box, type Mat } from './geom';
+import { apply, bboxOf, graphemes, inv, mul, type Box, type Mat } from './geom';
 
 export type Style = {
   res: string; font: PdfFont | null; face: string; size: number; hs: number; skew: number; rise: number;
@@ -564,6 +564,18 @@ export const makeChar = (b: Block, u: string, si: number, faces: Faces, pi: Inde
  * has been stretched along and across its lines. `B` says what follows each line: a number of
  * line breaks, 0 for a wrap between words or -1 for a wrap with nothing to put back.
  */
+/** A new piece of text, laid out and ready to write. Without a width it is one line that starts, is centered or ends at `m`. */
+export const setText = (text: string, o: { face?: string; size: number; rgb?: RGB; faces?: Faces; m: Mat; width?: number; align?: Align; leading?: number; under?: boolean }): Block => {
+  const rgb = o.rgb ?? [0, 0, 0], b: Block = { runs: [], m: o.m, chars: [], styles: [{ res: '', font: null, face: o.face ?? 'arimo-regular', size: o.size, hs: 1, skew: 0, rise: 0, ls: 0, state: `${rgb.map((v) => +v.toFixed(4)).join(' ')} rg\n`, rgb, tr: 0, base: -1, under: o.under ?? false }], width: o.width ?? 0, align: o.align ?? 0, leading: o.leading ?? o.size * 1.2, lines: [], box: [0, 0, 0, 0], hidden: false, oc: '' };
+  const pi = { a: 0, b: 0 };
+  b.chars = graphemes(text.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').normalize('NFC')).flatMap((u) => [...u]).map((u) => { const c = makeChar(b, u, 0, o.faces ?? (() => undefined), pi); delete c.sub; return c as Ch; });
+  layout(b, Infinity);
+  return b;
+};
+/** How wide a line is for a size of 1. */
+export const textWidth = (text: string, face: string, faces: Faces) => { const { lines } = setText(text, { face, size: 1, faces, m: [1, 0, 0, 1, 0, 0] }); return Math.max(0, ...lines.map((l) => l.xs[l.xs.length - 1] - l.xs[0])); };
+/** All faces that setting `text` in `face` can take. */
+export const facesFor = (text: string, face: string) => [face, ...(/[^\x20-\x7e\n\r\t]/.test(text) || face.startsWith('user:') ? standIns(face) : [])];
 export const tagOf = (b: Block, kx = 1, ky = 1): string => {
   const breaks: number[] = [];
   let I: number | null = null;

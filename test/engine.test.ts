@@ -943,3 +943,63 @@ test('a group drawn very often is read once', async () => {
   expect(blocks[7].m.slice(4)).toEqual([15, 15]);
   expect(performance.now() - at).toBeLessThan(4000);
 });
+
+/** A form with every kind of field. Widgets start at object 5: name, notes, check, two radio buttons (7 is their parent), dropdown, list, comb, prices and their total. */
+const formFile = () => {
+  const w = (o: string, y: number, h = 20, x = 100, wd = 200) => `<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[${x} ${y} ${x + wd} ${y + h}]${o}>>`;
+  const money = '/AA<</F<</S/JavaScript/JS(AFNumber_Format\\(2, 0, 0, 0, "$", true\\);)>>>>';
+  return pdf({
+    page: '/Annots[5 0 R 6 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 13 0 R 14 0 R 15 0 R 16 0 R]',
+    cat: '/AcroForm<</Fields[5 0 R 6 0 R 8 0 R 7 0 R 11 0 R 12 0 R 13 0 R 14 0 R 15 0 R 16 0 R]/CO[16 0 R]/XFA(x)/DA(/Helv 0 Tf 0 g)/DR<</Font<</Helv<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>>>',
+    more: [
+      w('/FT/Tx/T(name)/TU(Your name)/MK<</BC[0 0 1]/BG[1 1 0.8]>>', 700), w('/FT/Tx/T(notes)/Ff 4096/DA(/Helv 12 Tf 1 0 0 rg)/DV(none)', 600, 80),
+      '<</FT/Btn/T(size)/Ff 49152/Kids[9 0 R 10 0 R]/V/Off>>',
+      w('/FT/Btn/T(agree)/AS/Off/MK<</BC[0]>>', 560, 14, 100, 14),
+      w('/Parent 7 0 R/AS/Off/AP<</N<</small 17 0 R/Off 18 0 R>>>>', 530, 14, 100, 14), w('/Parent 7 0 R/AS/Off/AP<</N<</large 17 0 R/Off 18 0 R>>>>', 530, 14, 150, 14),
+      w('/FT/Ch/T(land)/Ff 131072/Opt[[(de)(Germany)][(fr)(France)]]', 500), w('/FT/Ch/T(days)/Ff 2097152/Opt[(Mon)(Tue)(Wed)]', 420, 60),
+      w('/FT/Tx/T(code)/Ff 16777216/MaxLen 4', 390), w(`/FT/Tx/T(price.a)${money}`, 360), w(`/FT/Tx/T(price.b)${money}`, 330),
+      w(`/FT/Tx/Ff 1/T(total)/AA<</F<</S/JavaScript/JS(AFNumber_Format\\(2, 0, 0, 0, "$", true\\);)>>/C<</S/JavaScript/JS(AFSimple_Calculate\\("SUM", new Array\\("price"\\)\\);)>>>>`, 300),
+      form('0 0 1 rg 0 0 14 14 re f').replace('200 200', '14 14'), form('0 0 14 14 re S').replace('200 200', '14 14'),
+    ],
+  });
+};
+test('forms can be filled in, and other programs find the answers', async () => {
+  const e = await makeEngine(), { id, form: has, pages: [{ id: pid }] } = e.open(formFile());
+  expect(has).toBe(true);
+  const all = (d = id) => Object.fromEntries(e.fields(d, e.info(d).pages[0].id).fields.map((f) => [f.kind === 'radio' ? `${f.name}:${f.on}` : f.name, f]));
+  expect(Object.values(all()).map((f) => f.kind)).toEqual(['text', 'text', 'check', 'radio', 'radio', 'combo', 'list', 'text', 'text', 'text', 'text']);
+  expect(all().name.label).toBe('Your name');
+  const empty = e.render(id, 0, REG).data, fill = (n: string, v: string | string[]) => e.fillField(id, all()[n].id, v);
+  await fill('name', 'Zoë Ångström'); await fill('notes', 'A line that is long enough to be wrapped\nand a second one'); await fill('agree', 'Yes');
+  await fill('size:small', 'small'); await fill('size:large', 'large'); await fill('land', 'fr'); await fill('days', ['Mon', 'Wed']); await fill('code', 'ABCDEF');
+  await fill('price.a', '1234.5'); await fill('price.b', '10');
+  expect(diff(empty, e.render(id, 0, REG).data)).toBeGreaterThan(0.01);
+  const j = e.open(e.save(id)).id, f = all(j);
+  expect([f.name.value, f.agree.checked, f['size:small'].checked, f['size:large'].checked, f.land.value, f.days.values, f.code.value, f.total.value]).toEqual(['Zoë Ångström', true, false, true, 'fr', ['Mon', 'Wed'], 'ABCD', '1244.5']);
+  expect(diff(e.render(id, 0, REG).data, e.render(j, 0, REG).data)).toBe(0);
+  expect(toLatin1(e.save(id))).not.toContain('XFA');
+  // Each answer is one step.
+  e.undo(id); expect(all().total.value).toBe('1234.5');
+  await e.clearForm(id);
+  expect([all().name.value, all().notes.value, all()['size:large'].checked, all().days.values]).toEqual(['', 'none', false, []]);
+  void pid;
+});
+test('a form can be made part of the page', async () => {
+  const e = await makeEngine(), { id, pages: [{ id: pid }] } = e.open(formFile()), [a] = e.fields(id, pid).fields;
+  await e.fillField(id, a.id, 'Hello');
+  const was = e.render(id, 0, REG).data, r = await e.flattenForm(id);
+  expect(r.info.form).toBe(false);
+  expect(e.read(id, pid).blocks.map((b) => b.chars.join(''))).toContain('Hello');
+  expect(diff(was, e.render(id, 0, REG).data)).toBeLessThan(0.002); // a list without a look only shows its choices now
+});
+test('what a field shows keeps its frame and follows its turn', async () => {
+  const look = 'q 0 1 0 RG 4 w 0 0 200 20 re S Q /Tx BMC EMC', e = await makeEngine();
+  const { id, pages: [{ id: pid }] } = e.open(pdf({ page: '/Annots[5 0 R]', cat: '/AcroForm<</Fields[5 0 R]/DA(/Helv 12 Tf 0 g)>>', more: ['<</Type/Annot/Subtype/Widget/F 4/FT/Tx/T(a)/MK<</R 90>>/Rect[100 100 120 300]/AP<</N 6 0 R>>>>', `<</Type/XObject/Subtype/Form/BBox[0 0 200 20]/Matrix[0 1 -1 0 20 0]/Length ${look.length}>>\nstream\n${look}\nendstream`] }));
+  const px = (x: number, y: number) => [...e.render(id, 0, REG).data.slice(((791 - y) * 612 + x) * 4, ((791 - y) * 612 + x) * 4 + 3)];
+  expect(px(100, 200)).toEqual([0, 255, 0]);
+  await e.fillField(id, e.fields(id, pid).fields[0].id, 'IIIIIIII');
+  expect(px(100, 200)).toEqual([0, 255, 0]);
+  // Words go up the page, so the ink is near the lower end.
+  const { data } = e.render(id, 0, REG), dark = (y0: number, y1: number) => { let n = 0; for (let y = y0; y < y1; y++) for (let x = 104; x < 117; x++) if (data[((791 - y) * 612 + x) * 4 + 1] < 128) n++; return n; };
+  expect(dark(102, 150)).toBeGreaterThan(20); expect(dark(200, 290)).toBe(0);
+});

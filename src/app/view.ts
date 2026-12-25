@@ -250,12 +250,16 @@ const handlesFor = (t: Tab, c: PageContent): readonly string[] => {
 };
 /** What other parts of the app draw on a page, and what their tools do when the button goes down. */
 export const extras: ((t: Tab, e: PageEl) => SVGElement[])[] = [];
+/** What they keep over a page besides that, and what they finish before a file is saved, closed or edited in another way. */
+export const pageLayers: ((t: Tab, e: PageEl) => void)[] = [];
+export const enders: (() => void)[] = [];
 export const toolDown: Partial<Record<Tool, (ev: PointerEvent) => void>> = {};
 export const overlay = () => {
   const t = app.cur;
   if (!t) return;
   for (const e of live.values()) {
     const out: SVGElement[] = [], c = cached(t, e.i);
+    for (const f of pageLayers) f(t, e);
     e.div.style.zIndex = (crop ? crop.page : t.sel.page) === e.i ? '1' : ''; // handles can reach over the next page
     for (const f of finds) if (f.page === e.i) f.quads.forEach((q, j) => out.push(qpoly(q, `find${findCur === `${e.i}:${j}` ? ' cur' : ''}`)));
     if (text && text.el === e) out.push(...textOverlay());
@@ -782,6 +786,7 @@ export const endText = async (cancel = false): Promise<void> => {
   // A field that still has focus hasn't reported its value yet.
   const f = document.activeElement as HTMLElement | null;
   if (f?.closest('#props')) f.blur();
+  for (const e of enders) e();
   const x = text;
   if (!x) { await edit(async () => null, true); if (text) await endText(cancel); return; } // it can just have been opened
   text = null;

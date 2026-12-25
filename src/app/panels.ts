@@ -164,6 +164,7 @@ const drawProps = () => {
     if (!out?.length) {
       const [w, q] = pageSize(t, t.page);
       out = [h('h3', null, t.name), h('p', { class: 'hint' }, `${t.info.pages.length} ${t.info.pages.length === 1 ? 'page' : 'pages'}. This page is ${r2(w / 72)} × ${r2(q / 72)} in (${Math.round(w * 0.35278)} × ${Math.round(q * 0.35278)} mm).`), h('p', { class: 'hint' }, 'Click an object to select it. Double-click text to edit it.')];
+      if (t.info.form) out.push(h('h4', null, 'Form'), h('p', { class: 'hint', style: 'margin:0 0 8px' }, 'Click a field to fill it in, and press Tab for the next one.'), row(h('button', { type: 'button', class: 'b', onclick: () => cmd('fillForm') }, 'Fill in'), h('button', { type: 'button', class: 'b', onclick: () => cmd('clearForm') }, 'Clear')), row(h('button', { type: 'button', class: 'b', onclick: () => cmd('flattenForm') }, 'Make permanent')));
       const e = cached(t, t.page)?.error;
       if (e) out.push(h('p', { class: 'hint' }, e));
     }

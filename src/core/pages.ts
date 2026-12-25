@@ -290,7 +290,7 @@ export const trimPages = (doc: Doc, refs: Ref[]): Map<number, Obj> => {
 export const rotationOf = (doc: Doc, p: Dict) => (((Math.trunc(doc.num(inherited(doc, p, 'Rotate')) / 90) % 4) + 4) % 4) * 90;
 
 /** Appearances of a page's form fields, with the matrix that puts each one in place. */
-const fieldLooks = (doc: Doc, page: Dict): { ap: Ref; m: Mat; oc: Obj }[] => doc.arr(page.get('Annots')).flatMap((a) => {
+export const fieldLooks = (doc: Doc, page: Dict): { ap: Ref; m: Mat; oc: Obj }[] => doc.arr(page.get('Annots')).flatMap((a) => {
   const d = doc.dict(a);
   // 2 = hidden, 32 = shown only in print
   if (!d || doc.name(d.get('Subtype')) !== 'Widget' || doc.num(d.get('F')) & 34) return [];

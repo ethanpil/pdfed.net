@@ -11,6 +11,7 @@ A full PDF editor that runs entirely in your browser. Open a PDF, change what's 
 - **Shapes**: draw boxes, ellipses, lines, arrows and freehand strokes. Resize them and change their fill, line and opacity, including shapes that were already in the PDF.
 - **Order and layers**: bring objects forward or send them back with buttons, shortcuts or by dragging in the Objects panel. Show, hide, add and assign PDF layers. Hide single objects with the eye in the Objects panel.
 - **Reading**: select text across pages to copy or mark it, without editing anything.
+- **Forms**: fill in text fields, check boxes, choices and lists, clear them, or make the answers a permanent part of the page.
 - **Comments**: highlight, underline, strike through, and sticky notes.
 - **Pages**: reorder, rotate, delete, duplicate, insert, crop, number, merge from other PDFs, and extract.
 - Undo and redo, find, tabs, snapping, zoom, keyboard shortcuts (Help menu), dark and light themes.
@@ -18,7 +19,8 @@ A full PDF editor that runs entirely in your browser. Open a PDF, change what's 
 ## Good to know
 
 - Cropping or hiding an object doesn't remove it from the file, and others can show it again. Don't use a crop, the eye, or a box drawn on top to hide something confidential.
-- Filling in forms, signatures, redaction and text recognition for scans are not included.
+- Forms can be filled in but not made. Totals that a form adds up by itself work; other scripts in a form don't run.
+- Signatures, redaction and text recognition for scans are not included.
 - Saving a changed PDF makes any digital signature in it invalid. Copies saved from a password-protected PDF have no password.
 
 ## Development
