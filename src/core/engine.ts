@@ -8,7 +8,7 @@ import { freeFace, stampFaces, type Kit, type StampLook } from './freetext';
 import { artAt, isClipped, layersAt, parseContent, type Content, type PObj, type RGB } from './content';
 import { angleOf, cleaned, emitItem, emitObj, frameOf, importer, inherited, inlineContent, itemBox, itemsOf, pageBoxOf, pageData, PageEdit, paintOp, rewrite, type Item, type Over } from './edit';
 import { choices, clearFields, drawMissing, faceOf, fillField, formFaces, hasForm, listFields, type Field } from './forms';
-import { familyOf } from './families';
+import { familyOf, plainer } from './families';
 import { faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
 import { turn, apply, bboxOf, fromView, graphemes, IDENT, intersect, inv, mul, quads, toView, union, type Box, type Mat } from './geom';
 import { addLayer, dropObjects, dropWording, fieldLooks, hider, importPages, isHider, layerOf, layers, newPage, pageRefs, rotationOf, setLayers, setPages, switchedOff, trimPages, type LayerInfo } from './pages';
@@ -102,7 +102,7 @@ export class Engine {
   private session: Session | null = null;
   private clip: Clip | null = null;
   private dragMini: { key: string; ds: DocState } | null = null;
-  constructor(private p: WrappedPdfiumModule, private fetchFace: (key: string) => Promise<Uint8Array>, private jpeg?: Jpeg) { p.PDFiumExt_Init(); }
+  constructor(private p: WrappedPdfiumModule, private fetchFace: (key: string, quick?: boolean) => Promise<Uint8Array>, private jpeg?: Jpeg) { p.PDFiumExt_Init(); }
 
   private ds(id: number) { const d = this.docs.get(id); if (!d) throw new Error('This document is closed.'); return d; }
   private get heap() { return (this.p.pdfium as unknown as { HEAPU8: Uint8Array }).HEAPU8; }
@@ -257,7 +257,7 @@ export class Engine {
   private styleInfo(st: Style): TextStyle {
     const fam = st.face ? (st.face.startsWith('user:') ? st.face : st.face.split('-')[0]) : '';
     return {
-      family: fam || (st.res ? `doc:${st.res}` : 'arimo'), bold: st.face ? /-bold/.test(st.face) : st.font?.bold ?? false, italic: st.face ? /italic$/.test(st.face) : st.font?.italic ?? false,
+      family: fam || (st.res ? `doc:${st.res}` : 'arimo'), bold: st.face ? /-bold/.test(st.face) : st.font?.bold ?? false, italic: st.skew > 0.1 || (st.face ? /italic$/.test(st.face) : st.font?.italic ?? false),
       under: st.under, size: st.size, rgb: st.rgb, label: fam ? this.userFonts.get(fam) ?? familyOf(fam)?.label ?? fam : st.font?.name ?? '',
     };
   }
@@ -507,8 +507,8 @@ export class Engine {
   }
 
   // ---- text editing session
-  private async need(keys: string[]) {
-    await Promise.all([...new Set(keys)].filter((k) => !this.faces.has(k)).map(async (k) => { this.faces.set(k, new TTF(await this.fetchFace(k))); }));
+  private async need(keys: string[], quick = false) {
+    await Promise.all([...new Set(keys)].filter((k) => !this.faces.has(k)).map(async (k) => { this.faces.set(k, new TTF(await this.fetchFace(k, quick))); }));
   }
   addUserFont(bytes: Uint8Array): { key: string; label: string } {
     const t = new TTF(bytes), label = t.family + (t.bold ? ' Bold' : '') + (t.italic ? ' Italic' : '');
@@ -524,7 +524,7 @@ export class Engine {
     for (const s of b.styles) if (text) {
       const f = fallbackFace(s);
       // The look-alike for a font of the document can be out of reach. One that is always there does then.
-      const got = !!s.face || (await this.need([f]).then(() => true, () => false));
+      const got = !!s.face || (await this.need([f], true).then(() => true, () => false));
       keys.push(...(got ? [f] : []), ...(odd || !got || f.startsWith('user:') ? standIns(f) : []));
     }
     await this.need(keys);
@@ -650,12 +650,14 @@ export class Engine {
       const { patch } = op, map = new Map<number, number>();
       const conv = (i: number) => {
         if (b.styles[i].base >= 0) i = b.styles[i].base;
-        if (!map.has(i)) map.set(i, addStyle(b, this.patchStyle(b.styles[i], patch, x)));
+        if (!map.has(i)) map.set(i, addStyle(b, this.patchStyle(b.styles[i], patch, x, basic)));
         return map.get(i)!;
       };
       const fam = patch.family && !patch.family.startsWith('doc:') ? patch.family : null;
-      const want = b.styles.map((q) => { const y = this.patchStyle(q, patch, x); return y.face; }).filter(Boolean);
-      if (fam || want.length) await this.need(want);
+      let basic = false;
+      const want = () => b.styles.map((q) => this.patchStyle(q, patch, x, basic).face).filter(Boolean);
+      // Bold and italic can do with a font that is always there. One that was asked for can't.
+      try { await this.need(want(), !fam); } catch (e) { if (fam) throw e; basic = true; await this.need(want()); }
       await this.prep(b, 'a');
       if (op.a >= op.b) x.pending = conv(x.pending ?? b.chars[op.a - 1]?.s ?? b.chars[op.a]?.s ?? 0);
       else {
@@ -697,7 +699,7 @@ export class Engine {
     this.snapshot();
     return { ...this.textState(subs), added };
   }
-  private patchStyle(s: Style, p: Partial<TextStyle>, x: Session): Style {
+  private patchStyle(s: Style, p: Partial<TextStyle>, x: Session, basic = false): Style {
     const n: Style = { ...s, base: -1 };
     if (p.size) { n.size = p.size; n.ls *= p.size / s.size; }
     if (p.under !== undefined) n.under = p.under;
@@ -712,9 +714,11 @@ export class Engine {
         x.mini.doc.commit();
       }
     } else if (p.family || p.bold !== undefined || p.italic !== undefined) {
-      const cur = this.styleInfo(s), fam = p.family ?? (s.face ? cur.family : s.font ? familyFor(s.font) : 'arimo');
-      n.face = faceKey(fam, p.bold ?? cur.bold, p.italic ?? cur.italic); n.res = ''; n.font = null;
-      if (p.italic === false) n.skew = 0;
+      const cur = this.styleInfo(s), fam = p.family ?? (s.face ? cur.family : s.font ? familyFor(s.font) : 'arimo'), bold = p.bold ?? cur.bold, italic = p.italic ?? cur.italic, own = familyOf(fam);
+      // A look-alike that isn't there, or that has no bold, is replaced by a plainer one.
+      n.face = faceKey(!p.family && own && (basic || (!s.face && p.bold && !own.has.includes('b'))) ? plainer(own) : fam, bold, italic); n.res = ''; n.font = null;
+      // A font without an italic is slanted.
+      n.skew = !italic || /italic$/.test(n.face) ? 0 : s.skew || 0.21;
     }
     return n;
   }
@@ -1208,11 +1212,20 @@ export class Engine {
     return q.items.flatMap((it, item) => {
       const b = it.block;
       if (away(q.c.objs[it.objs[0]])) return [];
-      return (b ? [{ b: b as Parameters<typeof quads>[0], us: b.chars.map((c) => c.u) }] : q.c.objs[it.objs[0]].type === 'form' ? this.readBlocks(s, { ...q, items: [it] }, undefined, { n: 20000, all }).map((x) => ({ b: x, us: x.chars })) : []).flatMap(({ b, us }) => {
+      return (b ? [{ b: b as Parameters<typeof quads>[0], us: b.chars.map((c) => c.u) }] : q.c.objs[it.objs[0]].type === 'form' ? this.inner(s, q, it, all).map((x) => ({ b: x, us: x.chars })) : []).flatMap(({ b, us }) => {
         const at = matches(us, query);
         return at.length ? [{ item, inner: !it.block, b, at }] : [];
       });
     });
+  }
+  private inside = new WeakMap<Parsed, Map<string, ReadBlock[]>>();
+  /** The words in a group. A page can have thousands of them, so they are kept until it changes. */
+  private inner(s: DocState, q: Parsed, it: Item, all: boolean): ReadBlock[] {
+    let m = this.inside.get(q);
+    if (!m) this.inside.set(q, m = new Map());
+    const key = `${it.objs[0]}${all}`, r = m.get(key) ?? this.readBlocks(s, { ...q, items: [it] }, undefined, { n: 20000, all });
+    m.set(key, r);
+    return r;
   }
   /** The outlines of each match on a page. One that goes over the end of a line has several. */
   find(id: number, page: number, query: Query): number[][][] {

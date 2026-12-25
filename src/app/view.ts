@@ -871,7 +871,7 @@ export const setTool = (n: typeof app.tool) => {
   if (n === 'crop' && !crop) void cropSelected();
   emit('tool'); overlay();
 };
-let space = false;
+export let space = false;
 window.addEventListener('keydown', (e) => { if (e.key === ' ' && !(e.target as Element).closest?.('input,textarea,select,button,dialog') && app.cur) { e.preventDefault(); if (!space) { space = true; scroll.classList.add('t-hand'); } } });
 window.addEventListener('keyup', (e) => { if (e.key === ' ' && space) { space = false; if (app.tool !== 'hand') scroll.classList.remove('t-hand', 'grab'); } });
 const pan = (ev: PointerEvent) => {

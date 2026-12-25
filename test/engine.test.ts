@@ -1534,3 +1534,27 @@ test('a mirrored text box stays the right way up', () => {
   const g = moveFree(f, [-1, 0, 0, 1, 200, 0]);
   expect(g.m.map((v) => Math.round(v))).toEqual([1, 0, 0, 1, 0, 200]);
 });
+test('what letters cut out stays hidden when all of them are redacted', async () => {
+  const e = await makeEngine(), { id } = e.open(file('q BT 7 Tr /F 40 Tf 100 700 Td (SECRET) Tj ET 0 g 80 680 300 60 re f Q', form('q Q'), '/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>'));
+  await e.addAnnot(id, 0, { type: 'Redact', geo: [[95, 740, 300, 740, 95, 690, 300, 690]], color: [1, 0, 0], fill: [0, 0, 0], width: 1, alpha: 1 });
+  await e.redact(id);
+  const v = e.render(id, 0, REG).data;
+  expect(v[((792 - 685) * 612 + 350) * 4]).toBe(255); expect(v[((792 - 710) * 612 + 200) * 4]).toBe(0);
+});
+test('fonts without bold or italic still get them', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ content: 'BT /F 12 Tf 100 700 Td (One) Tj ET', res: '/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Impact>>>>' }));
+  await e.formatBlocks(id, 0, [0], [{ t: 'fmt', a: 0, b: 0, patch: { italic: true } }]);
+  expect(items(e, id, 0)[0].style).toMatchObject({ italic: true });
+  await e.formatBlocks(id, 0, [0], [{ t: 'fmt', a: 0, b: 0, patch: { bold: true, italic: false } }]);
+  expect(items(e, id, 0)[0].style).toMatchObject({ bold: true, italic: false });
+});
+test('a text box with words in several styles keeps them', async () => {
+  const e = await makeEngine();
+  const look = '0 0 1 rg 0 0 200 60 re f', { id } = e.open(pdf({ page: '/Annots[5 0 R]', more: [`<</Type/Annot/Subtype/FreeText/Rect[100 500 300 560]/Contents(Red blue)/DA(1 0 0 rg /Helv 14 Tf)/RC(<body><p style="color:#FF0000;font-size:14pt">Red</p><p style="color:#0000FF;font-size:9pt">blue</p></body>)/AP<</N 6 0 R>>>>`, `<</Type/XObject/Subtype/Form/BBox[0 0 200 60]/Length ${look.length}>>\nstream\n${look}\nendstream`] }));
+  const get = () => e.content(id, 0).annots[0], at = (x: number, y: number) => [...e.render(id, 0, REG).data.slice(((792 - y) * 612 + x) * 4, ((792 - y) * 612 + x) * 4 + 3)];
+  expect(get().free).toBeTruthy();
+  await e.updateAnnots(id, 0, [get().id], { T: [1.1, 0, 0, 1.1, -10, -50] });
+  expect(at(315, 520)).toEqual([0, 0, 255]);
+  for (const alpha of [0.2, 0.5]) await e.updateAnnots(id, 0, [get().id], { style: { alpha } });
+  expect(at(200, 520)[0]).toBeGreaterThan(110); expect(at(200, 520)[0]).toBeLessThan(145);
+});

@@ -22,6 +22,8 @@ const byKey = new Map(FAMILY_LIST.map((x) => [x.key, x]));
 export const familyOf = (key: string) => byKey.get(key.split('-')[0]);
 /** The bundled family that a font in a PDF is most like, going by its name. */
 export const likeName = (name: string) => { const n = name.replace(/^[A-Z]{6}\+/, '').replace(/[_-]/g, ' ').toLowerCase(); return FAMILY_LIST.find((x) => x.like?.test(n) || x.like?.test(n.replace(/ /g, '')))?.key; };
+/** The family that is always there and closest to another one. */
+export const plainer = (f: Family) => (f.group === 'Serif' ? 'tinos' : f.group === 'Fixed width' ? 'cousine' : 'arimo');
 /** The file for a family in a style, or the closest one it has. */
 export const faceKey = (family: string, bold: boolean, italic: boolean) => {
   if (family.startsWith('user:')) return family;

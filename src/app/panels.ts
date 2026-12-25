@@ -2,7 +2,7 @@ import type { AnnotInfo } from '../core/annots';
 import type { Free } from '../core/freetext';
 import type { AlignTo, Align, EditResult, ItemInfo, PageContent, TextOp, TextStyle } from '../core/engine';
 import type { RGB } from '../core/content';
-import { FAMILY_LIST } from '../core/families';
+import { FAMILY_LIST, familyOf } from '../core/families';
 import { apply, toView, fromView, IDENT, turn, within, type Mat } from '../core/geom';
 import { app, busy, cached, edit, emit, getContent, on, pageNo, settled, store, type Tab, type Tool } from './app';
 import { $, btn, dialog, field, h, hex, icon, redraw, showMenu, unhex } from './dom';
@@ -43,7 +43,8 @@ export const textControls = (st: TextStyle, align: Align, leading: number, fonts
   if (fonts.length) sel.append(h('optgroup', { label: 'In this document' }, ...fonts.map((f) => opt(`doc:${f.res}`, f.name))));
   sel.append(app.fonts.length ? h('optgroup', { label: 'Your fonts' }, ...app.fonts.map((f) => opt(f.key, f.label))) : '', ...[...new Set(FAMILY_LIST.map((f) => f.group))].map((g) => h('optgroup', { label: g }, ...FAMILY_LIST.filter((f) => f.group === g).map((f) => opt(f.key, f.label)))), h('option', { value: '+' }, 'Load a font file…'));
   sel.value = st.family;
-  const tog = (l: string, k: 'bold' | 'italic' | 'under', name: string, css: string) => h('button', { type: 'button', class: st[k] ? 'ib on' : 'ib', title: name, 'aria-label': name, 'aria-pressed': String(st[k]), style: css, onmousedown: (e: Event) => e.preventDefault(), onclick: () => fmt({ [k]: !st[k] }) }, l);
+  const own = familyOf(st.family);
+  const tog = (l: string, k: 'bold' | 'italic' | 'under', name: string, css: string) => h('button', { type: 'button', class: st[k] ? 'ib on' : 'ib', title: name, 'aria-label': name, 'aria-pressed': String(st[k]), style: css, disabled: !st[k] && ((k === 'bold' && !!own && !own.has.includes('b')) || (k === 'italic' && plain && !!own && !own.has.includes('i'))), onmousedown: (e: Event) => e.preventDefault(), onclick: () => fmt({ [k]: !st[k] }) }, l);
   return [
     row(sel),
     row(number('Size', st.size, (n) => fmt({ size: n }), { min: 1, max: 1600 }), color('Color', st.rgb, (c) => fmt({ rgb: c! }))),

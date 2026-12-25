@@ -201,6 +201,8 @@ dialog footer{display:flex;gap:8px;margin-top:16px}.grow{flex:1}
 #toast.show{opacity:1;transform:translate(-50%,0)}#toast.error{background:#a3261f}
 #drop{position:fixed;inset:0;background:#000a;display:none;place-items:center;z-index:90;font-size:22px;color:#fff;pointer-events:none}
 #drop.show{display:grid}
+@media (max-height:780px){.tools{gap:0}.tools .ib{height:27px}.tools hr{margin:2px auto}}
+@media (max-height:680px){.tools{display:grid;grid-template-columns:32px 32px;width:76px;gap:1px 2px;align-content:start}.tools hr{grid-column:1/-1}}
 @media (max-width:1100px){.actions .tx span{display:none}.actions .tx:not(.pc){padding:0 7px}}
 @media (max-width:900px){.pages{display:none}.dock{width:224px}.title{display:none}}
 @media (max-width:640px){#float{right:10px}.bar.find>div{flex-wrap:wrap}.bar.find .more{padding-left:0}.bar.find input{flex:1 1 180px}.dock{display:none}.menubar .logo span{display:none}.menubar button{padding:4px 6px}}

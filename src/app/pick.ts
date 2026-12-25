@@ -2,7 +2,7 @@
 import type { AnnotSpec } from '../core/annots';
 import type { Pos, ReadBlock, ReadPage } from '../core/engine';
 import { apply, inv, quads, type Box } from '../core/geom';
-import { app, edit, emit, on, pageNo, type Tab } from './app';
+import { app, edit, emit, noSel, on, pageNo, type Tab } from './app';
 import { hex, s } from './dom';
 import { redactSpec } from './redact';
 import { api, idleApi } from './rpc';
@@ -39,13 +39,13 @@ const extent = (b: ReadBlock): Box => {
   return r;
 };
 /** The place in the text that is closest to a point, and how far away the text there is. */
-const nearest = (blocks: ReadBlock[], p: Pt): { b: number; c: number; d: number } | null => {
-  let b = -1, d = Infinity;
+const nearest = (blocks: ReadBlock[], p: Pt): { b: number; c: number; d: number; /** Without counting other lines as farther than the rest of the same one. */ r: number } | null => {
+  let b = -1, d = Infinity, r = 0;
   blocks.forEach((x, i) => {
-    const [u, v] = apply(inv(x.m), ...p), e = extent(x), z = (Math.max(e[0] - u, 0, u - e[2]) + 2 * Math.max(e[1] - v, 0, v - e[3])) * Math.hypot(x.m[0], x.m[1]);
-    if (z < d) { d = z; b = i; }
+    const [u, v] = apply(inv(x.m), ...p), e = extent(x), k = Math.hypot(x.m[0], x.m[1]), dx = Math.max(e[0] - u, 0, u - e[2]), dy = Math.max(e[1] - v, 0, v - e[3]), z = (dx + 2 * dy) * k;
+    if (z < d) { d = z; b = i; r = Math.hypot(dx, dy) * k; }
   });
-  return b < 0 ? null : { b, c: caretAt(blocks[b], p), d };
+  return b < 0 ? null : { b, c: caretAt(blocks[b], p), d, r };
 };
 const quadsOf = (blocks: ReadBlock[], a: { b: number; c: number }, z: { b: number; c: number }) => blocks.flatMap((x, i) => (i < a.b || i > z.b ? [] : quads(x, i === a.b ? a.c : 0, i === z.b ? z.c : Infinity)));
 
@@ -152,7 +152,7 @@ const markDown = (tool: Mark) => (ev: PointerEvent) => {
   const calc = () => {
     geo = [];
     const A = nearest(blocks, p), B = nearest(blocks, q);
-    if (A && B && A.d <= 8) { const [x, y] = A.b < B.b || (A.b === B.b && A.c <= B.c) ? [A, B] : [B, A]; geo = quadsOf(blocks, x, y); }
+    if (A && B && A.r <= 8 && B.r <= 40) { const [x, y] = A.b < B.b || (A.b === B.b && A.c <= B.c) ? [A, B] : [B, A]; geo = quadsOf(blocks, x, y); }
     else if (type === 'Highlight' || type === 'Redact') {
       const b = [Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[0], q[0]), Math.max(p[1], q[1])];
       if (b[2] - b[0] > 2 && b[3] - b[1] > 2) geo = [[b[0], b[3], b[2], b[3], b[0], b[1], b[2], b[1]]];
@@ -165,7 +165,7 @@ const markDown = (tool: Mark) => (ev: PointerEvent) => {
     void read.then(() => {
       if (q !== p) calc();
       if (!geo.length) { setDraft(null); return; }
-      void edit(async () => { const page = pageNo(t, e.id); return page < 0 ? null : api.addAnnot(t.info.id, page, { ...spec(tool), geo }); }, tool === 'redact').then(() => setDraft(null));
+      void edit(async () => { const page = pageNo(t, e.id); if (page < 0) return null; if (tool !== 'redact') t.sel = noSel(page); return api.addAnnot(t.info.id, page, { ...spec(tool), geo }); }, tool === 'redact').then(() => setDraft(null));
     });
   });
 };

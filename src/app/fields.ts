@@ -7,7 +7,7 @@ import { cmd } from './commands';
 import { h } from './dom';
 import { api } from './rpc';
 import { signedIn, signField } from './sign';
-import { enders, endText, goPage, k, live, pageLayers, pageSize, type PageEl } from './view';
+import { space, enders, endText, goPage, k, live, pageLayers, pageSize, type PageEl } from './view';
 
 type Ctl = { f: Field; el: HTMLElement; /** What the page shows for it. */ was: string; /** Whether a box is on its way to being ticked or not. */ next?: boolean };
 type Layer = { div: HTMLDivElement; ctl: Map<number, Ctl>; key: string; k: number };
@@ -88,7 +88,21 @@ const make = (f: Field, e: PageEl): Ctl => {
   c.el.addEventListener('keydown', keys(c, e));
   c.el.addEventListener('focus', () => { void endText(); });
   c.el.addEventListener('input', () => emit('typed'));
-  c.el.addEventListener('pointerdown', (x) => { if (x.button === 0) x.stopPropagation(); });
+  // With the hand, a field can be dragged like the page. Only a click goes to the field.
+  let own = false;
+  c.el.addEventListener('pointerdown', (x) => {
+    own = false;
+    if (x.button !== 0) return;
+    if (!space && app.tool !== 'hand') { x.stopPropagation(); return; }
+    own = true;
+    window.addEventListener('pointerup', (y) => {
+      if (space || y.pointerId !== x.pointerId || Math.hypot(y.clientX - x.clientX, y.clientY - x.clientY) > 4) return;
+      c.el.focus({ preventScroll: true });
+      if (c.el instanceof HTMLButtonElement) c.el.click();
+      else if (c.el instanceof HTMLSelectElement) try { c.el.showPicker?.(); } catch { /* It opens with the keyboard as well. */ }
+    }, { once: true, capture: true });
+  });
+  c.el.addEventListener('click', (x) => { if (own && x.detail) { x.stopImmediatePropagation(); x.preventDefault(); } }, true);
   for (const n of ['dblclick', 'contextmenu', 'copy', 'cut', 'paste']) c.el.addEventListener(n, (x) => x.stopPropagation());
   return c;
 };

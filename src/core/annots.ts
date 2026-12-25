@@ -158,11 +158,33 @@ const turnLook = (doc: Doc, o: Obj, box: Box, T: Mat, depth = 0): Obj => {
   d.set('Matrix', [...mul(mul(M, [sx, 0, 0, sy, box[0] - b[0] * sx, box[1] - b[1] * sy]), T)]);
   return doc.add(new Stream(d, f.raw));
 };
+/** Whether a text box has a look that can't be drawn again here, with words in several styles. */
+const mixed = (doc: Doc, d: Dict): boolean => {
+  if (d.has('PEdT') || !doc.dict(d.get('AP'))?.has('N')) return false;
+  const rc = doc.get(d.get('RC')), all = [...(rc instanceof Stream ? new TextDecoder().decode(doc.data(rc)) : strText(rc)).matchAll(/style\s*=\s*("[^"]*"|'[^']*')/gi)].map((m) => m[1].slice(1, -1).split(';').map((x) => x.replace(/\s+/g, '').toLowerCase()));
+  return ['color', 'font', 'font-size', 'font-weight', 'font-style', 'font-family'].some((k) => new Set(all.flatMap((s) => s.filter((x) => x.startsWith(`${k}:`)))).size > 1);
+};
+/** The same picture, seen through. */
+const faded = (doc: Doc, ap: Obj, alpha: number): Obj | null => {
+  const f = doc.get(doc.dict(ap)?.get('N'));
+  if (!(f instanceof Stream)) return null;
+  const old = doc.dict(f.dict.get('Resources')), own = f.dict.has('PEdA') ? doc.dict(old?.get('XObject'))?.get('X') : undefined, src = own ? doc.get(own) : f;
+  if (!(src instanceof Stream)) return null;
+  const x: Dict = new Map(src.dict), d: Dict = new Map([['Type', new Name('XObject')], ['Subtype', new Name('Form')], ['BBox', f.dict.get('BBox')!], ['PEdA', true], ['Group', new Map([['S', new Name('Transparency')]])]] as [string, Obj][]);
+  if (f.dict.has('Matrix')) d.set('Matrix', f.dict.get('Matrix')!);
+  x.delete('Matrix');
+  // Without a group of its own, the letters would show through each other.
+  if (!x.has('Group')) x.set('Group', new Map([['S', new Name('Transparency')]]));
+  d.set('Resources', new Map<string, Obj>([['XObject', new Map([['X', own ?? doc.add(new Stream(x, src.raw))]])], ['ExtGState', new Map([['G', new Map([['ca', alpha], ['CA', alpha]])]])]]));
+  return new Map([['N', doc.add(new Stream(d, latin1('/G gs /X Do')))]]);
+};
 export type AnnotChange = { T?: Mat; style?: Partial<AnnotStyle>; text?: string; /** Of text boxes. */ free?: Partial<Free> };
 export const updateAnnot = (doc: Doc, info: AnnotInfo, ch: AnnotChange, kit?: Kit) => {
   const r = new Ref(info.id), old = doc.dict(r)!, d: Dict = new Map(old);
   if (ch.text !== undefined) { d.set('Contents', textStr(ch.text)); d.delete('RC'); }
-  if (info.free && kit && (ch.style || ch.free || ch.text !== undefined || (ch.T && !still(ch.T)) || !doc.dict(d.get('AP'))?.has('N'))) {
+  const { alpha } = ch.style ?? {}, keep = !ch.free && ch.text === undefined && !(ch.style && Object.keys(ch.style).some((k) => k !== 'alpha')) && info.free && mixed(doc, d);
+  if (keep && alpha !== undefined) { const ap = faded(doc, d.get('AP')!, alpha); if (ap) { d.set('AP', ap); d.set('CA', alpha); } }
+  if (info.free && !keep && kit && (ch.style || ch.free || ch.text !== undefined || (ch.T && !still(ch.T)) || !doc.dict(d.get('AP'))?.has('N'))) {
     const free = { ...(ch.T ? moveFree(info.free, ch.T) : info.free), ...ch.free };
     if (!ch.T && ch.free?.h === undefined && snug(kit, info.free, info.text)) free.h = 0;
     const n = build(doc, { ...info, ...ch.style, type: 'FreeText', text: ch.text ?? info.text, free }, kit);
