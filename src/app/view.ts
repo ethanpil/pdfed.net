@@ -78,7 +78,7 @@ export const update = () => {
   const shown = Array.from({ length: b - a + 1 }, (_, i) => a + i);
   if (held >= 0 && (held < a || held > b)) shown.push(held);
   const want = new Set(shown.map((i) => t.info.pages[i].id));
-  for (const [id, e] of live) if (!want.has(id)) { e.job?.cancel(); e.djob?.cancel(); e.div.remove(); live.delete(id); }
+  for (const [id, e] of live) if (!want.has(id)) { if (e.div.contains(document.activeElement)) for (const f of enders) f(); e.job?.cancel(); e.djob?.cancel(); e.div.remove(); live.delete(id); }
   for (const i of shown) {
     const { id } = t.info.pages[i];
     let e = live.get(id);

@@ -135,6 +135,9 @@ const shownAs = (doc: Doc, d: Dict, v: string): string => {
   return neg ? (paren ? `(${out})` : '-' + out) : out;
 };
 
+/** The words of all choices that a field offers. */
+export const choices = (doc: Doc, w: Ref) => optsOf(doc, doc.dict(w)!).map((o) => o.l).join('');
+
 /** Every widget in the document with the page it is on. */
 const places = (doc: Doc, pages: Ref[]) => { const m = new Map<number, number>(); for (const p of pages) for (const a of doc.arr(doc.dict(p)?.get('Annots'))) if (a instanceof Ref) m.set(a.num, p.num); return m; };
 type Ctx = { doc: Doc; embeds: Map<string, Embedded>; faces: Faces };

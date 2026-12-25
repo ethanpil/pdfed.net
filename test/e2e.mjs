@@ -48,7 +48,8 @@ return { srv, base, ctx, page, errs, snap, idle, spot, heading, val, objects, un
 const pdf = (...pages) => file(pages);
 /** The same with something in the catalog, comments or fields on the first page, and further objects. */
 const file = (pages, cat = '', annots = '', more = []) => {
-  const objs = [`<</Type/Catalog/Pages 2 0 R${cat}>>`, `<</Type/Pages/Kids[${pages.map((_, i) => `${3 + i * 2} 0 R`).join(' ')}]/Count ${pages.length}>>`, ...pages.flatMap((c, i) => [`<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>/Contents ${4 + i * 2} 0 R${i ? '' : annots}>>`, `<</Length ${c.length}>>\nstream\n${c}\nendstream`]), ...more];
+  const at = (x) => x.replace(/@(\d+)/g, (_, n) => `${3 + pages.length * 2 + +n} 0 R`); // @0 is the first of the further objects
+  const objs = [`<</Type/Catalog/Pages 2 0 R${at(cat)}>>`, `<</Type/Pages/Kids[${pages.map((_, i) => `${3 + i * 2} 0 R`).join(' ')}]/Count ${pages.length}>>`, ...pages.flatMap((c, i) => [`<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>/Contents ${4 + i * 2} 0 R${i ? '' : at(annots)}>>`, `<</Length ${c.length}>>\nstream\n${c}\nendstream`]), ...more.map(at)];
   let s = '%PDF-1.4\n'; const off = objs.map((o, i) => { const at = s.length; s += `${i + 1} 0 obj\n${o}\nendobj\n`; return at; }), x = s.length;
   return Buffer.from(`${s}xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${off.map((v) => `${String(v).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<</Size ${objs.length + 1}/Root 1 0 R>>\nstartxref\n${x}\n%%EOF\n`, 'latin1');
 };
@@ -439,16 +440,17 @@ ok('a double-click picks a word while editing', (await page.evaluate(() => docum
 clean('reading', errs); await ctx.browser().close();
 };
 /** Two pages; the first has a name, an amount, a check box, two choices and a dropdown. Points from the top: 80, 120, 160, 200, 240. */
-const formPdf = () => { const w = (o, y, x = 100, wd = 200, h = 20) => `<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[${x} ${y} ${x + wd} ${y + h}]${o}/MK<</BC[0.5]>>>>`; return file([words('Form', 740), words('Page two', 700)],
-  '/AcroForm<</Fields[7 0 R 8 0 R 9 0 R 10 0 R 13 0 R]/DA(/Helv 0 Tf 0 g)>>', '/Annots[7 0 R 8 0 R 9 0 R 11 0 R 12 0 R 13 0 R]',
-  [w('/FT/Tx/T(name)/TU(Full name)', 702), w('/FT/Tx/T(notes)/Ff 4096', 650, 100, 200, 40), w('/FT/Btn/T(agree)/AS/Off', 620, 100, 14, 14), '<</FT/Btn/T(size)/Ff 49152/Kids[11 0 R 12 0 R]>>', w('/Parent 10 0 R/AS/small', 590, 100, 14, 14).replace('/small', '/Off/AP<</N<</small 14 0 R>>>>'), w('/Parent 10 0 R/AS/Off/AP<</N<</large 14 0 R>>>>', 590, 150, 14, 14), w('/FT/Ch/T(land)/Ff 131072/Opt[[(de)(Germany)][(fr)(France)]]', 550),
+const formPdf = () => { const w = (o, y, x = 100, wd = 200, h = 20) => `<</Type/Annot/Subtype/Widget/F 4/P 3 0 R/Rect[${x} ${y} ${x + wd} ${y + h}]${o}/MK<</BC[0.5]>>>>`; return file([words('Form', 740), words('Page two', 700), ...Array(6).fill(words('More', 700))],
+  '/AcroForm<</Fields[@0 @1 @2 @3 @6]/DA(/Helv 0 Tf 0 g)>>', '/Annots[@0 @1 @2 @4 @5 @6]',
+  [w('/FT/Tx/T(name)/TU(Full name)', 702), w('/FT/Tx/T(notes)/Ff 4096/V(a\\rb)', 650, 100, 200, 40), w('/FT/Btn/T(agree)/AS/Off', 620, 100, 14, 14), '<</FT/Btn/T(size)/Ff 49152/Kids[@4 @5]>>', w('/Parent @3/AS/small', 590, 100, 14, 14).replace('/small', '/Off/AP<</N<</small @7>>>>'), w('/Parent @3/AS/Off/AP<</N<</large @7>>>>', 590, 150, 14, 14), w('/FT/Ch/T(land)/Ff 131072/Opt[[(de)(Germany)][(fr)(France)]]', 550),
     '<</Type/XObject/Subtype/Form/BBox[0 0 14 14]/Length 26>>\nstream\n0 0 1 rg 3 3 8 8 re f      \nendstream']); };
 const forms = async () => {
 const { page, errs, snap, idle, open, undo, menu } = await start();
 await open(formPdf());
 const f = (n) => page.locator('.page').first().getByLabel(n, { exact: true });
 await page.waitForSelector('.ff'); ok('a form offers its fields', (await page.locator('.ff').count()) === 6, await page.locator('.ff').count());
-await f('Full name').click(); await page.keyboard.type('Ada Lovelace'); await page.keyboard.press('Tab'); await page.keyboard.type('Two lines'); await page.keyboard.press('Enter'); await page.keyboard.type('of notes'); await page.keyboard.press('Tab'); await page.keyboard.press('Space'); await idle(500);
+await f('notes').click(); await page.keyboard.press('Tab'); await idle(500); ok('visiting a field changes nothing', await page.locator('#actions [aria-label^="Undo"]').isDisabled());
+await f('Full name').click(); await page.keyboard.type('Ada Lovelace'); await page.keyboard.press('Tab'); await page.keyboard.press('Control+a'); await page.keyboard.type('Two lines'); await page.keyboard.press('Enter'); await page.keyboard.type('of notes'); await page.keyboard.press('Tab'); await page.keyboard.press('Space'); await idle(500);
 ok('typing, Tab and Space fill in fields', (await f('Full name').inputValue()) === 'Ada Lovelace' && (await f('notes').inputValue()) === 'Two lines\nof notes' && (await f('agree').getAttribute('aria-checked')) === 'true');
 await page.locator('.ff.radio').nth(1).click(); await idle(400); ok('a choice can be made', (await page.locator('.ff.radio').nth(1).getAttribute('aria-checked')) === 'true'); await page.locator('.ff.radio').nth(0).click(); await idle(400);
 ok('only one at a time', (await page.locator('.ff.radio').nth(0).getAttribute('aria-checked')) === 'true' && (await page.locator('.ff.radio').nth(1).getAttribute('aria-checked')) === 'false');
@@ -456,6 +458,7 @@ await f('land').selectOption('fr'); await idle(600); await page.mouse.move(5, 5)
 await undo(); await idle(400); ok('undo takes back one answer', (await f('land').inputValue()) !== 'fr' && (await f('Full name').inputValue()) === 'Ada Lovelace');
 await f('Full name').click(); await page.keyboard.press('Control+a'); await page.keyboard.type('Grace'); const dl = page.waitForEvent('download'); await page.keyboard.press('Control+s'); const out = path.resolve('test/out/form.pdf'); fs.mkdirSync('test/out', { recursive: true }); await (await dl).saveAs(out);
 await open(fs.readFileSync(out)); await page.waitForSelector('.ff'); await idle(300); ok('saving includes what was being typed', (await f('Full name').inputValue()) === 'Grace', await f('Full name').inputValue());
+await f('notes').click(); await page.keyboard.press('Control+a'); await page.keyboard.type('scrolled'); await page.evaluate(() => { document.querySelector('#scroll').scrollTop = 1e6; }); await idle(500); await page.evaluate(() => { document.querySelector('#scroll').scrollTop = 0; }); await page.waitForSelector('.ff'); await idle(500); ok('scrolling away keeps what was typed', (await f('notes').inputValue()) === 'scrolled', await f('notes').inputValue());
 await page.keyboard.press('t'); await idle(); ok('fields make way for other tools', !(await f('Full name').isVisible())); await page.keyboard.press('v');
 await page.locator('[data-m=Tools]').click(); await menu('Make form permanent'); await page.getByRole('button', { name: 'Make permanent' }).last().click(); await idle(700); ok('the form can become part of the page', (await page.locator('.ff').count()) === 0 && /Group/.test(await page.locator('#panel').innerText()), await page.locator('#panel').innerText());
 clean('forms', errs); await page.context().close();

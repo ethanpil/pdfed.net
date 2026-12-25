@@ -978,6 +978,10 @@ test('forms can be filled in, and other programs find the answers', async () => 
   expect([f.name.value, f.agree.checked, f['size:small'].checked, f['size:large'].checked, f.land.value, f.days.values, f.code.value, f.total.value]).toEqual(['Zoë Ångström', true, false, true, 'fr', ['Mon', 'Wed'], 'ABCD', '1244.5']);
   expect(diff(e.render(id, 0, REG).data, e.render(j, 0, REG).data)).toBe(0);
   expect(toLatin1(e.save(id))).not.toContain('XFA');
+  // A choice is drawn by its label, which can have letters the usual font lacks.
+  const odd = e.open(pdf({ page: '/Annots[5 0 R]', cat: '/AcroForm<</Fields[5 0 R]/DA(/Helv 12 Tf 0 g)>>', more: ['<</Type/Annot/Subtype/Widget/F 4/FT/Ch/T(a)/Ff 131072/Opt[[(y)<FEFF1F0D0061>][(q)(?a)]]/Rect[100 100 200 120]>>'] })).id, [w] = e.fields(odd, e.info(odd).pages[0].id).fields;
+  await e.fillField(odd, w.id, 'y'); const greek = e.render(odd, 0, REG).data; await e.fillField(odd, w.id, 'q');
+  expect(diff(greek, e.render(odd, 0, REG).data)).toBeGreaterThan(0);
   // Each answer is one step.
   e.undo(id); expect(all().total.value).toBe('1234.5');
   await e.clearForm(id);

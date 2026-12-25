@@ -86,7 +86,11 @@ const update = (c: Ctl, f: Field) => {
   c.f = f; c.was = f.kind === 'list' ? flat(f.values) : f.value;
   if (f.kind === 'check' || f.kind === 'radio') c.el.setAttribute('aria-checked', String(f.checked));
   else if (c.el instanceof HTMLSelectElement) { if (f.kind === 'list') for (const o of c.el.options) o.selected = f.values.includes(o.value); else c.el.value = f.value; }
-  else if (isText(c.el) && !busy) c.el.value = labelOf(f, f.value);
+  else if (isText(c.el) && !busy) {
+    c.el.value = labelOf(f, f.value);
+    // The control may write line breaks in another way than the file.
+    if (f.kind === 'text') c.was = c.el.value;
+  }
 };
 const usable = () => /^(select|read|hand)$/.test(app.tool);
 pageLayers.push((t, e) => {

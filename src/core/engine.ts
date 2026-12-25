@@ -5,7 +5,7 @@ import { dict, Doc, latin1, N, PStr, Ref, Stream, strText, textStr, type Dict, t
 import { addAnnot, listAnnots, removeAnnots, shapeOps, updateAnnot, type AnnotInfo, type AnnotSpec, type AnnotStyle, type ShapeSpec } from './annots';
 import { isClipped, layersAt, parseContent, type Content, type PObj, type RGB } from './content';
 import { angleOf, cleaned, emitItem, emitObj, frameOf, importer, inherited, inlineContent, itemBox, itemsOf, pageBoxOf, pageData, PageEdit, paintOp, rewrite, type Item, type Over } from './edit';
-import { clearFields, drawMissing, faceOf, fillField, formFaces, hasForm, listFields, type Field } from './forms';
+import { choices, clearFields, drawMissing, faceOf, fillField, formFaces, hasForm, listFields, type Field } from './forms';
 import { FAMILIES, faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
 import { apply, bboxOf, fromView, graphemes, IDENT, intersect, mul, quads, toView, union, type Box, type Mat } from './geom';
 import { addLayer, dropWording, fieldLooks, hider, importPages, isHider, layerOf, layers, newPage, pageRefs, rotationOf, setLayers, setPages, switchedOff, trimPages, type LayerInfo } from './pages';
@@ -738,7 +738,7 @@ export class Engine {
   /** Fills in the field that `widget` shows: words, the state of a box or button, or the choices of a list. */
   async fillField(id: number, widget: number, value: string | string[]): Promise<EditResult> {
     const s = this.ds(id);
-    if (s.doc.dict(new Ref(widget))) await this.need([...facesFor([value].flat().join(''), faceOf(s.doc, new Ref(widget))), ...(s.doc.dict(s.doc.dict(s.doc.root)?.get('AcroForm'))?.has('CO') ? formFaces(s.doc, s.pages) : [])]);
+    if (s.doc.dict(new Ref(widget))) await this.need([...facesFor([value].flat().join('') + choices(s.doc, new Ref(widget)), faceOf(s.doc, new Ref(widget))), ...(s.doc.dict(s.doc.dict(s.doc.root)?.get('AcroForm'))?.has('CO') ? formFaces(s.doc, s.pages) : [])]);
     const touched: number[] = [];
     return this.tx(s, touched, () => { touched.push(...fillField(this.formCtx(s), s.pages, widget, value)); });
   }
