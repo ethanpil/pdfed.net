@@ -148,6 +148,7 @@ export class PdfFont {
   private rev: Map<string, Glyph> | null = null;
   private allowed: Set<string> | null = null;
   /** Reads the embedded font to tell which characters it can show. */
+  private gids: Uint8Array | null = null;
   private look: (() => (code: number, u: string) => boolean) | null = null;
 
   constructor(doc: Doc, d: Dict) {
@@ -222,9 +223,10 @@ export class PdfFont {
     const plain = new Map(this.composite ? [] : this.uni);
     if (tu instanceof Stream) for (const [c, u] of parseCMap(doc.data(tu)).uni) if (u && u !== '\0') this.uni.set(c, u);
     const fl = desc ? doc.num(desc.get('Flags')) : 0, n = this.name, file = doc.get(desc?.get('FontFile2'));
+    const map = this.composite ? doc.get(doc.dict(doc.arr(d.get('DescendantFonts'))[0])?.get('CIDToGIDMap')) : null;
+    if (map instanceof Stream) this.gids = doc.data(map);
     if (file instanceof Stream && !(this.composite && enc instanceof Name && !/^Identity/.test(enc.name))) this.look = () => {
-      const map = this.composite ? doc.get(doc.dict(doc.arr(d.get('DescendantFonts'))[0])?.get('CIDToGIDMap')) : null, g = map instanceof Stream ? doc.data(map) : null;
-      const f = shapes(doc.data(file), !!(fl & 4), this.composite ? (c) => (g ? be(g.subarray(this.cid(c) * 2, this.cid(c) * 2 + 2)) : this.cid(c)) : null);
+      const f = shapes(doc.data(file), !!(fl & 4), this.composite ? (c) => this.gid(c) : null);
       return (c, u) => f(c, plain.get(c) ?? u);
     };
     this.bold = /bold|black|heavy|semibold|demi/i.test(n) || !!(desc && doc.num(desc.get('StemV')) > 140) || !!(fl & 0x40000);
@@ -245,6 +247,10 @@ export class PdfFont {
     for (const [a, b, v] of this.cmap.ranges) if (code >= a && code <= b) return v + code - a;
     return code;
   }
+  /** The number of the shape for a code of a composite font. */
+  gid(code: number): number { const c = this.cid(code); return this.gids ? be(this.gids.subarray(c * 2, c * 2 + 2)) : c; }
+  /** The codes that the file has widths for, with their letters. */
+  listed(): [number, string, number][] { return [...this.widths].flatMap(([c, w]): [number, string, number][] => { const u = this.uni.get(c); return w > 0 && u ? [[c, u, w]] : []; }); }
   private glyph(code: number, len: number): Glyph {
     return { code, len, u: this.uni.get(code) ?? this.read(code, len) ?? '\ufffd', w: this.widths.get(this.composite ? this.cid(code) : code) ?? this.dw };
   }
@@ -402,6 +408,18 @@ export class TTF {
         out.push([n, c]);
       }
     }
+    return sfnt(out);
+  }
+}
+/** The parts of a TrueType font. */
+export const tables = (b: Uint8Array): Map<string, Uint8Array> => {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), m = new Map<string, Uint8Array>();
+  for (let i = 0, n = dv.getUint16(4); i < n; i++) { const p = 12 + i * 16, o = dv.getUint32(p + 8); m.set(toLatin1(b.subarray(p, p + 4)), b.subarray(o, o + dv.getUint32(p + 12))); }
+  return m;
+};
+/** Puts a TrueType font together. */
+export const sfnt = (out: [string, Uint8Array][]): Uint8Array => {
+    out.sort((a, b) => (a[0] < b[0] ? -1 : 1));
     const size = out.reduce((a, [, d]) => a + ((d.length + 3) & ~3), 12 + out.length * 16);
     const r = new Uint8Array(size), rv = new DataView(r.buffer), lg = Math.floor(Math.log2(out.length));
     rv.setUint32(0, 0x00010000); rv.setUint16(4, out.length);
@@ -416,8 +434,7 @@ export class TTF {
       p += (d.length + 3) & ~3;
     });
     return r;
-  }
-}
+};
 
 const toUnicodeMap = (pairs: [number, number][]) => {
   let s = '/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n';

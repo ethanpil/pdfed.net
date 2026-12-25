@@ -16,6 +16,7 @@ import { matches, placed, wording, type Pos, type Query, type ReadBlock, type Re
 export type { Query } from './read';
 import { better, bilevel, measure, type Shown, type Smaller } from './shrink';
 import { annotsUnder, areaOf, carryOut, dropFields, grown, inlineDict, leftUnder, plan, rowsUnder, trimmed, type Area, type Picture } from './redact';
+import { Supply } from './missing';
 import { addStyle, facesFor, fallbackFace, layout, loosen, lost, makeChar, plain, setText, standIns, writeBlock, type Align, type Block, type Ch, type Style } from './text';
 
 export type { Align, Field, Pos, ReadBlock, ReadPage };
@@ -62,7 +63,10 @@ class DocState {
   single = false;
   savedVi = 0;
   signed = false; wasEncrypted = false;
-  constructor(readonly id: number, public doc: Doc) { this.pages = pageRefs(doc); }
+  fonts: Supply;
+  /** Where the file ends in the renderer's copy, and what doesn't belong to it starts. */
+  end = Infinity;
+  constructor(readonly id: number, public doc: Doc, of?: DocState) { this.pages = pageRefs(doc); this.fonts = new Supply(doc, of?.fonts.there); }
 }
 /** A header, footer or watermark. In its text, {page} and {pages} stand for numbers, and {page:6} for one with six digits. */
 export type StampSpec = {
@@ -190,16 +194,19 @@ export class Engine {
     const d = s.doc;
     if (s.pd && d.dirtyFrom === Infinity) return;
     this.closePd(s);
-    let from = Math.min(d.dirtyFrom, d.len);
-    if (d.len > s.cap) {
+    const tail = s.fonts.tail(), size = d.len + tail.length;
+    let from = Math.min(d.dirtyFrom, d.len, s.end);
+    if (size > s.cap) {
       this.free(s.ptr); s.ptr = 0;
-      const cap = d.vi ? Math.ceil(d.len * 1.2) + (4 << 20) : d.len + (1 << 18);
+      const cap = d.vi ? Math.ceil(size * 1.2) + (4 << 20) : size + (1 << 18);
       s.ptr = this.malloc(cap); s.cap = cap;
       from = 0;
     }
     this.heap.set(d.buf.subarray(from, d.len), s.ptr + from);
+    this.heap.set(tail, s.ptr + d.len);
+    s.end = tail.length ? d.len : Infinity;
     d.dirtyFrom = Infinity;
-    s.pd = this.p.FPDF_LoadMemDocument(s.ptr, d.len, '');
+    s.pd = this.p.FPDF_LoadMemDocument(s.ptr, size, '');
     if (!s.pd) { d.dirtyFrom = 0; throw new Error('This PDF couldn’t be displayed.'); }
     if (d.dict(d.dict(d.root)?.get('AcroForm'))) {
       s.formInfo = this.p.PDFiumExt_OpenFormFillInfo();
@@ -221,9 +228,23 @@ export class Engine {
   render(id: number, page: number, r: Region, opts: { annots?: boolean; clear?: boolean } = {}): Bitmap { return this.draw(this.ds(id), page, r, opts); }
   /** Position of a page given its id. Pages can move or go away while a request for one is waiting its turn. */
   private indexOf(id: number, pid: number) { const i = this.ds(id).pages.findIndex((r) => r.num === pid); if (i < 0) throw new Error('cancelled'); return i; }
-  renderPage(id: number, pid: number, r: Region): Bitmap { return this.render(id, this.indexOf(id, pid), r); }
+  async renderPage(id: number, pid: number, r: Region): Promise<Bitmap> {
+    const s = this.ds(id), { fonts } = s;
+    this.supply(s, this.indexOf(id, pid));
+    // Without them it's drawn in another font, as it would be on a computer that doesn't have them.
+    const get = [...fonts.wants].filter((k) => !this.faces.has(k) && (this.failed.get(k) ?? 0) < Date.now());
+    if (get.length) await Promise.all(get.map((k) => this.need([k], true).catch(() => this.failed.set(k, Date.now() + 60000))));
+    return this.render(id, this.indexOf(id, pid), r);
+  }
+  private failed = new Map<string, number>();
+  /** Gets fonts that the file only names for what is on a page. */
+  private supply(s: DocState, page: number) {
+    const ref = s.pages[page], d = s.doc.dict(ref);
+    if (d && s.fonts.page(ref.num, inherited(s.doc, d, 'Resources'), (k) => this.faces.get(k))) s.doc.dirtyFrom = Math.min(s.doc.dirtyFrom, s.doc.len);
+  }
   pageContent(id: number, pid: number): PageContent { return this.content(id, this.indexOf(id, pid)); }
   private draw(s: DocState, page: number, r: Region, { annots = true, clear = false } = {}): Bitmap {
+    this.supply(s, page);
     this.sync(s);
     const { p } = this;
     let h = s.open.get(page);
@@ -546,7 +567,7 @@ export class Engine {
   }
   private clone(b: Block): Block { return { ...b, chars: b.chars.map((c) => ({ ...c })), styles: b.styles.map((s) => ({ ...s })), lines: b.lines.slice() }; }
   private miniFor(s: DocState, page: number, whole: boolean): DocState {
-    const src = s.doc.dict(s.pages[page])!, m = new DocState(0, new Doc(blank())), take = importer(s.doc, m.doc);
+    const src = s.doc.dict(s.pages[page])!, m = new DocState(0, new Doc(blank()), s), take = importer(s.doc, m.doc);
     const pg = m.pages[0], d: Dict = new Map([['Type', N('Page')], ['Parent', new Ref(2)]] as [string, Obj][]);
     for (const k of ['MediaBox', 'CropBox', 'Rotate']) { const v = inherited(s.doc, src, k); if (v !== undefined) d.set(k, take(s.doc.get(v))); }
     d.set('Resources', whole ? take(s.doc.get(inherited(s.doc, src, 'Resources')) ?? new Map()) : new Map());
@@ -1439,6 +1460,13 @@ export class Engine {
       return this.save(id);
     } catch { s.doc.rollback(); return plain(); // better without that text than not at all
     } finally { s.doc.rollback(); lost.clear(); s.embeds.clear(); for (const [k, v] of fonts) s.embeds.set(k, v); }
+  }
+  /** How many bytes the engine, the open files and the fonts take. */
+  memory() {
+    let files = 0, fonts = 0;
+    for (const s of this.docs.values()) files += s.doc.buf.length;
+    for (const t of this.faces.values()) fonts += t.b.length;
+    return { engine: this.heap.length, files, fonts };
   }
   version(id: number) { return this.ds(id).doc.vi; }
   /** `vi` is the version that was written, which may no longer be the current one. */

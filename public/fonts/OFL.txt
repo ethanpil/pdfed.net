@@ -10,6 +10,7 @@ Copyright 2020 The Open Sans Project Authors (https://github.com/googlefonts/ope
 Copyright 2013 The Carlito Project Authors (https://github.com/googlefonts/carlito), with Reserved Font Name "Carlito"
 Copyright 2020 The Anton Project Authors (https://github.com/googlefonts/AntonFont.git)
 Copyright 2019 The Archivo Narrow Project Authors (https://github.com/Omnibus-Type/ArchivoNarrow)
+Copyright © 2010 by Dharma Type.
 Copyright 2012 The Caladea Project Authors (https://github.com/huertatipografica/Caladea)
 Copyright 2014 The Caveat Project Authors (https://github.com/googlefonts/caveat)
 Copyright 2014 The Comic Neue Project Authors (https://github.com/crozynski/comicneue)

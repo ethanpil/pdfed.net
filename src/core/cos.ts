@@ -500,50 +500,50 @@ export class Doc {
   }
   private write(b: Uint8Array) { this.reserve(b.length); this.buf.set(b, this.len); this.len += b.length; }
 
+  /** An incremental update with these objects, to go at the end of the file. */
+  private update(objs: Map<number, Obj>, before: number): { parts: Uint8Array[]; at: [number, number][]; xref: number; size: number } {
+    const parts: Uint8Array[] = [], at: [number, number][] = [];
+    let p = this.len, { size } = this;
+    const w = (x: string | Uint8Array) => { const b = typeof x === 'string' ? latin1(x) : x; parts.push(b); p += b.length; };
+    w('\n');
+    for (const [n, o] of objs) {
+      at.push([n, p]);
+      if (o instanceof Stream) { o.dict.set('Length', o.raw.length); w(`${n} 0 obj\n${ser(o.dict)}\nstream\n`); w(o.raw); w('\nendstream\nendobj\n'); }
+      else w(`${n} 0 obj\n${ser(o)}\nendobj\n`);
+    }
+    const xref = p, tr = dict({ Size: size, Root: this.root, Info: this.info ?? undefined, Prev: before });
+    if (this.streamXref) {
+      const self = size++;
+      at.push([self, xref]);
+      tr.set('Size', size);
+      const es = [...at].sort((a, b) => a[0] - b[0]), body = new Uint8Array(es.length * 7), dv = new DataView(body.buffer);
+      es.forEach(([, off], i) => { body[i * 7] = 1; dv.setUint32(i * 7 + 1, off); });
+      tr.set('Type', N('XRef')); tr.set('W', [1, 4, 2]); tr.set('Index', es.flatMap(([n]) => [n, 1])); tr.set('Length', body.length);
+      w(`${self} 0 obj\n${ser(tr)}\nstream\n`); w(body); w('\nendstream\nendobj\n');
+    } else w(`xref\n${[...at].sort((a, b) => a[0] - b[0]).map(([n, off]) => `${n} 1\n${String(off).padStart(10, '0')} 00000 n \n`).join('')}trailer\n${ser(tr)}\n`);
+    w(`startxref\n${xref}\n%%EOF\n`);
+    return { parts, at, xref, size };
+  }
+  /** What the file would need at its end to have these objects as well, for a copy of it. `make` can ask for numbers of new ones. */
+  tail(make: (add: (o: Obj) => Ref) => [number, Obj][]): Uint8Array {
+    const { size } = this, objs = new Map<number, Obj>();
+    try {
+      for (const [n, o] of make((o) => { const r = new Ref(this.size++); objs.set(r.num, o); return r; })) objs.set(n, o);
+      return objs.size ? concat(this.update(objs, this.versions[this.vi].xref).parts) : new Uint8Array(0);
+    } finally { this.size = size; }
+  }
   /** Append pending objects as one incremental update and record an undo step. */
   commit(tag: unknown = null) {
     if (!this.pending.size) return;
     const cur = this.versions[this.vi];
     this.versions.length = this.vi + 1;
     this.dirtyFrom = Math.min(this.dirtyFrom, this.len);
-    const prev: Version['prev'] = [], next: Version['next'] = [];
-    const set = (n: number, e: Entry) => { prev.push([n, this.xref.get(n)]); next.push([n, e]); this.xref.set(n, e); this.cache.delete(n); };
-    this.write(latin1('\n'));
-    for (const [n, o] of this.pending) {
-      const off = this.len;
-      if (o instanceof Stream) {
-        o.dict.set('Length', o.raw.length);
-        this.write(latin1(`${n} 0 obj\n${ser(o.dict)}\nstream\n`));
-        this.write(o.raw);
-        this.write(latin1('\nendstream\nendobj\n'));
-      } else this.write(latin1(`${n} 0 obj\n${ser(o)}\nendobj\n`));
-      set(n, { off, gen: 0 });
-    }
+    const { parts, at, xref, size } = this.update(this.pending, cur.xref), prev: Version['prev'] = [], next: Version['next'] = [];
     this.pending.clear();
-    const xoff = this.len;
-    const tr = dict({ Size: this.size, Root: this.root, Info: this.info ?? undefined, Prev: cur.xref });
-    if (this.streamXref) {
-      const self = this.size++;
-      set(self, { off: xoff, gen: 0 });
-      tr.set('Size', this.size);
-      const es = [...next].sort((a, b) => a[0] - b[0]);
-      const body = new Uint8Array(es.length * 7), idx: number[] = [];
-      es.forEach(([n, e], i) => {
-        idx.push(n, 1);
-        body[i * 7] = 1;
-        new DataView(body.buffer).setUint32(i * 7 + 1, e!.off);
-      });
-      tr.set('Type', N('XRef')); tr.set('W', [1, 4, 2]); tr.set('Index', idx); tr.set('Length', body.length);
-      this.write(latin1(`${self} 0 obj\n${ser(tr)}\nstream\n`));
-      this.write(body);
-      this.write(latin1('\nendstream\nendobj\n'));
-    } else {
-      let s = 'xref\n';
-      for (const [n, e] of [...next].sort((a, b) => a[0] - b[0])) s += `${n} 1\n${String(e!.off).padStart(10, '0')} 00000 n \n`;
-      this.write(latin1(`${s}trailer\n${ser(tr)}\n`));
-    }
-    this.write(latin1(`startxref\n${xoff}\n%%EOF\n`));
-    this.versions.push({ len: this.len, xref: xoff, size: this.size, root: this.root, info: this.info, prev, next, tag });
+    for (const [n, off] of at) { const e = { off, gen: 0 }; prev.push([n, this.xref.get(n)]); next.push([n, e]); this.xref.set(n, e); this.cache.delete(n); }
+    for (const p of parts) this.write(p);
+    this.size = size;
+    this.versions.push({ len: this.len, xref, size: this.size, root: this.root, info: this.info, prev, next, tag });
     this.vi++;
   }
   private restore() {

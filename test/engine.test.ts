@@ -693,9 +693,9 @@ test('a page is found by its id wherever it has gone', async () => {
   const pid = e.info(id).pages[1].id, before = e.render(id, 1, REG).data;
   e.movePages(id, [1], 0);
   expect(e.pageContent(id, pid).items).toHaveLength(1);
-  expect(diff(before, e.renderPage(id, pid, REG).data)).toBe(0);
+  expect(diff(before, (await e.renderPage(id, pid, REG)).data)).toBe(0);
   e.deletePages(id, [0]);
-  expect(() => e.renderPage(id, pid, REG)).toThrow('cancelled');
+  await expect(e.renderPage(id, pid, REG)).rejects.toThrow('cancelled');
 });
 
 test('letters added to a text in a font of ours are in the saved file', async () => {
@@ -1530,6 +1530,27 @@ test('says which letters no font here has, and formats all blocks or none', asyn
   expect(e.version(id)).toBe(v);
   expect(e.info(id).canRedo).toBe(false);
   expect((await e.replace(id, e.info(id).pages[0].id, { text: 'one' }, '\u540d')).lost).toBe('\u540d');
+});
+test('fonts that a file only names are found in the file or among those that come with the app', async () => {
+  const t = new TTF(new Uint8Array(readFileSync('public/fonts/bebas-regular.ttf'))), ws = [...'2345'].map((c) => Math.round(t.adv(t.gid(c.codePointAt(0)!))));
+  const bare = (name: string, w = ws) => pdf({ content: 'BT /F 60 Tf 100 600 Td (25) Tj ET', res: '/Font<</F 5 0 R>>', more: [`<</Type/Font/Subtype/TrueType/BaseFont/${name}/Encoding/WinAnsiEncoding/FirstChar 50/LastChar 53/Widths[${w.join(' ')}]/FontDescriptor<</Type/FontDescriptor/FontName/${name}/Flags 32/FontBBox[0 0 1000 1000]/ItalicAngle 0/Ascent 900/Descent -200/CapHeight 700/StemV 80>>>>`] });
+  const e = await makeEngine(), none = await makeEngine(() => false), shot = async (x: typeof e, d: number) => (await x.renderPage(d, x.info(d).pages[0].id, REG)).data;
+  const { id } = e.open((bare('BebasNeue'))), plain = e.render(id, 0, REG).data, right = await shot(e, id);
+  expect(diff(plain, right)).toBeGreaterThan(0);
+  const own = e.create(612, 792).id;
+  await e.addText(own, 0, { text: '25', family: 'bebas', size: 60, rgb: [0, 0, 0], m: [1, 0, 0, 1, 100, 600] });
+  expect(diff(await shot(e, own), right)).toBeLessThan(0.0005);
+  // Nothing of it gets into the file, and going back and forth keeps drawing it.
+  expect(toLatin1(e.save(id))).not.toContain('FontFile2');
+  e.addShape(id, 0, { kind: 'rect', geo: [300, 100, 400, 200], color: [0, 0, 0], fill: null, width: 2, alpha: 1 });
+  const more = await shot(e, id); e.undo(id); expect(diff(await shot(e, id), right)).toBe(0); e.redo(id); expect(diff(await shot(e, id), more)).toBe(0);
+  // Without the app's fonts, the one in the file does.
+  await e.addText(id, 0, { text: '5432', family: 'bebas', size: 20, rgb: [0, 0, 0], m: [1, 0, 0, 1, 100, 300] });
+  const all = await shot(e, id), z = none.open(e.save(id)).id;
+  expect(diff(await shot(none, z), all)).toBeLessThan(0.0005);
+  // Another font of that name isn't used, nor one that can't be had.
+  const wide = e.open((bare('BebasNeue', [900, 900, 900, 900]))).id; expect(diff(e.render(wide, 0, REG).data, await shot(e, wide))).toBe(0);
+  const off = none.open((bare('BebasNeue'))).id; expect(diff(await shot(none, off), plain)).toBe(0);
 });
 test('whole words include their accents', () => {
   const at = (s: string, text: string) => matches([...s], { text, whole: true }).map((m) => m.a);

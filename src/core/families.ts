@@ -16,7 +16,7 @@ export const FAMILY_LIST: Family[] = [
   f('cousine', 'Cousine (Courier New)', 'Fixed width'), f('robotomono', 'Roboto Mono (Consolas)', 'Fixed width', /roboto ?mono|consolas/),
   f('comic', 'Comic Neue (Comic Sans)', 'Handwriting', /comic/), f('caveat', 'Caveat', 'Handwriting', /caveat/, 'b'), f('dancing', 'Dancing Script', 'Handwriting', /dancing/, 'b'), f('greatvibes', 'Great Vibes', 'Handwriting', /great ?vibes/, ''),
   f('pacifico', 'Pacifico', 'Handwriting', /pacifico/, ''), f('sacramento', 'Sacramento', 'Handwriting', /sacramento/, ''),
-  f('anton', 'Anton (Impact)', 'Headlines', /^anton|impact/, ''), f('oswald', 'Oswald', 'Headlines', /oswald/, 'b'),
+  f('anton', 'Anton (Impact)', 'Headlines', /^anton|impact/, ''), f('bebas', 'Bebas Neue', 'Headlines', /bebas/, ''), f('oswald', 'Oswald', 'Headlines', /oswald/, 'b'),
 ];
 const byKey = new Map(FAMILY_LIST.map((x) => [x.key, x]));
 export const familyOf = (key: string) => byKey.get(key.split('-')[0]);
