@@ -609,14 +609,14 @@ const all = async () => { const out = []; await page.getByRole('tab', { name: 'O
 await open(words('One', 400), words('Two', 400), words('Three', 400));
 await go('Header and footer…'); await box.getByLabel('Top left').fill('Report '); await press('Page number'); await box.getByLabel('Bottom right').fill('End'); await snap('30-header');
 await box.getByLabel('Pages', { exact: true }).selectOption('list'); await box.getByLabel('Page numbers').fill('2-9'); await press('Add'); ok('pages that aren’t there are refused', await box.isVisible());
-await box.getByLabel('Page numbers').fill('2-3'); await press('Add');
-const a = await all(); ok('a header and footer go on the pages chosen', a === 'One / Report 1+End+Two / Report 2+End+Three' || a === 'One / End+Report 1+Two / End+Report 2+Three', a);
+await box.getByLabel('Page numbers').fill('2 - 3'); await press('Add');
+const a = await all(); ok('a header and footer go on the pages chosen', a === 'One / End+Report 2+Two / End+Report 3+Three', a);
 await go('Watermark…'); await snap('31-watermark'); await press('Add watermark'); await idle(500); await snap('32-watermarked');
 const b = await all(); ok('a watermark goes on every page', b.split('CONFIDENTIAL').length === 4, b);
 await go('Remove watermarks'); await go('Remove headers and footers'); const c = await all(); ok('both come off again', c === 'One / Two / Three', c);
 await go('Bates numbers…'); await box.getByLabel('Prefix').fill('X-'); await snap('33-bates'); await press('Add numbers'); const d = await all();
 ok('Bates numbers count up', d.includes('X-000001') && d.includes('X-000003'), d);
-await go('Bates numbers…'); ok('and the next file goes on from there', (await box.getByLabel('First number').inputValue()) === '4' && (await box.getByLabel('Prefix').inputValue()) === 'X-'); await press('Cancel');
+await go('Bates numbers…'); ok('and the next file goes on from there', (await box.getByLabel('First number').inputValue()) === '4' && (await box.getByLabel('Prefix').inputValue()) === 'X-'); await box.getByLabel('Prefix').fill(''); ok('the preview follows what is typed', (await box.locator('.hint').textContent()).endsWith('gets 000004')); await press('Cancel');
 clean('stamping', errs);
 };
 const parts = { stamping, placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);

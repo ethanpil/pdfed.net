@@ -989,10 +989,11 @@ export class Engine {
       if (r[2] - r[0] > 1 && r[3] - r[1] > 1) d.set('CropBox', r);
     });
   }
-  /** Puts headers, footers or watermarks on pages, tagged as what they are so that they can be found again. The first page gets number `first`. */
-  async stamp(id: number, pages: number[], specs: StampSpec[], first = 1): Promise<EditResult> {
+  /** Puts headers, footers or watermarks on pages, tagged as what they are so that they can be found again.
+   *  `first` is the number of the file's first page or, if `run`, of the first page here, and the others count on from there. */
+  async stamp(id: number, pages: number[], specs: StampSpec[], first = 1, run = false): Promise<EditResult> {
     const s = this.ds(id), { doc } = s, faces = (k: string) => this.faces.get(k);
-    const said = (t: string, n: number) => t.replace(/\{page(?::(\d+))?\}/g, (_, d) => String(n).padStart(+(d ?? 0), '0')).replace(/\{pages\}/g, String(first + pages.length - 1));
+    const said = (t: string, n: number) => t.replace(/\{page(?::(\d+))?\}/g, (_, d) => String(n).padStart(+(d ?? 0), '0')).replace(/\{pages\}/g, String(first + (run ? pages : s.pages).length - 1));
     const face = (o: StampSpec) => faceKey(o.family ?? 'arimo', !!o.bold, false);
     await this.need(specs.flatMap((o) => (o.text ? facesFor(o.text, face(o)) : [])));
     return this.tx(s, pages.map((i) => s.pages[i].num), () => {
@@ -1010,7 +1011,7 @@ export class Engine {
             const w = Math.min(W * (o.width ?? 0.5), (H * 0.95 * o.image.w) / o.image.h), h = (w * o.image.h) / o.image.w;
             ops = `q\n${gs}${mul([w, 0, 0, h, 0, 0], at(w / 2, h / 2, W / 2, H / 2)).map(num).join(' ')} cm\n/${pe.add('XObject', 'PEi', pics.get(o)!)} Do\nQ\n`;
           } else if (o.text) {
-            const text = said(o.text, first + k), set = (size: number) => { const b = setText(text, { face: face(o), size, rgb: o.rgb, faces, m: IDENT }), l = b.lines; return { b, x0: Math.min(...l.map((v) => v.xs[0])), x1: Math.max(...l.map((v) => v.xs[v.xs.length - 1])), y0: l[l.length - 1].v + l[l.length - 1].desc, y1: l[0].v + l[0].asc, base: l[l.length - 1].v }; };
+            const text = said(o.text, first + (run ? k : i)), set = (size: number) => { const b = setText(text, { face: face(o), size, rgb: o.rgb, faces, m: IDENT }), l = b.lines; return { b, x0: Math.min(...l.map((v) => v.xs[0])), x1: Math.max(...l.map((v) => v.xs[v.xs.length - 1])), y0: l[l.length - 1].v + l[l.length - 1].desc, y1: l[0].v + l[0].asc, base: l[l.length - 1].v }; };
             let z = set(o.size || 100);
             if (!o.size) {
               const c = Math.abs(turned[0]), d = Math.abs(turned[1]), [u, v] = rot % 180 ? [d, c] : [c, d], w = z.x1 - z.x0, h = z.y1 - z.y0;

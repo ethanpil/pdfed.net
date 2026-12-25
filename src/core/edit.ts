@@ -277,6 +277,10 @@ export const rewrite = (c: Content, items: Item[], emit: ((it: Item) => string) 
     const s = emit!(it), ids = new Set(idsAt(mk)), here = new Set<Mark>(), from = new Set<number>();
     for (let m = mk; m; m = m.up) here.add(m);
     if (!anew) for (const i of it.objs) { unsay(i, here); for (const n of idsAt(c.objs[i].mk)) if (!ids.has(n)) from.add(n); }
+    // What says that it is a header, footer or watermark goes along.
+    let art = '';
+    for (let m = c.objs[it.objs[0]].mk; m && !here.has(m); m = m.up) art ||= m.art;
+    if (s && art) return `/Artifact <</Type/Pagination/Subtype${nameStr(art)}>> BDC\n${s}EMC\n`;
     return s && from.size ? `/PEdM <</M[${[...from].join(' ')}]>> BDC\n${s}EMC\n` : s;
   };
   const at = new Map<number, { t: string; n: number }>(); // object index -> what to insert before it

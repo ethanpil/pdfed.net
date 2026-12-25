@@ -6,8 +6,8 @@ import { pickedPages } from './panels';
 /** Reads “1-3, 8, 10-” as page numbers from 0, in the order given, or null if it makes no sense. */
 export const parseRange = (s: string, n: number): number[] | null => {
   const out: number[] = [];
-  for (const p of s.split(/[,;\s]+(?![-–])/).filter(Boolean)) {
-    const m = /^(\d*)\s*(?:([-–])\s*(\d*))?$/.exec(p.trim());
+  for (const p of s.trim().replace(/\s*[-–]\s*(?=\d)|\s+[-–]/g, '-').split(/[,;\s]+/).filter(Boolean)) {
+    const m = /^(\d*)(?:([-–])(\d*))?$/.exec(p);
     if (!m || (!m[1] && !m[3])) return null;
     const a = m[1] ? +m[1] : 1, b = m[2] ? (m[3] ? +m[3] : n) : a;
     if (a < 1 || b < 1 || a > n || b > n) return null;

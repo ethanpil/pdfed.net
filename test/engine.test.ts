@@ -1274,7 +1274,7 @@ test('headers, footers, watermarks and Bates numbers go on and come off again', 
   e.duplicatePages(id, [0]); e.duplicatePages(id, [0]);
   const texts = (d: number, p: number) => e.content(d, p).items.filter((i) => i.kind === 'text').map((i) => i.chars!.join(''));
   const v = e.version(id), f = { family: 'arimo', size: 10, rgb: [0, 0, 0] as [number, number, number], alpha: 1, margin: 28 };
-  await e.stamp(id, [1, 2], [{ kind: 'Footer', x: 2, text: 'ABC{page:6}', ...f }, { kind: 'Header', x: 0, text: 'Page {page} of {pages}', ...f }], 7);
+  await e.stamp(id, [1, 2], [{ kind: 'Footer', x: 2, text: 'ABC{page:6}', ...f }, { kind: 'Header', x: 0, text: 'Page {page} of {pages}', ...f }], 7, true);
   expect(e.version(id)).toBe(v + 1);
   expect([texts(id, 0), texts(id, 1), texts(id, 2)]).toEqual([[], ['ABC000007', 'Page 7 of 8'], ['ABC000008', 'Page 8 of 8']]);
   const [foot, head] = e.content(id, 1).items.filter((i) => i.kind === 'text');
@@ -1299,9 +1299,21 @@ test('stamps sit upright on turned pages, and images go behind', async () => {
   const t = e.content(id, 0).items[1];
   expect(t.ang).toBeCloseTo(Math.PI / 2);
   expect(t.box[3]).toBeCloseTo(792 - 30, 0); expect(t.box[0]).toBeCloseTo(30, 0);
+  // Moving it in the order of things doesn't make it something else.
+  e.arrange(id, 0, [1], 'back');
+  expect(e.content(id, 0).items[0].kind).toBe('text');
+  expect(e.unstamp(id, ['Header']).pages).toBe(1);
+  e.undo(id); e.undo(id);
   const im = { w: 2, h: 1, rgb: new Uint8Array(6) };
   await e.stamp(id, [0], [{ kind: 'Watermark', x: 1, image: im, width: 0.5, alpha: 1, margin: 0, behind: true }]);
   const p = e.content(id, 0).items[0];
   expect(p.kind).toBe('image');
   expect(p.box.map(Math.round)).toEqual([207, 198, 405, 594]);
+});
+
+test('page numbers follow the pages of the file', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({}));
+  e.duplicatePages(id, [0]); e.duplicatePages(id, [0]);
+  await e.stamp(id, [0, 2], [{ kind: 'Footer', x: 1, text: '{page} / {pages}', family: 'arimo', size: 10, rgb: [0, 0, 0], alpha: 1, margin: 28 }]);
+  expect([0, 1, 2].map((p) => e.content(id, p).items.map((i) => i.chars!.join('')).join())).toEqual(['1 / 3', '', '3 / 3']);
 });

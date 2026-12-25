@@ -20,9 +20,9 @@ const where = (s: string): Pick<StampSpec, 'kind' | 'x'> => ({ kind: s.startsWit
 const posField = (is = POS[0]) => field('Position', h('select', { name: 'pos' }, ...POS.map((x) => h('option', { selected: x === is }, x))));
 const start = async (): Promise<Tab | null> => { await endText(); await busy(); return app.cur; };
 /** Puts `specs` on the pages, wherever they have got to meanwhile. */
-const put = (t: Tab, pages: number[], specs: StampSpec[], first = 1) => {
+const put = (t: Tab, pages: number[], specs: StampSpec[], first = 1, run = false) => {
   const ids = pages.map((i) => t.info.pages[i].id);
-  return edit((d) => api.stamp(d.info.id, ids.map((x) => pageNo(d, x)).filter((i) => i >= 0), specs, first));
+  return edit((d) => api.stamp(d.info.id, ids.map((x) => pageNo(d, x)).filter((i) => i >= 0), specs, first, run));
 };
 const today = () => new Date().toLocaleDateString();
 const base = (t: Tab) => t.name.replace(/\.pdf$/i, '');
@@ -32,7 +32,7 @@ const numbers = async () => {
   if (!t) return;
   const on = pageField(t);
   const r = await dialog('Add page numbers', [field('Format', h('select', { name: 'f' }, ...([['{page}', '1'], ['Page {page}', 'Page 1'], ['{page} / {pages}', '1 / 10'], ['Page {page} of {pages}', 'Page 1 of 10']] as const).map(([v, l]) => h('option', { value: v }, l)))), posField(),
-    pair(num('First number', 's', '1', '0', '9999999'), num('Font size', 'z', '10', '4', '72')), on.el], 'Add numbers');
+    pair(num('Number of page 1', 's', '1', '-9999', '9999999'), num('Font size', 'z', '10', '4', '72')), on.el], 'Add numbers');
   if (r && app.cur === t) void put(t, on.read(), [{ ...where(r.data.pos), text: r.data.f, family: 'arimo', size: +r.data.z, rgb: [0, 0, 0], alpha: 1, margin: 28 }], +r.data.s);
 };
 const headers = async () => {
@@ -45,7 +45,7 @@ const headers = async () => {
   const token = (label: string, s: string) => h('button', { type: 'button', class: 'b', onclick: () => { last.setRangeText(s, last.selectionStart ?? last.value.length, last.selectionEnd ?? last.value.length, 'end'); last.focus(); } }, label);
   const r = await dialog('Header and footer', [h('h4', null, 'Header'), h('div', { class: 'three' }, ...ins.slice(0, 3)), h('h4', null, 'Footer'), h('div', { class: 'three' }, ...ins.slice(3)),
     h('div', { class: 'toks' }, h('span', null, 'Insert'), token('Page number', '{page}'), token('Page count', '{pages}'), token('Date', today()), token('File name', base(t))),
-    pair(fontField(), num('Font size', 'z', '10', '4', '72')), pair(colorField('#000000'), num('Margin (points)', 'm', '28', '0', '300')), pair(num('First number', 's', '1', '0', '9999999'), on.el)], 'Add', { wide: true });
+    pair(fontField(), num('Font size', 'z', '10', '4', '72')), pair(colorField('#000000'), num('Margin (points)', 'm', '28', '0', '300')), pair(num('Number of page 1', 's', '1', '-9999', '9999999'), on.el)], 'Add', { wide: true });
   if (!r || app.cur !== t) return;
   const specs = names.flatMap((n): StampSpec[] => (r.data[n]?.trim() ? [{ ...where(n), text: r.data[n].trim(), family: r.data.font, size: +r.data.z, rgb: rgb(r.data.color), alpha: 1, margin: +r.data.m }] : []));
   if (specs.length) void put(t, on.read(), specs, +r.data.s); else toast('Type what the header or footer should say.', 'error');
@@ -59,13 +59,13 @@ const bates = async () => {
   const sample = h('p', { class: 'hint', style: 'margin:4px 0 12px' }), form = (d: Record<string, string>, n: number) => d.pre + String(n).padStart(+d.digits, '0') + d.post;
   const body = [pair(field('Prefix', h('input', { name: 'pre', value: was.pre })), field('Suffix', h('input', { name: 'post', value: was.post }))), pair(num('First number', 's', String(was.next), '0', '999999999999'), num('Digits', 'digits', String(was.digits), '1', '15')), sample,
     pair(posField(was.pos), num('Font size', 'z', '10', '4', '72')), on.el];
-  const show = () => { const v = (n: string) => sample.closest('form')?.querySelector<HTMLInputElement>(`[name=${n}]`)?.value ?? ''; sample.textContent = `The first page gets ${form({ pre: v('pre') || was.pre, post: v('post') || was.post, digits: v('digits') || String(was.digits) }, +(v('s') || was.next))}`; };
+  const show = () => { const v = (n: string) => sample.closest('form')?.querySelector<HTMLInputElement>(`[name=${n}]`)?.value; sample.textContent = `The first page gets ${form({ pre: v('pre') ?? was.pre, post: v('post') ?? was.post, digits: v('digits') || String(was.digits) }, +(v('s') || was.next))}`; };
   for (const e of body) if (e instanceof HTMLElement) e.addEventListener('input', show);
   show();
   const r = await dialog('Bates numbers', body, 'Add numbers');
   if (!r || app.cur !== t) return;
   const pages = on.read(), n = +r.data.s, pad = '0'.repeat(+r.data.digits);
-  if (await put(t, pages, [{ ...where(r.data.pos), text: `${r.data.pre}{page:${pad.length}}${r.data.post}`, family: 'arimo', size: +r.data.z, rgb: [0, 0, 0], alpha: 1, margin: 28 }], n)) {
+  if (await put(t, pages, [{ ...where(r.data.pos), text: `${r.data.pre}{page:${pad.length}}${r.data.post}`, family: 'arimo', size: +r.data.z, rgb: [0, 0, 0], alpha: 1, margin: 28 }], n, true)) {
     store('bates', JSON.stringify({ pre: r.data.pre, post: r.data.post, digits: +r.data.digits, pos: r.data.pos, next: n + pages.length }));
     toast(`Numbered ${form(r.data, n)} to ${form(r.data, n + pages.length - 1)}. The next file goes on from there.`);
   }
