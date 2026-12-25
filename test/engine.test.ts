@@ -869,3 +869,42 @@ test('split words and wrapped sentences aren’t taken for table cells or lists'
   expect(read('Shares', 'Price', 'Amount')).toEqual(['Shares\nPrice\nAmount']);
   expect(read('0.00', '-', '60.13')).toEqual(['0.00\n-\n60.13']);
 });
+
+test('single objects can be hidden and shown, also after saving', async () => {
+  const e = await makeEngine(), layered = { res: `${HELV}/Properties<</L 5 0 R>>`, cat: '/OCProperties<</OCGs[5 0 R]/D<<>>>>', content: '/OC /L BDC 1 0 0 rg 90 690 200 30 re f EMC 0 g BT /F 20 Tf 100 700 Td (Words on a box) Tj ET 0 0 1 rg 300 300 50 50 re f', more: ['<</Type/OCG/Name(Boxes)>>'] };
+  const { id } = e.open(pdf(layered)), shown = e.render(id, 0, REG).data, state = (d: number) => items(e, d, 0).map((i) => [i.kind, i.oc !== 0, i.off, i.hidden]);
+  // The other selected objects stay selected.
+  expect(e.setHidden(id, 0, [0], true, [0, 2]).sel).toEqual({ page: 0, items: [2] });
+  e.setHidden(id, 0, [1], true, []);
+  expect(state(id)).toEqual([['path', true, true, true], ['text', false, true, true], ['path', false, false, false]]);
+  // Our own layer isn't one of the document's.
+  expect(e.info(id).layers.map((l) => l.name)).toEqual(['Boxes']);
+  expect(e.find(id, 0, 'words')).toEqual([]);
+  const only = e.open(pdf({ ...layered, content: '0 0 1 rg 300 300 50 50 re f' })).id;
+  expect(diff(e.render(id, 0, REG).data, e.render(only, 0, REG).data)).toBe(0);
+  const j = e.open(e.save(id)).id, d = e.duplicatePages(j, [0]).info.id;
+  expect(state(j)).toEqual(state(id));
+  // Changing its layer or place doesn't bring an object back.
+  e.moveToLayer(j, 0, [1], 0); e.arrange(j, 0, [0], 'front');
+  expect(items(e, j, 0).map((i) => i.off)).toEqual([true, false, true]);
+  e.setHidden(d, 1, [0, 1, 2], false, []);
+  expect(state(d).length).toBe(3);
+  expect(items(e, d, 1).map((i) => [i.oc !== 0, i.off])).toEqual([[true, false], [false, false], [false, false]]);
+  expect(diff(e.render(d, 1, REG).data, shown)).toBe(0);
+  e.undo(id); e.undo(id);
+  expect(diff(e.render(id, 0, REG).data, shown)).toBe(0);
+});
+
+test('hidden objects stay hidden in another document', async () => {
+  const e = await makeEngine(), a = e.create(612, 792).id, b = e.create(612, 792).id;
+  e.addShape(a, 0, shape(100)); e.addShape(a, 0, shape(300));
+  e.setHidden(a, 0, [0], true, []);
+  e.addShape(b, 0, shape(200)); e.setHidden(b, 0, [0], true, []);
+  const r = e.insertFile(b, 1, e.save(a));
+  expect(r.info.layers).toEqual([]);
+  expect(items(e, b, 1).map((i) => i.off)).toEqual([true, false]);
+  expect(diff(e.render(b, 1, REG).data, e.render(a, 0, REG).data)).toBe(0);
+  // Another one joins them, whichever of the two layers it lands on.
+  e.setHidden(b, 1, [1], true, []); e.setHidden(b, 1, [0, 1], false, []);
+  expect(items(e, b, 1).map((i) => i.off)).toEqual([false, false]);
+});

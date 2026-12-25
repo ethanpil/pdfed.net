@@ -101,6 +101,11 @@ textarea{resize:vertical;min-height:62px;line-height:1.45}
 .vlist{position:relative}
 .ob{position:absolute;left:0;right:0;height:26px;display:flex;align-items:center;gap:7px;padding:0 10px;text-align:left;border-radius:0;white-space:nowrap}
 .ob span{overflow:hidden;text-overflow:ellipsis;flex:1}
+/* The eye sits beside its row, not in it: a button can't hold another one. */
+.vlist .ob{left:30px;padding-left:4px}
+.ey{position:absolute;left:3px;width:26px;height:26px;color:var(--dim)}
+.ey .ic{width:15px;height:15px}
+.ey[aria-pressed=false]{color:var(--acc)}
 .ob .ic{width:15px;height:15px;color:var(--dim)}
 .ob:hover,.ly:hover,.cm:hover{background:var(--raise)}
 .ob.on{background:color-mix(in srgb,var(--sel) 45%,transparent)}

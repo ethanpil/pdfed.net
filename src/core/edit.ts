@@ -231,9 +231,9 @@ const patch = (d: Uint8Array, ps: Patch[]) => {
  * `place`. Returns the new data and the paint indices of the rewritten objects.
  * `anew` says that they no longer show what they did before. `said` is the tagged content
  * they were part of then, and `left` what other objects are part of. In the same place, `to`
- * puts them on another layer, or on none if it's empty.
+ * changes the layers they are on, which are named outermost first.
  */
-export const rewrite = (c: Content, items: Item[], emit: ((it: Item) => string) | null, place: Place, countOf: (it: Item) => number = (i) => i.objs.length, anew = !emit, to?: string): { data: Uint8Array; sel: number[]; said: Set<number>; left: Set<number> } => {
+export const rewrite = (c: Content, items: Item[], emit: ((it: Item) => string) | null, place: Place, countOf: (it: Item) => number = (i) => i.objs.length, anew = !emit, to?: (ls: string[]) => string[]): { data: Uint8Array; sel: number[]; said: Set<number>; left: Set<number> } => {
   const S = new Set(items.flatMap((i) => i.objs)), total = c.objs.length;
   // Units (whole q..Q or tagged spans) that consist only of removed objects can go entirely.
   const miss = new Uint32Array(total + 1);
@@ -284,11 +284,11 @@ export const rewrite = (c: Content, items: Item[], emit: ((it: Item) => string) 
       if (host < 0 || miss[it.at] !== miss[host] || !same(around(it.at), around(host))) host = it.at;
       const hu = owner[host]?.u, mk = hu ? hu.mk : c.objs[host].mk, h = at.get(host) ?? { t: '', n: 0 };
       // Replacing a whole unit also drops any layer that was set inside it.
-      h.t += onLayers(put(it, to !== undefined ? outer(mk) : mk), to !== undefined ? (to ? [to] : []) : hu ? lay(it).slice(layersAt(mk).length) : []);
+      h.t += onLayers(put(it, to ? outer(mk) : mk), to ? to(lay(it)) : hu ? lay(it).slice(layersAt(mk).length) : []);
       h.n += countOf(it);
       at.set(host, h);
     }
-    if (to !== undefined) for (const [i, h] of at) h.t = outside(owner[i] ? owner[i]!.u.mk : c.objs[i].mk, h.t);
+    if (to) for (const [i, h] of at) h.t = outside(owner[i] ? owner[i]!.u.mk : c.objs[i].mk, h.t);
     let k = 0;
     for (let i = 0; i < total; i++) {
       for (let n = at.get(i)?.n ?? 0; n > 0; n--) sel.push(k++);

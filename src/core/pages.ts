@@ -354,7 +354,7 @@ export const importPages = (src: Doc, refs: Ref[], dst: Doc): Ref[] => {
     if (used.length) {
       setLayers(dst, (all, on) => { for (const l of used) { all.push(l.r); on.set(l.r.num, l.on); } });
       const d = dst.dict(dst.dict(dst.dict(dst.root)!.get('OCProperties'))!.get('D'))!, ord = dst.arr(d.get('Order')), has = new Set(ord.map((x) => (x instanceof Ref ? x.num : -1)));
-      d.set('Order', [...ord, ...used.map((l) => l.r).filter((r) => !has.has(r.num))]);
+      d.set('Order', [...ord, ...used.map((l) => l.r).filter((r) => !has.has(r.num) && !isHider(dst, r))]);
     }
   }
   return out;
@@ -362,14 +362,26 @@ export const importPages = (src: Doc, refs: Ref[], dst: Doc): Ref[] => {
 
 export const newPage = (doc: Doc, w: number, h: number) => doc.add(dict({ Type: N('Page'), MediaBox: [0, 0, w, h], Resources: new Map() }));
 
-export type LayerInfo = { id: number; name: string; on: boolean };
+/** Objects hidden one by one sit on a layer of ours that is switched off. This entry marks it, and it isn't listed among the others. */
+const HIDER = 'PEdHide';
+export const isHider = (doc: Doc, o: Obj | undefined): boolean => doc.get(doc.dict(o)?.get(HIDER)) === true;
+/** The layer for hidden objects, made when it's first needed. One that another program has switched on is no use. */
+export const hider = (doc: Doc): Ref => {
+  const old = layers(doc).find((l) => l.own && !l.on);
+  if (old) return new Ref(old.id);
+  const r = doc.add(dict({ Type: N('OCG'), Name: textStr('Hidden objects'), [HIDER]: true }));
+  setLayers(doc, (refs, on) => { refs.push(r); on.set(r.num, false); });
+  return r;
+};
+/** `own` is set on the layer for objects hidden one by one. */
+export type LayerInfo = { id: number; name: string; on: boolean; own: boolean };
 export const layers = (doc: Doc): LayerInfo[] => {
   const oc = doc.dict(doc.dict(doc.root)!.get('OCProperties'));
   if (!oc) return [];
   const d = doc.dict(oc.get('D')), nums = (k: string) => new Set(doc.arr(d?.get(k)).map((r) => (r instanceof Ref ? r.num : -1)));
   const on = nums('ON'), off = nums('OFF'), base = doc.name(d?.get('BaseState')) !== 'OFF';
   return doc.arr(oc.get('OCGs')).filter((r): r is Ref => r instanceof Ref).map((r) => ({
-    id: r.num, name: layerName(doc, r), on: base ? !off.has(r.num) : on.has(r.num),
+    id: r.num, name: layerName(doc, r), on: base ? !off.has(r.num) : on.has(r.num), own: isHider(doc, r),
   }));
 };
 /** Tells whether a layer, or a rule about several layers, is switched off. */
@@ -397,7 +409,7 @@ export const setLayers = (doc: Doc, f: (ocgs: Ref[], on: Map<number, boolean>) =
   d.set('BaseState', N('ON'));
   d.delete('ON');
   d.set('OFF', refs.filter((r) => on.get(r.num) === false));
-  if (!isDict(doc.get(oc.get('D'))) || !d.has('Order')) d.set('Order', refs);
+  if (!isDict(doc.get(oc.get('D'))) || !d.has('Order')) d.set('Order', refs.filter((r) => !isHider(doc, r)));
   oc.set('OCGs', refs); oc.set('D', d); cat.set('OCProperties', oc);
   doc.put(doc.root, cat);
 };

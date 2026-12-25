@@ -7,7 +7,7 @@ import { isClipped, layersAt, parseContent, type Content, type PObj, type RGB } 
 import { angleOf, cleaned, emitItem, emitObj, frameOf, importer, inherited, inlineContent, itemBox, itemsOf, pageBoxOf, pageData, PageEdit, paintOp, rewrite, type Item, type Over } from './edit';
 import { FAMILIES, faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
 import { apply, fromView, graphemes, IDENT, intersect, mul, quads, toView, union, type Box, type Mat } from './geom';
-import { addLayer, dropWording, importPages, layerOf, layers, newPage, pageRefs, rotationOf, setLayers, setPages, switchedOff, trimPages, type LayerInfo } from './pages';
+import { addLayer, dropWording, hider, importPages, isHider, layerOf, layers, newPage, pageRefs, rotationOf, setLayers, setPages, switchedOff, trimPages, type LayerInfo } from './pages';
 import { addStyle, fallbackFace, layout, loosen, makeChar, plain, standIns, writeBlock, type Align, type Block, type Ch, type Style } from './text';
 
 export type { Align };
@@ -16,7 +16,9 @@ export type DocInfo = { id: number; pages: PageInfo[]; canUndo: boolean; canRedo
 export type TextStyle = { family: string; bold: boolean; italic: boolean; under: boolean; size: number; rgb: RGB; label: string };
 export type LineInfo = { s: number; e: number; v: number; xs: number[]; asc: number; desc: number };
 export type ItemInfo = {
-  kind: 'text' | 'path' | 'image' | 'form' | 'shading'; box: Box; hidden: boolean; oc: number;
+  kind: 'text' | 'path' | 'image' | 'form' | 'shading'; box: Box; oc: number;
+  /** Not seen on the page, for whatever reason. `off` says that it was hidden by itself. */
+  hidden: boolean; off: boolean;
   d?: string; fill?: RGB | null; stroke?: RGB | null; lw?: number; alpha: number;
   m?: Mat; chars?: string[]; lines?: LineInfo[]; style?: TextStyle; align?: Align; leading?: number; width?: number; clipped?: boolean;
   /** Angle in radians, counterclockwise. `F` and `fb` are the turned axes and the box along them, when it isn't a multiple of 90°. */
@@ -178,7 +180,7 @@ export class Engine {
     if (typeof s === 'number') s = this.ds(s);
     const { doc } = s;
     return {
-      id: s.id, canUndo: doc.canUndo, canRedo: doc.canRedo, dirty: doc.vi !== s.savedVi, layers: layers(doc), signed: s.signed, wasEncrypted: s.wasEncrypted,
+      id: s.id, canUndo: doc.canUndo, canRedo: doc.canRedo, dirty: doc.vi !== s.savedVi, layers: layers(doc).filter((l) => !l.own), signed: s.signed, wasEncrypted: s.wasEncrypted,
       pages: s.pages.map((r) => { const d = doc.dict(r)!; return { id: r.num, rev: (s as DocState).rev.get(r.num) ?? 0, box: pageBoxOf(doc, d), rot: rotationOf(doc, d) }; }),
     };
   }
@@ -231,17 +233,20 @@ export class Engine {
   }
   /** The layer that an image or group has of its own, besides those set on the page. */
   private ownLayer(s: DocState, q: Parsed, o: PObj): Obj | undefined { return o.name && o.type !== 'shading' ? s.doc.dict(s.doc.dict(q.res?.get('XObject'))?.get(o.name))?.get('OC') : undefined; }
+  /** Tells whether an object is on a layer that isn't being shown. */
+  private away(s: DocState, q: Parsed) {
+    const props = s.doc.dict(q.res?.get('Properties')), off = switchedOff(s.doc);
+    return (o: PObj) => layersAt(o.mk).some((n) => off(props?.get(n))) || off(this.ownLayer(s, q, o));
+  }
   content(id: number, page: number): PageContent {
     const s = this.ds(id), ref = s.pages[page], rev = s.rev.get(ref.num) ?? 0, annots = listAnnots(s.doc, s.doc.dict(ref)!);
     let q: Parsed;
     try { q = this.parse(s, page); } catch (e) { return { rev, items: [], annots, fonts: [], error: (e as Error).message }; }
-    const props = s.doc.dict(q.res?.get('Properties')), off = switchedOff(s.doc);
-    /** On a layer that isn't being shown. */
-    const away = (o: PObj) => layersAt(o.mk).some((n) => off(props?.get(n))) || off(this.ownLayer(s, q, o));
+    const props = s.doc.dict(q.res?.get('Properties')), off = switchedOff(s.doc), away = this.away(s, q);
     let budget = 60000;
     const items = q.items.map((it): ItemInfo => {
-      const o = q.c.objs[it.objs[0]], fr = frameOf(q.c, it);
-      const base = { ang: angleOf(q.c, it), F: fr?.F, fb: fr?.b, box: itemBox(q.c, it), hidden: (it.block?.hidden ?? (o.box[2] - o.box[0] <= 0 && o.box[3] - o.box[1] <= 0)) || away(o), oc: layerOf(s.doc, this.ownLayer(s, q, o) ?? props?.get(o.oc)), alpha: o.st.ca };
+      const o = q.c.objs[it.objs[0]], fr = frameOf(q.c, it), on = layersAt(o.mk).map((n) => props?.get(n)), own = on.filter((l) => isHider(s.doc, l));
+      const base = { ang: angleOf(q.c, it), F: fr?.F, fb: fr?.b, box: itemBox(q.c, it), hidden: (it.block?.hidden ?? (o.box[2] - o.box[0] <= 0 && o.box[3] - o.box[1] <= 0)) || away(o), off: own.some(off), oc: layerOf(s.doc, this.ownLayer(s, q, o) ?? on.filter((l) => !own.includes(l)).pop()), alpha: o.st.ca };
       if (it.block) {
         const b = it.block, cnt = new Map<number, number>();
         for (const c of b.chars) cnt.set(c.s, (cnt.get(c.s) ?? 0) + 1);
@@ -795,15 +800,28 @@ export class Engine {
       const x = s.doc.get(s.doc.dict(q.res?.get('XObject'))!.get(o.name!)) as Stream, d: Dict = new Map(x.dict);
       d.delete('OC');
       return ops.replace(/\/\S+\s+Do\s*\nQ\n$/, `/${pe.add('XObject', 'PEi', s.doc.add(new Stream(d, x.raw)))} Do\nQ\n`);
-    }, 'same', undefined, false, layer ? pe.add('Properties', 'PEl', new Ref(layer)) : ''));
+    }, 'same', undefined, false, (ls) => [...(layer ? [pe.add('Properties', 'PEl', new Ref(layer))] : []), ...ls.filter((n) => this.hides(s, pe, n))]));
+  }
+  private hides(s: DocState, pe: PageEdit, name: string) { return isHider(s.doc, s.doc.dict(pe.res.get('Properties'))?.get(name)); }
+  /** Hide or show single objects. `sel` is what's selected on the page; it comes back without what is hidden now. */
+  setHidden(id: number, page: number, items: number[], hide: boolean, sel: number[]): EditResult {
+    const s = this.ds(id), now = this.content(id, page).items, its = items.filter((i) => now[i] && now[i].off !== hide);
+    if (!its.length) return { info: this.info(s) };
+    const r = this.editPage(id, page, (pe, q) => {
+      const name = hide ? pe.add('Properties', 'PEh', hider(s.doc)) : '';
+      return rewrite(q.c, its.map((i) => q.items[i]), (it) => emitItem(q.c, it, IDENT, {}, null, false, true), 'same', undefined, false, (ls) => [...ls.filter((n) => !this.hides(s, pe, n)), ...(hide ? [name] : [])]);
+    });
+    // Lines of text can group differently once some of them are hidden, and then the old numbers mean nothing.
+    const gone = new Set(hide ? items : []), same = this.parse(s, page).items.length === now.length;
+    return { ...r, sel: same ? { page, items: sel.filter((i) => !gone.has(i)) } : hide ? { page, items: [] } : r.sel };
   }
 
   // ---- search, metadata and saving
   find(id: number, page: number, query: string): number[][] {
-    const s = this.ds(id), q = this.parse(s, page), needle = query.toLowerCase(), out: number[][] = [];
+    const s = this.ds(id), q = this.parse(s, page), needle = query.toLowerCase(), away = this.away(s, q), out: number[][] = [];
     for (const it of q.items) {
       const b = it.block;
-      if (!b?.chars.length) continue;
+      if (!b?.chars.length || away(q.c.objs[it.objs[0]])) continue;
       let text = '';
       const at: number[] = [];
       b.chars.forEach((c, i) => { const u = (c.u === '\n' ? ' ' : c.u).toLowerCase(); for (let k = 0; k < u.length; k++) at.push(i); text += u; });

@@ -186,10 +186,15 @@ const drawObjects = (t: Tab) => {
   const ready = async () => { await endText(); return (await settled(t, () => page))?.items.length === n; };
   const draw = () => {
     const a = Math.max(0, Math.floor((panel.scrollTop - 34) / RH) - 4), z = Math.min(n, a + Math.ceil(panel.clientHeight / RH) + 10);
-    list.replaceChildren(...Array.from({ length: Math.max(0, z - a) }, (_, r) => {
+    redraw(list, ...Array.from({ length: Math.max(0, z - a) }, (_, r) => {
       const i = n - 1 - (a + r), o = c.items[i]; // front-most object first
-      return h('button', {
-        type: 'button', role: 'option', 'aria-selected': String(S.has(i)), draggable: 'true', class: `ob${S.has(i) ? ' on' : ''}${o.hidden ? ' dim' : ''}`, style: `top:${(a + r) * RH}px`, title: o.hidden ? 'Invisible on the page' : o.oc ? `Layer: ${names.get(o.oc) ?? ''}` : '',
+      const eye = btn(o.off ? 'eyeoff' : 'eye', `Show ${label(o)}, object ${i + 1}`, async () => {
+        if (!(await ready())) return;
+        const keep = t.sel.page === page;
+        void edit(() => api.setHidden(t.info.id, page, [i], !o.off, keep ? t.sel.items : []), keep);
+      }, { class: 'ib ey', style: `top:${(a + r) * RH}px`, title: o.off ? 'Show' : 'Hide', 'aria-pressed': String(!o.off) });
+      return [eye, h('button', {
+        type: 'button', role: 'option', 'aria-selected': String(S.has(i)), draggable: 'true', class: `ob${S.has(i) ? ' on' : ''}${o.hidden ? ' dim' : ''}`, style: `top:${(a + r) * RH}px`, title: o.off ? 'Hidden. Click the eye to show it.' : o.hidden ? 'Invisible on the page' : o.oc ? `Layer: ${names.get(o.oc) ?? ''}` : '',
         onclick: async (e: MouseEvent) => {
           if (!(await ready())) return;
           let items = [i];
@@ -214,14 +219,15 @@ const drawObjects = (t: Tab) => {
           void edit(() => api.arrange(t.info.id, page, from, { before: k }));
         },
         ondragend: () => { dragFrom = []; },
-      }, icon(({ text: 'text', path: 'path', image: 'image', form: 'group', shading: 'shading' } as Record<string, string>)[o.kind]), h('span', null, label(o)));
-    }));
+      }, icon(({ text: 'text', path: 'path', image: 'image', form: 'group', shading: 'shading' } as Record<string, string>)[o.kind]), h('span', null, label(o)))];
+    }).flat());
   };
-  const top = panel.scrollTop;
-  redraw(panel, h('div', { class: 'ptool' }, btn('front', 'Bring to front', () => cmd('front'), { disabled: !S.size }), btn('up', 'Bring forward', () => cmd('forward'), { disabled: !S.size }), btn('down', 'Send backward', () => cmd('backward'), { disabled: !S.size }), btn('back', 'Send to back', () => cmd('back'), { disabled: !S.size }), h('span', { class: 'grow' }), btn('trash', 'Delete', () => cmd('delete'), { disabled: !S.size })), list);
+  const top = panel.scrollTop, f = document.activeElement, eye = f?.matches('.ey:focus-visible') ? f.getAttribute('aria-label') : null;
+  redraw(panel, h('div', { class: 'ptool' }, btn('front', 'Bring to front', () => cmd('front'), { disabled: !S.size }), btn('up', 'Bring forward', () => cmd('forward'), { disabled: !S.size }), btn('down', 'Send backward', () => cmd('backward'), { disabled: !S.size }), btn('back', 'Send to back', () => cmd('back'), { disabled: !S.size }), h('span', { class: 'grow' }), c.items.some((o) => o.off) ? h('button', { type: 'button', class: 'b', onclick: () => cmd('showAll') }, 'Show all') : null, btn('eyeoff', 'Hide', () => cmd('hide'), { disabled: ![...S].some((i) => !c.items[i]?.off) }), btn('trash', 'Delete', () => cmd('delete'), { disabled: !S.size })), list);
   panel.scrollTop = top;
   if (S.size === 1) { const y = (n - 1 - [...S][0]) * RH; if (y < panel.scrollTop || y > panel.scrollTop + panel.clientHeight - 60) panel.scrollTop = y - 60; }
   draw();
+  if (eye) [...list.querySelectorAll<HTMLElement>('.ey')].find((x) => x.getAttribute('aria-label') === eye)?.focus({ preventScroll: true });
   panel.onscroll = draw;
 };
 const drawLayers = (t: Tab) => {

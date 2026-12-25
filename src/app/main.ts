@@ -9,7 +9,7 @@ import { pickedPages, toolKeys } from './panels';
 import { api, idleApi, PasswordError } from './rpc';
 import { applyT, beginText, confirmCrop, crop, cropSelected, endCrop, endText, fit, goPage, insert, overlay, pageSize, pickedText, reveal, rotateBy, selBox, selectAt, setFinds, setTool, setZoom, showSel, showTab, spot, startCrop, text, textSpot, toText } from './view';
 
-const mac = /Mac|iP/.test(navigator.platform), C = mac ? '⌘' : 'Ctrl+', S = mac ? '⇧' : 'Shift+';
+const mac = /Mac|iP/.test(navigator.platform), C = mac ? '⌘' : 'Ctrl+', S = mac ? '⇧' : 'Shift+', A = mac ? '⌥' : 'Alt+';
 const id = () => app.cur!.info.id;
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
@@ -179,6 +179,20 @@ const pasteAny = async () => {
   if (app.cur !== t) return; // it was meant for the file in view back then
   if (f || s || clipText) put(f, s); else toast('Nothing to paste.');
 };
+let told = false;
+/** Hide or show what is selected. What's hidden can't stay selected, as there is nothing to see. */
+const setShown = (show: boolean) => {
+  if (!show) showSel();
+  void edit(async (d) => { const { page, items } = d.sel; return items.length ? api.setHidden(d.info.id, page, items, !show, show ? items : []) : null; }).then((r) => {
+    if (r && !show && !told) { told = true; toast('Hidden, but still in the file when you save. Click the eye in the Objects list to show it again.'); }
+  });
+};
+const showAll = () => void edit(async (d) => {
+  const page = d.sel.items.length ? d.sel.page : d.page, off = (await getContent(d, page))?.items.flatMap((o, i) => (o.off ? [i] : [])) ?? [];
+  if (!off.length) { toast('No hidden objects on this page.'); return null; }
+  return api.setHidden(d.info.id, page, off, false, off);
+});
+const allOff = () => { const t = app.cur, c = t && cached(t, t.sel.page); return !!t?.sel.items.length && !!c && t.sel.items.every((i) => c.items[i]?.off); };
 const selectAll = async () => { const t = app.cur; if (!t) return; await endText(); if (app.tool !== 'select') setTool('select'); const c = await settled(t, () => t.page); if (c) { t.sel = { page: t.page, items: c.items.flatMap((o, i) => (o.hidden ? [] : [i])), annots: c.annots.map((a) => a.id) }; emit('sel'); } };
 const oneItem = (kind?: string) => { const t = app.cur; if (!t || t.sel.items.length !== 1 || t.sel.annots.length) return null; const o = cached(t, t.sel.page)?.items[t.sel.items[0]]; return o && (!kind || o.kind === kind) ? o : null; };
 /** The same once the page has been read again after an edit. */
@@ -249,6 +263,7 @@ const insertItems = (): MenuItem[] => [{ label: 'Blank page', run: () => cmd('in
 register({
   front: () => arrange('front'), back: () => arrange('back'), forward: () => arrange('forward'), backward: () => arrange('backward'),
   delete: del, rotL: () => rot(-1), rotR: () => rot(1), addImage: async () => { if (!app.cur) return; for (const f of await pick(IMG, true)) await placeImage(f); }, loadFont,
+  hide: () => setShown(false), show: () => setShown(true), showAll,
   duplicate: () => { const t = app.cur; showSel(); if (t?.sel.items.length) void edit(async (d) => { await api.copy(d.info.id, t.sel.page, t.sel.items); return api.paste(d.info.id, t.sel.page); }); },
   replaceImage: async () => { const t = app.cur; if (!t?.sel.items.length) return; const [f] = await pick(IMG); if (f) try { const im = await readImage(f); void edit(async () => { const { page, items: [i] } = t.sel; return i === undefined ? null : api.addImage(t.info.id, page, im, [1, 0, 0, 1, 0, 0], i); }); } catch (e) { toast((e as Error).message, 'error'); } },
   resetCrop: () => void edit(async (d) => ((await ready(d)) ? api.cropItem(d.info.id, d.sel.page, d.sel.items[0], null) : null)),
@@ -315,8 +330,9 @@ const objectMenu = (): MenuItem[] => { const t = app.cur, off = !t?.sel.items.le
   ...(k === 'text' ? [{ label: 'Edit text', run: () => cmd('editText') }, '-' as const] : []), ...(k === 'image' ? [{ label: 'Crop image', run: cropSelected }, { label: 'Replace image…', run: () => cmd('replaceImage') }, { label: 'Reset crop', run: () => cmd('resetCrop'), off: !oneItem()?.clipped }, '-' as const] : []), ...(k === 'form' ? [{ label: 'Split group', run: () => cmd('ungroup') }, '-' as const] : []),
   { label: 'Bring to front', key: `${S}${C}]`, run: () => arrange('front'), off }, { label: 'Bring forward', key: `${C}]`, run: () => arrange('forward'), off }, { label: 'Send backward', key: `${C}[`, run: () => arrange('backward'), off }, { label: 'Send to back', key: `${S}${C}[`, run: () => arrange('back'), off }, '-',
   { label: 'Rotate right 90°', run: () => rot(1), off: any }, { label: 'Rotate left 90°', run: () => rot(-1), off: any }, '-',
+  allOff() ? { label: 'Show', run: () => setShown(true) } : { label: 'Hide', key: `${C}3`, run: () => setShown(false), off }, { label: 'Show all on this page', key: `${C}${A}3`, run: showAll, off: !t }, '-',
   { label: 'Cut', key: `${C}X`, run: () => clip(true), off: off && !text }, { label: 'Copy', key: `${C}C`, run: () => clip(false), off: off && !text }, { label: 'Paste', key: `${C}V`, run: pasteAny, off: !t }, { label: 'Duplicate', key: `${C}D`, run: () => cmd('duplicate'), off }, { label: 'Delete', key: 'Del', run: erase, off: any && !text }]; };
-const keysDialog = () => dialog('Keyboard shortcuts', [h('div', { class: 'keys' }, ...([['Select', 'V'], ['Text', 'T'], ['Hand (or hold Space)', 'H'], ['Rectangle', 'R'], ['Ellipse', 'O'], ['Line', 'L'], ['Arrow', 'A'], ['Pen', 'P'], ['Highlight', 'K'], ['Underline', 'U'], ['Strikethrough', 'S'], ['Sticky note', 'N'], ['Add image', 'I'], ['Crop', 'C'], ['Undo', `${C}Z`], ['Redo', `${C}${S}Z`], ['Save', `${C}S`], ['Find', `${C}F`], ['Bring forward', `${C}]`], ['Send backward', `${C}[`], ['Nudge', 'Arrow keys'], ['Nudge 10 points', 'Shift+arrows'], ['Duplicate while moving', 'Alt+drag'], ['Move in a straight line', 'Shift+drag'], ['Turn off snapping', `${C}drag`], ['Zoom', `${C}scroll`]] as const).map(([a, b]) => h('div', null, a, h('kbd', null, b))))], 'Close', { wide: true, only: true });
+const keysDialog = () => dialog('Keyboard shortcuts', [h('div', { class: 'keys' }, ...([['Select', 'V'], ['Text', 'T'], ['Hand (or hold Space)', 'H'], ['Rectangle', 'R'], ['Ellipse', 'O'], ['Line', 'L'], ['Arrow', 'A'], ['Pen', 'P'], ['Highlight', 'K'], ['Underline', 'U'], ['Strikethrough', 'S'], ['Sticky note', 'N'], ['Add image', 'I'], ['Crop', 'C'], ['Undo', `${C}Z`], ['Redo', `${C}${S}Z`], ['Save', `${C}S`], ['Find', `${C}F`], ['Bring forward', `${C}]`], ['Send backward', `${C}[`], ['Hide', `${C}3`], ['Show all on this page', `${C}${A}3`], ['Nudge', 'Arrow keys'], ['Nudge 10 points', 'Shift+arrows'], ['Duplicate while moving', 'Alt+drag'], ['Move in a straight line', 'Shift+drag'], ['Turn off snapping', `${C}drag`], ['Zoom', `${C}scroll`]] as const).map(([a, b]) => h('div', null, a, h('kbd', null, b))))], 'Close', { wide: true, only: true });
 const about = () => dialog('About PDFed', [h('p', null, 'PDFed edits PDFs entirely inside your browser. Files are never uploaded: there is no server, no account and no tracking, and it keeps working offline after your first visit.'), h('p', null, 'Built with PDFium, the PDF engine used in Chrome, and open fonts under the SIL Open Font License.')], 'Close', { only: true });
 const toolbar = (hide: boolean) => { $('#actions').hidden = hide; store('toolbar', hide ? '0' : '1'); };
 const theme = (v?: string) => { const l = v ? v === 'light' : !document.documentElement.classList.contains('light'); document.documentElement.classList.toggle('light', l); store('theme', l ? 'light' : 'dark'); drawActions(); };
@@ -379,6 +395,7 @@ window.addEventListener('keydown', (e) => {
   const tg = e.target as HTMLElement, typing = !!tg.closest?.('input,textarea,select,dialog'), ctl = e.ctrlKey || e.metaKey, key = e.key.toLowerCase(), t = app.cur;
   if (tg.closest?.('dialog') || menuOpen()) return;
   const run = (f: () => unknown) => { e.preventDefault(); void f(); };
+  if (ctl && e.altKey && e.code === 'Digit3' && t && !typing) return run(showAll);
   if (ctl && !e.altKey) {
     if (key === 'o') return run(open);
     if (!t) return;
@@ -395,6 +412,7 @@ window.addEventListener('keydown', (e) => {
     if (key === 'y') return run(() => history('redo'));
     if (key === 'a') return run(selectAll);
     if (key === 'd') return run(() => cmd('duplicate'));
+    if (e.code === 'Digit3') return run(() => setShown(allOff()));
     if (e.code === 'BracketRight') return run(() => arrange(e.shiftKey ? 'front' : 'forward'));
     if (e.code === 'BracketLeft') return run(() => arrange(e.shiftKey ? 'back' : 'backward'));
     return;

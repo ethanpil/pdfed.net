@@ -391,6 +391,19 @@ await bar('Paste').click(); await idle(800); await bar('Delete').click(); await 
 await open(words('Cut these words', 500)); await page.mouse.dblclick(...(await spot(130, 285))); await idle(700);
 await page.keyboard.press('Control+a'); await bar('Cut').click(); await idle(500); await page.keyboard.type('Now '); await bar('Paste').click(); await idle(600); await page.keyboard.type('!'); await idle(300); await page.keyboard.press('Escape'); await idle(700);
 ok('works on words while editing text', (await listed()).join() === 'Now Cut these words!', await listed());
+// The eye beside each object
+await page.locator('.tab button').first().click(); await idle(800);
+const eye = (t) => page.locator('#panel .ey').nth(t), ink = () => page.evaluate(() => { const c = document.querySelector('.page canvas.base'), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let k = 0; for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] < 740) k++; return k; });
+const at = (await listed()).findIndex((x) => x.includes('Image')), ink0 = await ink(), y = await spot(400, 200);
+await first.click(); await idle(); await eye(at).click(); await idle(900); await snap('17-hidden');
+ok('the eye hides an object', (await ink()) < ink0 * 0.7 && (await objects()) === n && (await eye(at).getAttribute('aria-pressed')) === 'false', `${ink0} -> ${await ink()}`);
+ok('what is selected stays selected', (await heading()) === 'Text', await heading());
+await page.mouse.click(...y); await idle(); ok('a hidden object can’t be clicked', (await heading()) !== 'Image', await heading());
+await eye(at).focus(); await page.keyboard.press('Shift+Tab'); await page.keyboard.press('Tab'); await page.keyboard.press('Enter'); await idle(900);
+ok('the eye shows it again, by keyboard', Math.abs((await ink()) - ink0) < 20 && (await eye(at).evaluate((e) => e === document.activeElement)), `${ink0} -> ${await ink()}`);
+await page.locator('#panel .ob').nth(at).click(); await idle(); await page.keyboard.press('Control+3'); await idle(900);
+ok('the shortcut hides what is selected', (await ink()) < ink0 * 0.7 && (await page.locator('#panel .ob.on').count()) === 0, await ink());
+await page.locator('#panel').getByRole('button', { name: 'Show all' }).click(); await idle(900); ok('show all brings everything back', Math.abs((await ink()) - ink0) < 20, await ink());
 await page.locator('[data-m="View"]').click(); await menu('Toolbar'); ok('the toolbar can be hidden', !(await page.locator('#actions').isVisible())); await page.locator('[data-m="View"]').click(); await menu('Toolbar');
 await page.setViewportSize({ width: 760, height: 700 }); await idle(400); await snap('18-narrow'); ok('the page doesn’t scroll sideways in a small window', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 // A browser that keeps its clipboard to itself, as Safari can
