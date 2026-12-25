@@ -18,15 +18,18 @@ ready.catch(() => {});
 
 type Msg = { id: number; m: string; a: unknown[]; pr: number };
 const queue: Msg[] = [];
-let busy = false;
+let busy = false, due = false;
 const ch = new MessageChannel();
+/** Start the next job once every message that has already arrived is in the queue, so that priorities and cancellations count. */
+const wake = () => { if (!busy && !due && queue.length) { due = true; ch.port2.postMessage(0); } };
 const buffers = (o: unknown, out: Transferable[] = []): Transferable[] => {
   if (o instanceof Uint8Array || o instanceof Uint8ClampedArray) { if (o.byteLength === o.buffer.byteLength) out.push(o.buffer as ArrayBuffer); }
   else if (o && typeof o === 'object' && !Array.isArray(o)) for (const v of Object.values(o)) if (v && typeof v === 'object') buffers(v, out);
   return out;
 };
 const pump = async () => {
-  if (busy || !queue.length) return;
+  due = false;
+  if (!queue.length) return;
   busy = true;
   // Edits (0) always run in order and before renders (1) and thumbnails (2).
   let i = 0;
@@ -41,7 +44,7 @@ const pump = async () => {
     self.postMessage({ id, e: e.message || String(e), pw: x instanceof NeedPassword ? { kind: x.kind, wrong: x.wrong } : undefined });
   }
   busy = false;
-  ch.port2.postMessage(0); // yield so cancellations can arrive between jobs
+  wake();
 };
 ch.port1.onmessage = () => void pump();
 self.onmessage = (ev: MessageEvent) => {
@@ -52,5 +55,5 @@ self.onmessage = (ev: MessageEvent) => {
     return;
   }
   queue.push(d);
-  void pump();
+  wake();
 };

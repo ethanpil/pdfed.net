@@ -48,21 +48,30 @@ export const dialog = (title: string, body: (Node | string)[], ok = 'OK', opts: 
   const form = h('form', { method: 'dialog', onsubmit: (e: SubmitEvent) => { action = (e.submitter as HTMLButtonElement | null)?.value === 'alt' ? 'alt' : 'ok'; } }, h('h2', null, title), ...body,
     h('footer', null, opts.alt ? h('button', { value: 'alt', class: 'b' }, opts.alt) : null, h('span', { class: 'grow' }), opts.only ? null : h('button', { type: 'button', class: 'b', onclick: () => d.close() }, 'Cancel'), h('button', { value: 'ok', class: `b pri${opts.danger ? ' danger' : ''}` }, ok)));
   // Enter should confirm, not trigger the alternative action that comes first in the markup.
-  form.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.target as HTMLElement).tagName === 'INPUT') { e.preventDefault(); form.requestSubmit(form.querySelector<HTMLButtonElement>('button[value=ok]')); } });
+  form.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing && (e.target as HTMLElement).tagName === 'INPUT') { e.preventDefault(); form.requestSubmit(form.querySelector<HTMLButtonElement>('button[value=ok]')); } });
   const d = h('dialog', { class: opts.wide ? 'wide' : '', onclose: () => { const data = Object.fromEntries([...new FormData(form)].map(([k, v]) => [k, String(v)])); d.remove(); res(action ? { action, data } : null); } }, form);
   document.body.append(d);
   d.showModal();
   form.querySelector<HTMLElement>('input,select')?.focus();
 });
+/** Draw what an element holds anew. Whoever works with the keyboard stays on the same control. */
+export const redraw = (el: HTMLElement, ...kids: (Node | string)[]) => {
+  const f = document.activeElement, name = (x: Element) => x.getAttribute('aria-label') ?? x.textContent, was = el.contains(f) && f!.matches(':focus-visible') ? name(f!) : '';
+  el.replaceChildren(...kids);
+  const n = was ? [...el.querySelectorAll<HTMLElement>('button,input,select')].find((x) => name(x) === was) : null;
+  n?.focus();
+  if (n instanceof HTMLInputElement) n.select();
+};
 export const field = (label: string, el: HTMLElement) => h('label', { class: 'field' }, h('span', null, label), el);
 export type MenuItem = { label: string; key?: string; run?: () => unknown; off?: boolean; on?: boolean } | '-';
-let menuEl: HTMLElement | null = null;
-export const closeMenu = () => { menuEl?.remove(); menuEl = null; document.querySelectorAll('.menubar .open').forEach((b) => b.classList.remove('open')); };
+let menuEl: HTMLElement | null = null, writing: HTMLElement | null = null;
+export const closeMenu = () => { menuEl?.remove(); menuEl = null; document.querySelectorAll('.menubar .open').forEach((b) => b.classList.remove('open')); writing?.focus({ preventScroll: true }); writing = null; };
 export const menuOpen = () => !!menuEl;
 export const showMenu = (items: MenuItem[], x: number, y: number, side?: (d: number) => void) => {
   closeMenu();
   const m = (menuEl = h('div', { class: 'menu', role: 'menu' }, ...items.map((i) => i === '-' ? h('hr') : h('button', { type: 'button', role: 'menuitem', disabled: !!i.off, class: i.on ? 'on' : '', onclick: () => { closeMenu(); void i.run?.(); } }, h('span', null, i.label), i.key ? h('kbd', null, i.key) : null))));
   document.body.append(m);
+  if (document.activeElement instanceof HTMLTextAreaElement) writing = document.activeElement; // goes on when the menu closes
   const r = m.getBoundingClientRect();
   m.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 4)) + 'px';
   m.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 4)) + 'px';

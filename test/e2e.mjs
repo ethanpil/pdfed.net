@@ -12,7 +12,7 @@ const browser = await pw[kind].launch();
 let bad = 0;
 const ok = (n, v, x = '') => { if (!v) bad++; console.log(v ? 'ok  ' : 'FAIL', n, v ? '' : x); };
 /** A separate browser profile with the sample open, so the parts below can run side by side. */
-const start = async () => {
+const start = async (init) => {
 const srv = serve(), base = `http://localhost:${srv.address().port}/pdfed.net/`;
 const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 }, deviceScaleFactor: 1, acceptDownloads: true });
 const page = await ctx.newPage(), errs = [];
@@ -21,8 +21,9 @@ page.on('console', (m) => m.type() === 'error' && errs.push('console ' + m.text(
 page.on('request', (r) => { if (!r.url().startsWith(base) && !/^(blob|data):/.test(r.url())) errs.push('outside request ' + r.url()); });
 const snap = async (n) => { if (shots) await page.screenshot({ path: path.join(shots, n + '.png') }); };
 const idle = (ms = 250) => page.waitForTimeout(ms);
-const pageBox = () => page.locator('.page').first().boundingBox();
-/** Click a spot given in points from the page's top-left corner. */
+/** The first page in the window. */
+const pageBox = () => page.evaluate(() => { const { top } = document.querySelector('#scroll').getBoundingClientRect(), r = [...document.querySelectorAll('.page')].map((p) => p.getBoundingClientRect()).filter((r) => r.bottom > top + 40).sort((a, b) => a.top - b.top)[0]; return { x: r.x, y: r.y, width: r.width, height: r.height }; });
+/** Click a spot given in points from that page's top-left corner. */
 const spot = async (x, y) => { const b = await pageBox(), k = b.width / 612; return [b.x + x * k, b.y + y * k]; };
 const heading = () => page.locator('#props h3').first().innerText();
 const val = (n) => page.locator(`#props input[aria-label="${n}"]`).inputValue().then(Number);
@@ -30,16 +31,30 @@ const objects = () => page.locator('#panel .ob').count();
 const undo = async () => { await page.locator('#actions [aria-label^="Undo"]').click(); await idle(); };
 const dragBy = async (a, b, steps = 8) => { await page.mouse.move(...a); await page.mouse.down(); await page.mouse.move(...b, { steps }); await idle(120); await page.mouse.up(); await idle(400); };
 
-await page.addInitScript(() => { delete window.showSaveFilePicker; delete window.showOpenFilePicker; });
+/** Opens a new file with these pages. */
+const open = async (...c) => { const n = await page.locator('.tab').count(), fc = page.waitForEvent('filechooser'); await page.getByRole('button', { name: 'Open', exact: true }).click(); await (await fc).setFiles({ name: 't.pdf', mimeType: 'application/pdf', buffer: pdf(...c) }); await page.waitForFunction(([n, m]) => document.querySelectorAll('.tab').length > n && document.querySelectorAll('.pg').length === m, [n, c.length]); await idle(900); };
+const listed = () => page.locator('#panel .ob').allInnerTexts(), now = () => page.locator('#status input').first().inputValue();
+const menu = async (n) => { await page.getByRole('menuitem', { name: n }).click(); await idle(700); };
+/** Turns the mouse wheel until this page is the current one. */
+const wheelTo = async (n) => { const v = await page.locator('#scroll').boundingBox(); await page.mouse.move(v.x + v.width / 2, v.y + v.height / 2); for (let i = 0; i < 60 && (await now()) !== n; i++) { await page.mouse.wheel(0, +n > +(await now()) ? 100 : -100); await idle(60); } };
+
+await page.addInitScript(() => { delete window.showSaveFilePicker; delete window.showOpenFilePicker; }); if (init) await page.addInitScript(init);
 await page.goto(base); if (shots) await snap('0-welcome');
 await page.getByText('Try the sample').click();
 await page.waitForSelector('.page canvas.base'); await idle(1200);
-return { srv, base, ctx, page, errs, snap, idle, spot, heading, val, objects, undo, dragBy };
+return { srv, base, ctx, page, errs, snap, idle, spot, heading, val, objects, undo, dragBy, open, listed, now, menu, wheelTo };
 };
+/** A file with one page for each of these content streams. */
+const pdf = (...pages) => {
+  const objs = ['<</Type/Catalog/Pages 2 0 R>>', `<</Type/Pages/Kids[${pages.map((_, i) => `${3 + i * 2} 0 R`).join(' ')}]/Count ${pages.length}>>`, ...pages.flatMap((c, i) => [`<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>/Contents ${4 + i * 2} 0 R>>`, `<</Length ${c.length}>>\nstream\n${c}\nendstream`])];
+  let s = '%PDF-1.4\n'; const off = objs.map((o, i) => { const at = s.length; s += `${i + 1} 0 obj\n${o}\nendobj\n`; return at; }), x = s.length;
+  return Buffer.from(`${s}xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${off.map((v) => `${String(v).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<</Size ${objs.length + 1}/Root 1 0 R>>\nstartxref\n${x}\n%%EOF\n`, 'latin1');
+};
+const words = (s, y) => `BT /F 24 Tf 100 ${y} Td (${s}) Tj ET`;
 const clean = (n, errs) => ok(`${n}: no errors or outside requests`, !errs.length, errs.slice(0, 6).join('\n     '));
 
 const text = async () => {
-const { page, errs, snap, idle, spot, heading, val, objects, undo, dragBy } = await start(); await snap('1-open');
+const { page, errs, snap, idle, spot, heading, val, objects, undo, dragBy, open } = await start(); await snap('1-open');
 ok('opens the sample with two pages', (await page.locator('.pg').count()) === 2);
 ok('lists objects', (await objects()) > 5, await objects());
 
@@ -62,6 +77,12 @@ await page.keyboard.press('Escape'); await idle(600);
 await page.keyboard.press('Control+f'); await page.locator('.bar input').fill('Typed right here'); await idle(900);
 ok('typed text is found on the page', /1 of 1/.test(await page.locator('.bar span').innerText()), await page.locator('.bar span').innerText());
 await snap('4-found'); await page.locator('.bar [aria-label="Close find"]').click();
+
+// The second click lands on a handle that the first one has just brought up
+await open(words('Some words', 700)); await page.mouse.move(...(await spot(102, 84)));
+for (const clickCount of [1, 2]) { await page.mouse.down({ clickCount }); await idle(60); await page.mouse.up({ clickCount }); await idle(100); }
+await idle(600);
+ok('a double-click on the first letter opens the text too', (await heading()) === 'Editing text', await heading());
 
 clean('text', errs);
 };
@@ -186,5 +207,169 @@ await p2.getByText('Try the sample').click({ timeout: 4000 }).catch(() => {});
 ok('works offline', await p2.waitForSelector('.page canvas.base', { timeout: 8000 }).then(() => true, () => false));
 clean('saving', errs);
 };
-await Promise.all([text(), images(), shapes(), saving()].map((p) => p.catch((e) => ok('ran to the end', false, e.stack))));
+
+const pages = async () => {
+const { page, errs, idle, spot, heading, val, dragBy, open, listed, now, menu, wheelTo } = await start();
+/** Deletes pages one after the other, without waiting for anything. */
+const del = (...els) => page.evaluate((els) => { for (const e of els) { e.click(); document.querySelector('#pages [aria-label="Delete selected pages"]').click(); } }, els);
+const thumbEls = () => page.locator('.pg').elementHandles();
+
+// Pages deleted while they are still being drawn
+const cols = ['1,0,0', '0,1,0', '0,0,1', '1,1,0', '1,0,1', '0,1,1', '1,0,0', '0,1,0', '0,0,1', '1,1,0'];
+let slow = ''; for (let i = 0; i < 6000; i++) slow += `${(i * 7) % 600} ${(i * 13) % 700} m ${(i * 11) % 600} ${(i * 17) % 700} l S\n`;
+await open(...cols.map((c) => `${slow}${c.replaceAll(',', ' ')} rg 0 0 612 792 re f`)); for (const e of (await thumbEls()).slice(0, 3)) { await idle(100); await del(e); } await idle(6000);
+/** The middle of each picture that is drawn, from the top of the window down. */
+const shown = (s) => page.evaluate((s) => [...document.querySelectorAll(s)].sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top).flatMap((c) => { const [r, g, b, a] = c.width ? c.getContext('2d').getImageData(c.width >> 1, c.height >> 1, 1, 1).data : []; return a ? [[r, g, b].map((v) => Math.round(v / 255)).join()] : []; }), s);
+const thumbs = await shown('.pg canvas'), big = await shown('.page canvas.base');
+ok('thumbnails show their own page after others are deleted', thumbs.length > 3 && thumbs.every((c, i) => c === cols[i + 3]), thumbs);
+ok('so do the pages themselves', big.length > 0 && big.every((c, i) => c === cols[i + 3]), big);
+
+// Marks on found words
+await open(words('First apple', 700), words('Second apple', 500), words('Third apple', 300));
+await page.keyboard.press('Control+f'); await page.locator('.bar input').fill('apple'); await idle(900);
+const marks = () => page.evaluate(() => [...document.querySelectorAll('.page')].sort((a, b) => a.offsetTop - b.offsetTop).flatMap((p) => [...p.querySelectorAll('polygon.find')].map((x) => Math.round(x.getAttribute('points').split(' ')[3].split(',')[1]))).join());
+const m0 = await marks(); await del((await thumbEls())[0]); await idle(1200);
+ok('marks on found words go along with their pages', m0 === '694,494' && (await marks()) === '494,294', `${m0} -> ${await marks()}`);
+await page.locator('.bar [aria-label="Close find"]').click();
+
+// An earlier page deleted while text is being edited
+await open(words('Page one', 500), words('Page two', 500));
+await page.locator('.pg').nth(1).click(); await idle(700);
+const b = await page.locator('.page').last().boundingBox(), k = b.width / 612; await page.mouse.dblclick(b.x + 130 * k, b.y + 285 * k); await idle(700);
+await del((await thumbEls())[0]); await idle(900);
+ok('the text editor stays open when an earlier page is deleted', (await page.locator('line.caret').count()) === 1 && (await page.locator('.lift canvas').count()) === 1);
+
+// A page that goes away while something is drawn on it
+await open(words('Page one', 500)); await page.locator('[data-m="Page"]').click(); await menu('Duplicate page'); await page.locator('.pg').nth(1).click(); await idle(700); await page.locator('#tools [aria-label^="Rectangle"]').click();
+const v2 = await page.locator('.page').last().boundingBox(); await page.mouse.move(v2.x + 100, v2.y + 200); await page.mouse.down(); await page.mouse.move(v2.x + 200, v2.y + 260);
+const drawn = () => page.locator('.page svg.ov rect').count(), during = await drawn(); await page.keyboard.press('Control+z'); await idle(700); const pagesLeft = await page.locator('.pg').count(); await page.mouse.move(v2.x + 240, v2.y + 300); await page.mouse.up(); await idle(500);
+ok('drawing ends when its page goes away', during === 1 && pagesLeft === 1 && !errs.length && (await drawn()) === 0 && (await listed()).join() === 'Page one', [during, pagesLeft, await drawn(), await listed(), ...errs]);
+
+// The wheel turned while something is being dragged
+await open(...['1 0 0 rg 200 400 100 80 re f', '', '', '', '', ''].map((c) => `${c} `)); await dragBy(await spot(250, 350), await spot(270, 350)); const x0 = await val('Distance from left, in points');
+await page.mouse.move(...(await spot(270, 350))); await page.mouse.down(); await page.mouse.move(...(await spot(290, 350)), { steps: 3 }); for (let i = 0; i < 12; i++) { await page.mouse.wheel(0, 500); await idle(60); }
+await page.mouse.move(700, 400, { steps: 2 }); await page.mouse.up(); await idle(600);
+ok('an object stays on its page when that is scrolled away during a drag', x0 > 210 && (await val('Distance from left, in points')) === x0, [x0, await val('Distance from left, in points')]);
+
+// Commands given faster than they are carried out
+await open(...['one', 'two', 'three', 'four', 'five'].map((n) => words(`Page ${n}`, 700)));
+const ids = () => page.locator('.pg').evaluateAll((l) => l.map((e) => e.dataset.id));
+const five = await thumbEls(), all = await ids(); await del(five[0], five[3]); await idle(900);
+ok('a page command finds its page when the one before it moved it', (await ids()).join() === [all[1], all[2], all[4]].join(), `${all} -> ${await ids()}`);
+
+// Commands act on the page in view, also after another one was clicked in the list
+await open(...['one', 'two', 'three', 'four', 'five'].map((n) => words(`Page ${n}`, 700)));
+await page.locator('.pg').nth(0).click(); await wheelTo('3');
+await page.locator('[data-m="Page"]').click(); await menu('Delete page'); await page.getByRole('tab', { name: 'Objects' }).click();
+const left = []; for (let i = 0; i < (await page.locator('.pg').count()); i++) { await page.locator('.pg').nth(i).click(); await idle(400); left.push(await listed()); }
+ok('a page command changes the page in view', left.join() === 'Page one,Page two,Page four,Page five', left);
+await page.locator('.pg').nth(0).click(); await idle(400); await page.locator('#panel .ob').first().click(); await idle(400); const grips = () => page.locator('.page [data-h]').count(), had = await grips();
+await page.locator('.pg').nth(1).click({ button: 'right' }); await menu('Crop page');
+ok('an object picked on another page has no handles while cropping', had > 0 && (await grips()) === 8, `${had} -> ${await grips()}`);
+ok('cropping from the page list crops the page picked there', (await now()) === '2' && (await page.locator('.cropbar').count()) === 1 && (await page.locator('.page').evaluateAll((l) => l.sort((a, b) => a.offsetTop - b.offsetTop).findIndex((x) => x.querySelector('[data-h]')))) === 1, await now());
+await page.keyboard.press('Escape'); await page.locator('#status .z').fill('25'); await page.locator('#status .z').press('Enter'); await idle(500);
+const last = []; for (const i of [3, 2]) { await page.locator('.pg').nth(i).click(); await idle(400); last.push(await now(), await listed()); }
+ok('pages that cannot get to the top of the window can be the current one', last.join() === '4,Page five,3,Page four', last);
+await open(words('Some words', 500));
+await page.mouse.dblclick(...(await spot(130, 285))); await idle(600); await page.keyboard.type('X'); await idle(300); await page.locator('#tools [aria-label^="Crop image or page"]').click(); await idle(900);
+ok('cropping can start while text is being edited', (await page.locator('.cropbar').count()) === 1 && (await listed()).join().includes('X'), await listed());
+
+// A highlight on text that is upside down, then plain text from the clipboard
+await open('BT /F 24 Tf -1 0 0 -1 400 500 Tm (Turned words here) Tj ET');
+await page.keyboard.press('k'); await dragBy(await spot(397, 300), await spot(220, 300)); await idle(500);
+await page.keyboard.press('v'); await page.mouse.click(...(await spot(60, 60))); await idle(); await page.mouse.click(...(await spot(310, 300))); await idle(400);
+ok('a highlight on upside-down text can be picked', (await heading()) === 'Highlight', await heading());
+await page.mouse.click(...(await spot(60, 60))); await page.getByRole('tab', { name: 'Objects' }).click(); await idle();
+const paste = async (t) => { await page.evaluate((s) => { const d = new DataTransfer(); d.setData('text/plain', s); document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); }, t); await idle(900); await page.keyboard.type('!'); await idle(400); await page.keyboard.press('Escape'); await idle(600); };
+await paste('Pasted words');
+ok('typing goes on behind pasted words', (await listed()).some((s) => s.includes('Pasted words!')), await listed());
+
+// The same on a page that is turned, with a letter that takes two characters
+await open(''); await page.locator('[data-m="Page"]').click(); await menu('Rotate page right'); await paste('A mean x\u0304 of 5'); await page.locator('#panel .ob').first().click(); await idle(400);
+ok('pasted words are upright on a turned page', (await val('Rotation in degrees, clockwise')) === 0 && (await val('Distance from left, in points')) < 80, await val('Rotation in degrees, clockwise'));
+ok('typing goes on behind letters with marks', (await listed()).join().endsWith(' of 5!'), await listed());
+clean('pages', errs);
+};
+const across = async () => {
+const { page, errs, idle, spot, val, open, listed, now, menu, wheelTo } = await start();
+await page.getByRole('tab', { name: 'Objects' }).click();
+const paste = async () => { await page.evaluate(() => document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: new DataTransfer(), bubbles: true, cancelable: true }))); await idle(900); };
+const picked = () => page.evaluate(() => [...document.querySelectorAll('.pg')].flatMap((x, i) => (x.classList.contains('sel') ? [i + 1] : [])).join('+'));
+
+// Turning something at the very top of the second page
+await open(...['0.8 0.2 0.2', '0.2 0.2 0.8'].map((c) => `${c} rg 106 712 400 80 re f`)); await page.mouse.move(700, 400); await page.mouse.wheel(0, 500); await idle(500);
+const box = await page.locator('.page').nth(1).boundingBox(), c = [box.x + box.width / 2, box.y + (40 * box.width) / 612]; await page.mouse.click(...c); await idle();
+const h = await page.locator('[data-h="rot"]').boundingBox(), y = h.y + h.height / 2; await page.mouse.move(h.x + h.width / 2, y); await page.mouse.down(); await page.mouse.move(c[0] + 30, y, { steps: 4 }); await page.mouse.move(c[0] + Math.abs(y - c[1]), c[1], { steps: 4 }); await page.mouse.up(); await idle(700);
+ok('the handle turns an object at the top of a page', Math.abs(await val('Rotation in degrees, clockwise')) === 90, await val('Rotation in degrees, clockwise'));
+
+// Copied on one page, pasted on another
+await open(...['one', 'two', 'three', 'four', 'five'].map((n) => words(`Page ${n}`, 700)));
+await page.mouse.click(...(await spot(130, 85))); await idle(); await page.keyboard.press('Control+c'); await idle();
+await page.locator('.pg').nth(2).click(); await idle(400); await paste(); await page.keyboard.press('Escape'); await idle();
+ok('a copy is pasted on the page in view', (await now()) === '3' && (await listed()).join() === 'Page one,Page three', await listed());
+
+// Keys act on the selection where it can be seen
+await page.locator('.pg').nth(0).click(); await idle(400); await page.mouse.click(...(await spot(130, 85))); await idle(); await wheelTo('4'); await page.keyboard.press('ArrowDown'); await idle(500);
+ok('nudging a selection that is out of view goes back to it', (await now()) === '1', await now());
+
+// Pages stay picked while they move, and through undo
+await page.locator('.pg').nth(1).click(); await page.locator('.pg').nth(2).click({ modifiers: ['Control'] });
+const seen = []; for (let i = 0; i < 2; i++) { await page.locator('[data-m="Page"]').click(); await menu('Move down'); seen.push(await picked()); } await page.locator('#actions [aria-label^="Undo"]').click(); await idle(700); seen.push(await picked());
+ok('moved pages stay picked', seen.join() === '3+4,4+5,3+4', seen);
+
+// Cutting everything on a page keeps its comments, which cannot be pasted
+await page.locator('.pg').nth(0).click(); await idle(400); await page.keyboard.press('n'); await page.mouse.click(...(await spot(300, 200))); await idle(700); await page.mouse.click(...(await spot(60, 300))); await idle();
+await page.keyboard.press('Control+a'); await idle(); await page.keyboard.press('Control+x'); await idle(900); const gone = await listed(); await page.getByRole('tab', { name: 'Comments' }).click(); await idle(700);
+ok('cutting leaves comments alone', !gone.length && (await page.locator('#panel .cm').count()) === 1, gone);
+clean('across pages', errs);
+};
+const panel = async () => {
+const { page, errs, idle, spot, val, open, listed, menu } = await start();
+await page.getByRole('tab', { name: 'Objects' }).click();
+const [X, Y, W, A] = ['Distance from left, in points', 'Distance from top, in points', 'Width in points', 'Rotation in degrees, clockwise'], field = (n) => page.locator(`#props input[aria-label="${n}"]`);
+const set = async (n, v) => { await field(n).click({ clickCount: 3 }); await page.keyboard.type(v); };
+/** Presses as long as a person does. */
+const press = async (p, button = 'left') => { await page.mouse.move(...p); await page.mouse.down({ button }); await idle(90); await page.mouse.up({ button }); await idle(600); };
+const middle = async (q) => { const b = await page.locator(q).boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+/** Two shapes side by side, with a new value typed for the left one. */
+const typed = async (n, v) => { await open('1 0 0 rg 100 600 100 60 re f 0 0 1 rg 350 600 100 60 re f'); await page.mouse.click(...(await spot(150, 162))); await idle(); await set(n, v); };
+
+// Whatever is pressed next, a value belongs to the object it was typed for
+await typed(X, '20'); await press(await spot(400, 162)); const next = await val(X); await page.locator('#panel .ob').nth(1).click(); await idle(400);
+ok('a typed value stays with its object when another one is clicked', next === 350 && (await val(X)) === 20, [next, await val(X)]);
+await typed(X, '20'); await press(await spot(400, 162), 'right'); await menu(/^Delete/); await page.locator('#panel .ob').first().click(); await idle(400);
+ok('the menu of another object acts on that one', (await listed()).length === 1 && (await val(X)) === 20, await val(X));
+await typed(X, '20'); await press(await middle('#props [aria-label="Rotate right 90°"]'));
+ok('a button works right after a value was typed', (await val(X)) === 40 && (await val(A)) === 90, [await val(X), await val(A)]);
+await typed(X, '20'); for (const v of ['300', '50']) { await page.keyboard.press('Tab'); await idle(300); await page.keyboard.type(v); } await page.keyboard.press('Enter'); await idle(600);
+ok('Tab goes on to the next field', [await val(X), await val(Y), await val(W)].join() === '20,300,50', [await val(X), await val(Y), await val(W)]);
+await typed(X, '20'); for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowUp'); await page.keyboard.press('Enter'); await idle(600);
+ok('stepping a value with the arrow keys counts every step', (await val(X)) === 25 && (await val(Y)) === 132, [await val(X), await val(Y)]);
+
+// While text is edited, what is typed goes there
+await open(words('Some words', 500)); await page.mouse.dblclick(...(await spot(130, 285))); await idle(600); await page.keyboard.press('End');
+await page.locator('#props [aria-label="Align center"]').click(); await idle(); await page.keyboard.type('n'); await page.locator('[data-m="View"]').click(); await menu('Zoom in'); await page.keyboard.type('e');
+await set('Line spacing', '30'); await page.keyboard.press('Enter'); await idle(); await page.keyboard.type('x'); await page.getByRole('button', { name: 'Fit width' }).click(); await idle(400); await page.keyboard.type('t'); await idle();
+await page.keyboard.press('Control+a'); await set('Size', '20'); await page.keyboard.press('Enter'); await idle(400); await page.keyboard.press('End'); await page.keyboard.type('!'); await idle(300); await page.keyboard.press('Escape'); await idle(600);
+ok('typing goes on in the text after using other controls', (await listed()).join() === 'Some wordsnext!', await listed());
+clean('side panel', errs);
+};
+const late = async () => {
+// The third file opened takes two seconds longer, as a large one would
+const { page, errs, idle, spot, open, listed } = await start(() => {
+  const W = window.Worker; let n = 0, slow = -1;
+  window.Worker = class extends W {
+    constructor(...a) { super(...a); this.addEventListener('message', (e) => { if (e.late || e.data.id !== slow) return; e.stopImmediatePropagation(); setTimeout(() => this.dispatchEvent(Object.assign(new MessageEvent('message', { data: e.data }), { late: true })), 2000); }); }
+    postMessage(m, t) { if (m.m === 'open' && ++n === 3) slow = m.id; super.postMessage(m, t); }
+  };
+});
+await page.getByRole('tab', { name: 'Objects' }).click(); await open(words('First file', 500));
+const fc = page.waitForEvent('filechooser'); await page.getByRole('button', { name: 'Open', exact: true }).click(); await (await fc).setFiles({ name: 'late.pdf', mimeType: 'application/pdf', buffer: pdf(words('Second file', 500)) });
+await page.mouse.dblclick(...(await spot(130, 285))); await page.waitForSelector('#ta'); await page.keyboard.press('End'); await page.keyboard.type('!');
+await page.locator('.tab', { hasText: 'late.pdf' }).waitFor(); await idle(500); await page.mouse.click(...(await spot(300, 600))); await idle(700); const second = await listed();
+await page.locator('.tab', { hasText: 't.pdf' }).locator('button').first().click(); await idle(700);
+ok('working on one file while another opens keeps them apart', [...(await listed()), ...second].join() === 'First file!,Second file', [await listed(), second]);
+clean('opening late', errs);
+};
+await Promise.all([text(), images(), shapes(), saving(), pages(), across(), panel(), late()].map((p) => p.catch((e) => ok('ran to the end', false, e.stack))));
 await browser.close(); console.log(bad ? `${bad} failed` : 'all passed'); process.exit(bad ? 1 : 0);

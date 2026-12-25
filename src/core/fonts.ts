@@ -70,6 +70,43 @@ export const parseCMap = (data: Uint8Array): CMap => {
   return m;
 };
 
+/** A character map of a TrueType font, read from offset `o`. */
+const readMap = (dv: DataView, o: number): Map<number, number> => {
+  const m = new Map<number, number>(), f = dv.getUint16(o), put = (c: number, g: number) => { if (g) m.set(c, g); };
+  if (f === 0) for (let c = 0; c < 256; c++) put(c, dv.getUint8(o + 6 + c));
+  else if (f === 6) for (let i = 0, a = dv.getUint16(o + 6), n = dv.getUint16(o + 8); i < n; i++) put(a + i, dv.getUint16(o + 10 + i * 2));
+  else if (f === 12) for (let i = 0, n = dv.getUint32(o + 12); i < n; i++) {
+    const q = o + 16 + i * 12, a = dv.getUint32(q), z = dv.getUint32(q + 4), g = dv.getUint32(q + 8);
+    for (let c = a; c <= z && c - a < 70000; c++) put(c, g + c - a);
+  } else if (f === 4) {
+    const sc = dv.getUint16(o + 6) / 2, e = o + 14, s = e + sc * 2 + 2, d = s + sc * 2, r = d + sc * 2;
+    for (let i = 0; i < sc; i++) {
+      const a = dv.getUint16(s + i * 2), z = dv.getUint16(e + i * 2), dl = dv.getUint16(d + i * 2), ro = dv.getUint16(r + i * 2);
+      for (let c = a; c <= z && c < 0xffff; c++) {
+        let g = ro ? dv.getUint16(r + i * 2 + ro + (c - a) * 2) : c;
+        if (g || !ro) g = (g + dl) & 0xffff;
+        put(c, g);
+      }
+    }
+  }
+  return m;
+};
+/**
+ * Tells whether an embedded TrueType font has a shape for a character. Fonts cut
+ * down to the letters in use often keep the widths of all the others.
+ */
+const shapes = (b: Uint8Array, symbolic: boolean, toGid: ((code: number) => number) | null) => {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), tab = new Map<string, number>();
+  for (let i = 0, n = dv.getUint16(4); i < n; i++) tab.set(toLatin1(b.subarray(12 + i * 16, 16 + i * 16)), dv.getUint32(20 + i * 16));
+  const [loca, head, maxp, glyf, cm] = ['loca', 'head', 'maxp', 'glyf', 'cmap'].map((n) => { const p = tab.get(n); if (p === undefined && !(toGid && n === 'cmap')) throw new Error(`no ${n} table`); return p ?? 0; });
+  const long = dv.getInt16(head + 50) === 1, count = dv.getUint16(maxp + 4);
+  const at = (g: number) => (long ? dv.getUint32(loca + g * 4) : dv.getUint16(loca + g * 2) * 2);
+  const drawn = (g = 0) => g > 0 && g < count && at(g + 1) > at(g) && dv.getInt16(glyf + at(g)) !== 0;
+  if (toGid) return (code: number) => drawn(toGid(code));
+  const maps = Array.from({ length: dv.getUint16(cm + 2) }, (_, i) => ({ pl: dv.getUint16(cm + 4 + i * 8), en: dv.getUint16(cm + 6 + i * 8), m: readMap(dv, cm + dv.getUint32(cm + 8 + i * 8)) }));
+  return (code: number, u: string) => maps.some(({ pl, en, m }) => pl === 1 ? drawn(m.get(symbolic ? code : macRoman().indexOf(u))) : pl === 3 && en === 0 ? drawn(m.get(0xf000 + code) ?? m.get(code)) : drawn(m.get(u.codePointAt(0)!)));
+};
+
 export type Glyph = { code: number; len: number; u: string; w: number };
 
 export class PdfFont {
@@ -85,6 +122,8 @@ export class PdfFont {
   private cmap: CMap | null = null;
   private rev: Map<string, Glyph> | null = null;
   private allowed: Set<string> | null = null;
+  /** Reads the embedded font to tell which characters it can show. */
+  private look: (() => (code: number, u: string) => boolean) | null = null;
 
   constructor(doc: Doc, d: Dict) {
     const type = (this.type = doc.name(d.get('Subtype')));
@@ -146,8 +185,15 @@ export class PdfFont {
         this.allowed = new Set([...diffNames].filter(([, n]) => cp?.has(n)).map(([c]) => this.uni.get(c) ?? ''));
       }
     }
+    // What the encoding says, which is what the glyphs of the font are found by.
+    const plain = new Map(this.composite ? [] : this.uni);
     if (tu instanceof Stream) for (const [c, u] of parseCMap(doc.data(tu)).uni) if (u && u !== '\0') this.uni.set(c, u);
-    const fl = desc ? doc.num(desc.get('Flags')) : 0, n = this.name;
+    const fl = desc ? doc.num(desc.get('Flags')) : 0, n = this.name, file = doc.get(desc?.get('FontFile2'));
+    if (file instanceof Stream && !(this.composite && enc instanceof Name && !/^Identity/.test(enc.name))) this.look = () => {
+      const map = this.composite ? doc.get(doc.dict(doc.arr(d.get('DescendantFonts'))[0])?.get('CIDToGIDMap')) : null, g = map instanceof Stream ? doc.data(map) : null;
+      const f = shapes(doc.data(file), !!(fl & 4), this.composite ? (c) => (g ? be(g.subarray(this.cid(c) * 2, this.cid(c) * 2 + 2)) : this.cid(c)) : null);
+      return (c, u) => f(c, plain.get(c) ?? u);
+    };
     this.bold = /bold|black|heavy|semibold|demi/i.test(n) || !!(desc && doc.num(desc.get('StemV')) > 140) || !!(fl & 0x40000);
     this.italic = /ital|obliq/i.test(n) || !!(fl & 64);
     this.mono = !!(fl & 1) || /cour|mono|consol|menlo|cousine/i.test(n);
@@ -188,15 +234,19 @@ export class PdfFont {
   /** Code for a character, or null when the embedded font can't show it. */
   encode(u: string): Glyph | null {
     if (!this.rev) {
-      this.rev = new Map();
-      const len = this.composite ? this.cmap?.spaces[0]?.[0] ?? 2 : 1;
+      const len = this.composite ? this.cmap?.spaces[0]?.[0] ?? 2 : 1, all: [string, Glyph][] = [];
       for (const [c, x] of this.uni) {
         const g = this.glyph(c, len);
-        if (this.rev.has(x) || (g.w === 0 && !/\p{M}/u.test(x))) continue;
+        if (g.w === 0 && !/\p{M}/u.test(x)) continue;
         if (!this.composite && !this.widths.has(c)) continue;
         if (this.allowed && !this.allowed.has(x)) continue;
-        this.rev.set(x, g);
+        all.push([x, g]);
       }
+      let there = all;
+      // A font that can't be read, or seems to have nothing at all, is taken at its word.
+      try { if (this.look) { const f = this.look(); there = all.filter(([x, g]) => /^\s$/.test(x) || f(g.code, x)); } } catch { /* as above */ }
+      if (!there.some(([x]) => !/^\s$/.test(x))) there = all;
+      this.rev = new Map(there.reverse());
     }
     return this.rev.get(u) ?? null;
   }
@@ -275,22 +325,7 @@ export class TTF {
       if (s > score) { score = s; best = o; }
     }
     if (best < 0) throw new Error('This font has no Unicode character map.');
-    if (dv.getUint16(best) === 12) {
-      for (let i = 0, n = dv.getUint32(best + 12); i < n; i++) {
-        const q = best + 16 + i * 12, a = dv.getUint32(q), z = dv.getUint32(q + 4), g = dv.getUint32(q + 8);
-        for (let c = a; c <= z && c - a < 70000; c++) this.map.set(c, g + c - a);
-      }
-    } else {
-      const sc = dv.getUint16(best + 6) / 2, e = best + 14, s = e + sc * 2 + 2, d = s + sc * 2, r = d + sc * 2;
-      for (let i = 0; i < sc; i++) {
-        const a = dv.getUint16(s + i * 2), z = dv.getUint16(e + i * 2), dl = dv.getUint16(d + i * 2), ro = dv.getUint16(r + i * 2);
-        for (let c = a; c <= z && c < 0xffff; c++) {
-          let g = ro ? dv.getUint16(r + i * 2 + ro + (c - a) * 2) : c;
-          if (g || !ro) g = (g + dl) & 0xffff;
-          if (g) this.map.set(c, g);
-        }
-      }
-    }
+    this.map = readMap(dv, best);
   }
   gid(cp: number) { return this.map.get(cp) ?? 0; }
   adv(g: number) { return this.k(this.dv.getUint16(this.tab.get('hmtx')![0] + Math.min(g, this.nhm - 1) * 4)); }

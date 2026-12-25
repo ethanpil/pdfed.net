@@ -1,28 +1,48 @@
 // Turns loose text runs into paragraphs, lays edited paragraphs out again and
 // writes them back as compact text objects.
 import { hexStr, num } from './cos';
-import { replay, type Content, type PObj, type RGB, type Tag } from './content';
+import { layersAt, replay, segPts, type Content, type PObj, type RGB, type Tag } from './content';
 import { faceKey, familyFor, type PdfFont, type TTF } from './fonts';
-import { apply, bboxOf, mul, type Box, type Mat } from './geom';
+import { apply, bboxOf, inv, mul, type Box, type Mat } from './geom';
 
 export type Style = {
   res: string; font: PdfFont | null; face: string; size: number; hs: number; skew: number; rise: number;
+  /** Letter spacing: extra room after every character. */
+  ls: number;
   state: string; rgb: RGB; tr: number; base: number; under: boolean;
 };
 type Indent = { a: number; b: number };
 export type Ch = {
+  /** `ex` is the room after it on top of what its width and letter spacing give, on a line that isn't stretched. */
   u: string; code: number; len: number; s: number; gw: number; ex: number;
-  /** Original position; still valid while `fix` is set. */
-  fix: boolean; br: boolean; ox: number; dv?: number; pi: Indent;
+  /** Its place among the characters as they were read, for as long as it looks the same, and its position back then. */
+  n?: number; ox: number;
+  /** The distance to the line above that a line starting here had, and whether that was the start of a paragraph. */
+  dv?: number; first?: boolean;
+  pi: Indent;
+  /** Whether a line ended here. */
+  br?: boolean;
+  /** The room that was left at the end of a line that wrapped, if the next word had been on it. Below 0 if that didn't fit. */
+  over?: number;
+  /** Where the line after a wrap started. */
+  at?: number;
 };
 export type Line = { s: number; e: number; v: number; xs: number[]; asc: number; desc: number };
 export type Align = 0 | 1 | 2 | 3; // left, center, right, justify
 export type Block = {
   runs: number[]; m: Mat; chars: Ch[]; styles: Style[]; width: number; align: Align; leading: number;
   lines: Line[]; box: Box; hidden: boolean; oc: string;
+  /** The usual room between words on top of a space, in parts of the text's size. */
+  gap?: number;
+  /** The first and last characters of its lines as they were read. */
+  rows?: Map<number, number>;
+  /** The text goes on elsewhere, so its last line is stretched as well. */
+  full?: boolean;
+  /** Distances to the line above within a paragraph and at the start of one, where they aren't `leading`. */
+  leads?: (number | undefined)[];
 };
 
-type Run = { o: PObj; u0: number; u1: number; v: number; size: number; hs: number; skew: number; k: number };
+type Run = { o: PObj; ang: number; u0: number; u1: number; v: number; size: number; hs: number; skew: number; k: number };
 type Row = { runs: Run[]; u0: number; u1: number; v: number; size: number };
 
 const SPACE = /^\s$/;
@@ -35,11 +55,11 @@ const measure = (o: PObj): { ang: number; flip: number; run: Run } | null => {
   const ang = Math.atan2(b * sg, a * sg), flip = Math.sign(det);
   const co = Math.cos(ang), si = Math.sin(ang), size = (Math.abs(fs) * Math.abs(det)) / h, k = h * sg;
   const U = trm[4] * co + trm[5] * si, V = (-trm[4] * si + trm[5] * co) * flip;
-  return { ang, flip, run: { o, u0: U + glyphs[0].x * k, u1: U + adv * k, v: V, size, hs: (Math.abs(fs * tz) * h) / size, skew: ((a * c + b * d) / Math.abs(det)) * Math.sign(fs), k } };
+  return { ang, flip, run: { o, ang, u0: U + glyphs[0].x * k, u1: U + adv * k, v: V, size, hs: (Math.abs(fs * tz) * h) / size, skew: ((a * c + b * d) / Math.abs(det)) * Math.sign(fs), k } };
 };
 
 export const buildBlocks = (c: Content, singleLines: boolean): Block[] => {
-  const groups = new Map<string, { ang: number; flip: number; runs: Run[]; tag: Tag | null }>();
+  const groups = new Map<string, { flip: number; runs: Run[]; tag: Tag | null }>();
   const tagIds = new Map<Tag, number>();
   const out: Block[] = [];
   for (const o of c.objs) {
@@ -51,28 +71,38 @@ export const buildBlocks = (c: Content, singleLines: boolean): Block[] => {
       continue;
     }
     if (o.tag && !tagIds.has(o.tag)) tagIds.set(o.tag, tagIds.size);
-    const key = `${Math.round(m.ang * 200)}:${m.flip}:${o.oc}:${o.st.tr === 3}:${o.tag ? tagIds.get(o.tag) : ''}`;
+    const key = `${Math.round(m.ang * 200)}:${m.flip}:${layersAt(o.mk).join()}:${o.st.tr === 3}:${o.tag ? tagIds.get(o.tag) : ''}`;
     let g = groups.get(key);
-    if (!g) groups.set(key, (g = { ang: m.ang, flip: m.flip, runs: [], tag: o.tag }));
+    if (!g) groups.set(key, (g = { flip: m.flip, runs: [], tag: o.tag }));
     g.runs.push(m.run);
   }
   for (const g of groups.values()) {
-    let rows = toRows(g.runs, !!g.tag);
+    const tag = g.tag?.raw ? null : g.tag;
+    let rows = toRows(g.runs, !!tag);
     // Lines holding only spaces are layout filler, not text.
-    if (!g.tag) rows = rows.filter((r) => r.runs.some((x) => x.o.run!.glyphs.some((q) => !SPACE.test(q.u))));
-    const co = Math.cos(g.ang), si = Math.sin(g.ang);
-    const frame: Mat = [co, si, -si * g.flip, co * g.flip, 0, 0];
-    if (g.tag) {
-      const b = makeBlock(c, rows, frame, g.tag);
-      adoptUnderlines(c, b, g.tag);
+    if (!tag) rows = rows.filter((r) => r.runs.some((x) => x.o.run!.glyphs.some((q) => !SPACE.test(q.u))));
+    // Text at nearly the same angle is grouped, but each block sits at exactly the angle of its first line.
+    const block = (rs: Row[]) => {
+      const { ang } = rs[0].runs[0], co = Math.cos(ang), si = Math.sin(ang);
+      return makeBlock(c, rs.map((r) => turned(r, r.runs[0].ang - ang, g.flip)), [co, si, -si * g.flip, co * g.flip, 0, 0], tag);
+    };
+    if (tag) {
+      const b = block(rows);
+      adoptUnderlines(c, b, tag);
       out.push(b);
       continue;
     }
-    for (const rs of singleLines ? rows.map((r) => [r]) : toParagraphs(rows)) {
-      out.push(makeBlock(c, rs, frame, null));
-    }
+    for (const rs of singleLines ? rows.map((r) => [r]) : g.tag ? (rows.length ? [rows] : []) : toParagraphs(rows)) out.push(block(rs));
   }
   return out.sort((a, b) => a.runs[0] - b.runs[0]);
+};
+
+/** A row measured along a line that is at an angle of `d` to the one it's needed for. */
+const turned = (r: Row, d: number, flip: number): Row => {
+  if (Math.abs(d) < 1e-7) return r;
+  const co = Math.cos(d), si = Math.sin(d) * flip, du = r.u0 * co - r.v * si - r.u0, dv = r.u0 * si + r.v * co - r.v;
+  const to = <T extends { u0: number; u1: number; v: number }>(x: T): T => ({ ...x, u0: x.u0 + du, u1: x.u1 + du, v: x.v + dv });
+  return { ...to(r), runs: r.runs.map(to) };
 };
 
 const toRows = (runs: Run[], tagged: boolean): Row[] => {
@@ -99,8 +129,10 @@ const toRows = (runs: Run[], tagged: boolean): Row[] => {
     for (let j = Math.max(0, i - 12); j < Math.min(rows.length, i + 13); j++) {
       const h = rows[j];
       if (h === s || s.size > 0.82 * h.size || Math.abs(h.v - s.v) > 0.6 * h.size) continue;
-      const touch = h.runs.some((r) => Math.abs(s.u0 - r.u1) < 0.25 * h.size || Math.abs(r.u0 - s.u1) < 0.25 * h.size);
-      if (!touch || h.runs.some((r) => s.u0 < r.u1 - 0.1 * h.size && s.u1 > r.u0 + 0.1 * h.size)) continue;
+      const some = (f: (r: Run, x: Run) => boolean) => h.runs.some((r) => s.runs.some((x) => f(r, x)));
+      if (!some((r, x) => Math.abs(x.u0 - r.u1) < 0.25 * h.size || Math.abs(r.u0 - x.u1) < 0.25 * h.size)) continue;
+      // A line can have several, so each of them has to fit between its words.
+      if (some((r, x) => x.u0 < r.u1 - 0.1 * h.size && x.u1 > r.u0 + 0.1 * h.size)) continue;
       h.runs.push(...s.runs);
       h.runs.sort((x, y) => x.u0 - y.u0);
       h.u0 = Math.min(h.u0, s.u0); h.u1 = Math.max(h.u1, s.u1);
@@ -118,7 +150,10 @@ const toRows = (runs: Run[], tagged: boolean): Row[] => {
   return rows;
 };
 
-const mainFont = (r: Row) => r.runs.reduce((a, b) => (b.u1 - b.u0 > a.u1 - a.u0 ? b : a)).o;
+const mainRun = (r: Row) => r.runs.reduce((a, b) => (b.u1 - b.u0 > a.u1 - a.u0 ? b : a));
+const shown = (r: Row) => r.runs.filter((x) => x.o.run!.glyphs.some((g) => !SPACE.test(g.u)));
+/** Whether two pieces of text look clearly different: by their weight, or by size and color together. Sizes alone vary in scanned text. */
+const unlike = (a: Run, b: Run) => a.o.run!.font.bold !== b.o.run!.font.bold || (Math.abs(a.size - b.size) > 0.02 * a.size && String(a.o.st.fill) !== String(b.o.st.fill));
 const toParagraphs = (rows: Row[]): Row[][] => {
   const done: Row[][] = [];
   let open: { rows: Row[]; lead: number; u0: number; u1: number }[] = [];
@@ -133,8 +168,10 @@ const toParagraphs = (rows: Row[]): Row[][] => {
       const left = Math.abs(r.u0 - pl) < 0.3 * sz || (Math.abs(r.u0 - b.u0) < 3.2 * sz && dv < 1.5 * sz);
       const mid = Math.abs((r.u0 + r.u1) / 2 - (p.u0 + p.u1) / 2) < 0.4 * sz, right = Math.abs(r.u1 - p.u1) < 0.2 * sz;
       if (!left && !mid && !right) return false;
-      const f = mainFont(p), g = mainFont(r);
-      return f.st.font === g.st.font || f.run!.font.bold === g.run!.font.bold || p.u1 > b.u1 - 2 * sz;
+      const f = mainRun(p), g = mainRun(r);
+      // A line that wrapped may continue in another look, but hardly right at its end. There it's a heading or a label.
+      if (unlike(f, g) && unlike(shown(p).at(-1)!, shown(r)[0])) return false;
+      return f.o.st.font === g.o.st.font || f.o.run!.font.bold === g.o.run!.font.bold || p.u1 > b.u1 - 2 * sz;
     });
     if (hit) {
       if (!hit.lead) hit.lead = hit.rows[hit.rows.length - 1].v - r.v;
@@ -144,18 +181,80 @@ const toParagraphs = (rows: Row[]): Row[][] => {
   return done;
 };
 
-const style = (c: Content, o: PObj, r: Run): Style => ({
-  res: o.st.font, font: o.run!.font, face: '', size: r.size, hs: Math.abs(r.hs - 1) < 0.002 ? 1 : r.hs, skew: Math.abs(r.skew) < 0.002 ? 0 : r.skew, rise: 0,
-  state: replay(c, o.snap, false, false), rgb: (o.st.tr === 1 ? o.st.stroke : o.st.fill) ?? [0, 0, 0], tr: o.st.tr, base: -1, under: false,
-});
+const style = (c: Content, o: PObj, r: Run): Style => {
+  const { st } = o, { ctm: m } = st, k = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2])), lined = st.tr % 4 === 1 || st.tr % 4 === 2;
+  return {
+    res: st.font, font: o.run!.font, face: '', size: r.size, hs: Math.abs(r.hs - 1) < 0.002 ? 1 : r.hs, skew: Math.abs(r.skew) < 0.002 ? 0 : r.skew, rise: 0, ls: st.tc * Math.abs(r.k),
+    // The text is written back at the page's own scale, so the width of its outline has to be too.
+    state: replay(c, o.snap, false, false) + (lined && Math.abs(k - 1) > 1e-3 ? `${num(st.lw * k)} w\n` : ''), rgb: (st.tr === 1 ? st.stroke : st.fill) ?? [0, 0, 0], tr: st.tr, base: -1, under: false,
+  };
+};
 const sameStyle = (a: Style, b: Style) =>
-  a.res === b.res && a.face === b.face && Math.abs(a.size - b.size) < 0.01 && a.hs === b.hs && a.skew === b.skew && Math.abs(a.rise - b.rise) < 0.05 && a.state === b.state && a.tr === b.tr && a.under === b.under;
+  a.res === b.res && a.face === b.face && Math.abs(a.size - b.size) < 0.01 && a.hs === b.hs && a.skew === b.skew && Math.abs(a.rise - b.rise) < 0.05 && Math.abs(a.ls - b.ls) < 0.005 * a.size && a.state === b.state && a.tr === b.tr && a.under === b.under;
 export const addStyle = (b: Block, s: Style): number => {
   const i = b.styles.findIndex((x) => sameStyle(x, s) && x.base === s.base);
   return i >= 0 ? i : b.styles.push(s) - 1;
 };
 
+/** Where a row's last word ends. */
+const wordEnd = (r: Row): number => {
+  for (let i = r.runs.length - 1; i >= 0; i--) {
+    const { o, u0, size, hs, k } = r.runs[i], gs = o.run!.glyphs;
+    for (let j = gs.length - 1; j >= 0; j--) if (!SPACE.test(gs[j].u)) return u0 + (gs[j].x - gs[0].x) * k + (gs[j].w / 1000) * size * hs;
+  }
+  return r.u0;
+};
+
+/** The room between a row's words, in parts of its size. Lines stretched to the same width differ in it. */
+const wordGaps = (r: Row): number[] => {
+  const out: number[] = [];
+  let end = r.u0, sp = false;
+  for (const { o, u0, size, hs, k } of r.runs) for (const g of o.run!.glyphs) {
+    if (SPACE.test(g.u)) { sp = true; continue; }
+    const x = u0 + (g.x - o.run!.glyphs[0].x) * k;
+    if (sp || x - end > 0.17 * size) out.push((x - end) / size);
+    end = x + (g.w / 1000) * size * hs; sp = false;
+  }
+  return out;
+};
+
+/**
+ * Reduce the room after each character to what stays when its line breaks elsewhere: tabs, the
+ * gap after a bullet and the text's own word spacing do. Stretching lines to make them equally
+ * wide doesn't. Tells whether the last line was stretched.
+ */
+const relax = (b: Block): boolean => {
+  const { chars, styles } = b, even = b.align === 3, em = (q: Ch) => q.ex / styles[q.s].size, lines: Ch[][] = [], ends: Ch[] = [];
+  for (let i = 0; i < chars.length;) {
+    const l: Ch[] = [];
+    let e = i, z = i;
+    while (e < chars.length - 1 && !chars[e].br) e++;
+    for (let k = i; k <= e; k++) if (chars[k].u !== ' ') z = k;
+    for (let k = i; k < e; k++) {
+      const q = chars[k], sp = chars[k + 1];
+      // It makes no difference whether there's room before or after a space.
+      if (q.u !== ' ' && sp.u === ' ') { sp.ex += q.ex; q.ex = 0; }
+      if (k < z && q.u === ' ') l.push(q); else if (even && em(q) > 0.3) q.ex = 0;
+    }
+    ends.push(...chars.slice(z + 1, e + 1));
+    lines.push(l);
+    i = e + 1;
+  }
+  // The least room between two words of a line is what it was stretched by. A single gap says nothing, unless all lines are stretched.
+  const least = lines.map((l) => { const g = even ? l : l.filter((q) => em(q) <= 0.3); return g.length > (even ? 0 : 1) ? Math.min(...g.map(em)) : null; });
+  const gap = least.reduce((a: number | null, v) => (v !== null && (a === null || Math.abs(v) < Math.abs(a)) ? v : a), null) ?? 0;
+  lines.forEach((l, i) => {
+    const v = least[i] ?? gap, by = v < gap || (!even && v - gap < 0.05) ? 0 : v - gap;
+    for (const q of l) q.ex = (even && em(q) - v < 0.25 ? v - by : em(q) - by) * styles[q.s].size;
+  });
+  for (const q of ends) q.ex = gap * styles[q.s].size;
+  b.gap = gap;
+  return even && (least[least.length - 1] ?? gap) - gap > 0.02;
+};
+
 const makeBlock = (c: Content, rows: Row[], frame: Mat, tag: Tag | null): Block => {
+  // Spaces left at the end of a wrapped line take no part in its alignment.
+  rows = rows.map((r) => ({ ...r, u1: wordEnd(r) }));
   const o0 = rows[0].runs[0].o;
   const left = Math.min(...rows.map((r) => r.u0)), right = Math.max(...rows.map((r) => r.u1)), size = med(rows.map((r) => r.size));
   const dvs = rows.slice(1).map((r, i) => rows[i].v - r.v);
@@ -164,19 +263,22 @@ const makeBlock = (c: Content, rows: Row[], frame: Mat, tag: Tag | null): Block 
   let align: Align = 0;
   if (tag) align = tag.A as Align;
   else if (rows.length > 1) {
-    const L = near((r) => r.u0, left, rows.slice(1)), R = near((r) => r.u1, right), Rj = rows.length > 2 && near((r) => r.u1, right, rows.slice(0, -1));
-    if (L && Rj) align = 3;
-    else if (L || near((r) => r.u0, left, rows.slice(0, 1))) align = 0;
-    else if (R) align = 2;
-    else if (near((r) => (r.u0 + r.u1) / 2, (left + right) / 2)) align = 1;
+    const lefts = (rs: Row[]) => near((r) => r.u0, Math.min(...rs.map((r) => r.u0)), rs), ends = (rs: Row[]) => near((r) => r.u1, right, rs);
+    // Ordinary text shares a left edge, apart from a first line that may be set in or out. Two lines can't show that,
+    // so there it takes a large step to be something else, or ending at the same point without being stretched to it.
+    const [p, q] = rows, gaps = wordGaps(p), more = med(gaps) - med(wordGaps(q)), even = Math.abs(p.u1 - q.u1) < 0.03 * size && !(Math.abs(more) > 0.005);
+    const body = rows.length > 2 || lefts(rows) ? lefts(rows.slice(1)) : Math.abs(p.u0 - q.u0) < 4 * size && !even;
+    if (!lefts(rows) && near((r) => (r.u0 + r.u1) / 2, (left + right) / 2)) align = 1;
+    else if (!body) align = ends(rows) ? 2 : 0;
+    // A single full line shows that it was stretched by having more room between its words than the last one.
+    else if (rows.length > 2 ? ends(rows.slice(0, -1)) : gaps.length > 2 && p.u1 > q.u1 && more > 0.02) align = 3;
   }
   const b: Block = { runs: rows.flatMap((r) => r.runs.map((x) => x.o.i)).sort((x, y) => x - y), m: frame, chars: [], styles: [], width: 0, align, leading: tag?.L || (dvs.length ? med(dvs) : size * 1.2), lines: [], box: [0, 0, 0, 0], hidden: o0.st.tr === 3, oc: o0.oc };
   let org = left;
-  if (tag) {
+  if (tag?.W) {
     b.width = tag.W;
-    if (tag.W) org = align === 2 ? right - tag.W : align === 1 ? (rows[0].u0 + rows[0].u1) / 2 - tag.W / 2 : rows[0].u0 - tag.I;
-    else if (align === 0) org = Math.min(left, rows[0].u0 - tag.I);
-  }
+    org = align === 2 ? right - tag.W : align === 1 ? (rows[0].u0 + rows[0].u1) / 2 - tag.W / 2 : rows[0].u0 - tag.I;
+  } else if (tag && (align === 0 || align === 3)) org = Math.min(left, rows[0].u0 - tag.I);
   const v0 = rows[0].v;
   b.m = mul([1, 0, 0, 1, org, v0], frame);
   const firstWord: number[] = [];
@@ -186,52 +288,63 @@ const makeBlock = (c: Content, rows: Row[], frame: Mat, tag: Tag | null): Block 
       const st = style(c, r.o, r);
       if (Math.abs(r.v - row.v) > 0.02 * row.size) st.rise = r.v - row.v;
       const si = addStyle(b, st), base = r.u0 - r.o.run!.glyphs[0].x * r.k;
-      const track = Math.max(0, r.o.st.tc * Math.abs(r.k));
       for (const g of r.o.run!.glyphs) {
         const x = base + g.x * r.k - org, p = chs[chs.length - 1], gw = g.w / 1000, w = gw * r.size * r.hs;
-        if (p && x - p.end > 0.17 * r.size + track && !SPACE.test(p.ch.u) && !SPACE.test(g.u)) {
+        if (p && x - p.end > 0.17 * r.size && !SPACE.test(p.ch.u) && !SPACE.test(g.u)) {
           const sp = st.font!.encode(' ');
           const cw = (sp?.w ?? 250) / 1000;
-          chs.push({ ch: { u: ' ', code: sp?.code ?? -1, len: sp?.len ?? 0, s: si, gw: cw, ex: 0, fix: true, br: false, ox: p.end, pi: null! }, end: x });
+          chs.push({ ch: { u: ' ', code: sp?.code ?? -1, len: sp?.len ?? 0, s: si, gw: cw, ex: 0, ox: p.end, pi: null! }, end: x });
         }
         const u = g.u === '\u00a0' || g.u === '\t' ? ' ' : g.u;
         // Trailing spaces from the source are kept, leading ones become an indent.
         if (u === ' ' && !chs.length && !tag) continue;
-        chs.push({ ch: { u, code: g.code, len: g.len, s: si, gw, ex: 0, fix: true, br: false, ox: x, pi: null! }, end: x + w });
+        chs.push({ ch: { u, code: g.code, len: g.len, s: si, gw, ex: 0, ox: x, pi: null! }, end: x + w + st.ls });
       }
     }
     chs.forEach((q, i) => {
       const nx = chs[i + 1]?.ch.ox, s = b.styles[q.ch.s];
-      if (nx !== undefined) q.ch.ex = nx - q.ch.ox - q.ch.gw * s.size * s.hs;
+      if (nx !== undefined) q.ch.ex = nx - q.ch.ox - q.ch.gw * s.size * s.hs - s.ls;
       b.chars.push(q.ch);
     });
     if (ri && b.chars[start]) b.chars[start].dv = dvs[ri - 1];
-    const sp = chs.findIndex((q) => q.ch.u === ' ');
-    firstWord.push(((sp < 0 ? chs[chs.length - 1]?.end : chs[sp].ch.ox) ?? 0) - (chs[0]?.ch.ox ?? 0));
+    // Chinese and Japanese have no spaces. There it's what can't be parted from the first character.
+    const all = chs.map((q) => q.ch), sp = all.findIndex((q, i) => q.u === ' ' || (cjk.test(q.u) && !hangul.test(q.u) && canEnd(all, i)));
+    firstWord.push(((sp < 0 ? chs[chs.length - 1]?.end : all[sp].u === ' ' ? all[sp].ox : chs[sp].end) ?? 0) - (chs[0]?.ch.ox ?? 0));
     // Decide whether this line ends the paragraph or merely wraps.
     if (ri < rows.length - 1 && b.chars.length) b.chars[b.chars.length - 1].br = true;
   });
+  b.full = relax(b) && right - rows[rows.length - 1].u1 < t0;
   // Second pass: turn line ends into spaces (soft) or newlines (hard).
-  const out: Ch[] = [];
-  let ri = 0;
-  for (const ch of b.chars) {
+  const out: Ch[] = [], leads: number[][] = [[], []];
+  let ri = 0, start = 0;
+  b.chars.forEach((ch, i) => {
     out.push(ch);
-    if (!ch.br) continue;
-    const row = rows[ri], room = right - row.u1, need = firstWord[ri + 1] + 0.3 * size;
-    let hard = tag ? tag.B[ri] ?? 0 : align === 3 ? (room > 0.5 * size ? 1 : 0) : (align === 1 ? room * 2 : room) > need ? 1 : 0;
-    if (/^[•◦▪‣·●○■–]$/.test(b.chars.find((x) => x.dv !== undefined && x.ox + org === rows[ri + 1].u0 && x.dv === dvs[ri])?.u ?? '')) hard = Math.max(1, hard);
-    ri++;
-    const end = ch.ox + ch.gw * b.styles[ch.s].size;
-    if (hard) {
+    if (!ch.br) return;
+    const row = rows[ri], next = b.chars[i + 1], room = align === 1 ? 2 * (right - row.u1) : align === 2 ? row.u0 - left : right - row.u1, need = firstWord[ri + 1] + 0.3 * size;
+    let hard = tag ? tag.B[ri] ?? 0 : align === 3 ? (room > 0.5 * size ? 1 : 0) : room > need ? 1 : 0;
+    if (!tag && next && /^[•◦▪‣·●○■–]$/.test(next.u)) hard = 1;
+    const end = ch.ox + ch.gw * b.styles[ch.s].size, dv = dvs[ri++] / Math.max(1, hard);
+    leads[hard > 0 ? 1 : 0].push(dv);
+    if (hard > 0) {
       ch.br = false;
-      for (let k = 0; k < hard; k++) out.push({ u: '\n', code: -1, len: 0, s: ch.s, gw: 0, ex: 0, fix: true, br: true, ox: end, pi: null!, dv: k ? 0 : undefined });
-    } else if (!/[\s\-\u2010\u2014]/.test(ch.u)) {
+      // Blank lines share the distance to the next line of text evenly.
+      for (let k = 0; k < hard; k++) out.push({ u: '\n', code: -1, len: 0, s: ch.s, gw: 0, ex: 0, br: true, ox: end, pi: null!, dv: k ? dv : undefined, first: true });
+      if (next) { next.dv = dv; next.first = true; }
+      return;
+    }
+    if (next) next.at = next.ox;
+    if (!hard && !SPACE.test(ch.u) && !(dash.test(ch.u) && !SPACE.test(b.chars[i - 1]?.u ?? '')) && !(cjk.test(ch.u) && cjk.test(next?.u ?? ''))) {
+      // The line broke between words. A dash stuck to a word breaks without a space, and so does Chinese or Japanese.
       ch.br = false;
       const sp = b.styles[ch.s].font!.encode(' ');
-      out.push({ u: ' ', code: sp?.code ?? -1, len: sp?.len ?? 0, s: ch.s, gw: (sp?.w ?? 250) / 1000, ex: 0, fix: true, br: true, ox: end, pi: null! });
+      out.push({ u: ' ', code: sp?.code ?? -1, len: sp?.len ?? 0, s: ch.s, gw: (sp?.w ?? 250) / 1000, ex: b.gap! * b.styles[ch.s].size, br: true, ox: end, pi: null! });
     }
-  }
+  });
   b.chars = out;
+  // A paragraph's end that wasn't recognized shouldn't count, but positions are often rounded.
+  b.leads = leads.map((l) => { const m = med(l), near = l.filter((x) => Math.abs(x - m) < 0.06 * m); return near.length ? near.reduce((x, y) => x + y) / near.length : undefined; });
+  b.rows = new Map();
+  out.forEach((ch, i) => { ch.n = i; if (!i || out[i - 1].br) start = i; if (ch.br || i === out.length - 1) b.rows!.set(start, i); });
   // Indents per hard paragraph.
   for (let i = 0; i < out.length;) {
     let e = i;
@@ -243,9 +356,14 @@ const makeBlock = (c: Content, rows: Row[], frame: Mat, tag: Tag | null): Block 
     for (let q = i; q <= Math.min(e, out.length - 1); q++) out[q].pi = pi;
     i = e + 1;
   }
-  if (!tag) {
-    const allHard = rows.length === 1 || !out.some((x) => x.br && x.u !== '\n');
-    b.width = allHard ? 0 : (right - org) * 1.004 + 0.05;
+  if (!tag?.W) {
+    // Lines that wrapped need a box to wrap in, with a little slack to keep rounding from wrapping the longest one. Others can grow.
+    const w = right - left;
+    if (!tag && out.some((x) => x.br && x.u !== '\n')) b.width = w + 0.05;
+    // Centered lines are placed from the middle of the box and right-aligned ones from its end, or from that point itself when there is no box.
+    const d = align === 1 ? (w - b.width) / 2 : align === 2 ? w - b.width : 0;
+    b.m = mul([1, 0, 0, 1, d, 0], b.m);
+    for (const x of out) x.ox -= d;
   }
   layout(b, Infinity);
   return b;
@@ -253,28 +371,60 @@ const makeBlock = (c: Content, rows: Row[], frame: Mat, tag: Tag | null): Block 
 
 /** Underlines are drawn as thin shapes inside our own block tag; fold them back into styles. */
 const adoptUnderlines = (c: Content, b: Block, tag: Tag) => {
-  const rules = c.objs.filter((o) => o.tag === tag && o.type === 'path');
-  if (!rules.length) return;
-  b.runs.push(...rules.map((o) => o.i));
+  const lines = c.objs.filter((o) => o.tag === tag && o.type === 'path'), I = inv(b.m);
+  if (!lines.length) return;
+  b.runs.push(...lines.map((o) => o.i));
   b.runs.sort((x, y) => x - y);
+  // Measured along the text, which may be at an angle.
+  const rules = lines.map((o) => bboxOf(segPts(o.segs!).map(([x, y]) => apply(I, x, y))));
   for (const l of b.lines) for (let i = l.s; i < l.e; i++) {
     const ch = b.chars[i], st = b.styles[ch.s], mid = (l.xs[i - l.s] + l.xs[i - l.s + 1]) / 2;
-    const [x, y] = apply(b.m, mid, l.v + st.rise - 0.147 * st.size);
-    const t = 0.1 * st.size;
-    if (rules.some((o) => x > o.box[0] - t && x < o.box[2] + t && y > o.box[1] - t && y < o.box[3] + t)) ch.s = addStyle(b, { ...st, under: true });
+    const y = l.v + st.rise - 0.147 * st.size, t = 0.1 * st.size;
+    if (rules.some((r) => mid > r[0] - t && mid < r[2] + t && y > r[1] - t && y < r[3] + t)) ch.s = addStyle(b, { ...st, under: true });
   }
 };
 
-const cjk = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/;
+const cjk = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/, hangul = /[\uac00-\ud7af]/, dash = /^[-\u2010\u2013\u2014]$/;
+/** What can't start a line, and what can't end one. */
+const closing = /^[!%),.:;?\]}’”…、。々〉》」』】〕〗ー・！％），．：；？］｝]/, opening = /[([{‘“〈《「『【〔〖（［｛]$/;
+/** Whether a line can end after character `k`: at a space, after a dash inside a word, and around Chinese, Japanese and Korean characters. */
+const canEnd = (c: Ch[], k: number): boolean => {
+  const { u } = c[k], next = c[k + 1]?.u ?? ' ';
+  if (u === ' ') return true;
+  if (closing.test(next) || (dash.test(u) && dash.test(next))) return false;
+  return dash.test(u) ? k > 0 && !SPACE.test(c[k - 1].u) && !opening.test(c[k - 1].u) && !(u === '-' && /^\d/.test(next)) : cjk.test(u) && !opening.test(u);
+};
 const isRtl = /[\u0590-\u08ff]/;
-/** Position every character. `limit` caps blocks that grow with their text. */
+/** Position every character. Only lines that changed are laid out, the others stay as they were read. `limit` caps blocks that grow with their text. */
 export const layout = (b: Block, limit: number) => {
   const { chars, styles } = b, W = b.width || limit;
-  const cw = (c: Ch) => { const s = styles[c.s]; return c.gw * s.size * s.hs + c.ex; };
+  const own = (c: Ch) => { const s = styles[c.s]; return c.gw * s.size * s.hs; }, cw = (c: Ch) => (c.u === '\n' ? 0 : own(c) + styles[c.s].ls + c.ex);
+  const indent = (s: number, para: boolean) => { const c = chars[s]; return !c || b.align === 1 || b.align === 2 ? 0 : para ? c.pi.a : c.at ?? c.pi.b; };
+  /** The room left on a line that has come to `x` once the next word, starting at `e`, is on it too. */
+  const spare = (e: number, x: number) => {
+    if (SPACE.test(chars[e].u)) return Infinity;
+    let w = 0, most = 0;
+    for (let k = e; k < chars.length && !SPACE.test(chars[k].u); k++) {
+      most = Math.max(most, w + Math.min(cw(chars[k]), own(chars[k])));
+      w += cw(chars[k]);
+      if (canEnd(chars, k) || !canEnd(chars, e - 1)) break;
+    }
+    return W - x - most;
+  };
+  /** Whether a line that used to end before `e` goes on there: only if there's more room than there was. */
+  const goesOn = (e: number, x: number) => spare(e, x) > Math.max(-0.01, (chars[e - 1].over ?? -1) + 0.01);
+  /** The end of the line that starts at `s`, if it's exactly as it was read. */
+  const asRead = (s: number): number => {
+    const a = chars[s]?.n ?? -1, z = b.rows?.get(a) ?? -1, e = s + z - a;
+    if (z < 0 || !chars[e]) return -1;
+    for (let k = s; k <= e; k++) if (chars[k].n !== a + k - s) return -1;
+    // What follows it has to do so in the same way.
+    return chars[e].u === '\n' || b.rows!.has(z + 1) === (e + 1 < chars.length) ? e : -1;
+  };
   const lines: Line[] = [];
   let v = 0, i = 0;
   const auto = !b.width;
-  const emit = (s: number, e: number, fixed: boolean, para: boolean) => {
+  const emit = (s: number, e: number, kept: boolean, para: boolean) => {
     const xs: number[] = [];
     let asc = 0, desc = 0, big = 0;
     for (let k = s; k < e; k++) {
@@ -283,22 +433,25 @@ export const layout = (b: Block, limit: number) => {
       if (chars[k].u !== '\n') big = Math.max(big, st.size);
     }
     if (!asc) { const st = styles[chars[Math.max(0, s - 1)]?.s ?? 0]; asc = st.size * 0.8; desc = -0.2 * st.size; big = st.size; }
-    if (lines.length) v -= chars[s]?.dv ?? Math.max(b.leading, big > 1.05 * styles[0].size ? big * 1.2 : 0);
-    if (fixed) {
+    const q = chars[s];
+    if (lines.length) v -= q?.dv && !!q.first === para ? q.dv : Math.max(b.leads?.[para ? 1 : 0] ?? b.leading, big > 1.05 * styles[0].size ? big * 1.2 : 0);
+    if (kept) {
       for (let k = s; k < e; k++) xs.push(chars[k].ox);
       const l = chars[e - 1];
-      xs.push(l ? l.ox + (l.u === '\n' ? 0 : cw(l) - l.ex) : 0);
+      xs.push(l ? l.ox + (l.u === '\n' ? 0 : own(l)) : 0);
     } else {
-      let end = e;
-      while (end > s && /[\s]/.test(chars[end - 1].u)) end--;
+      let z = e;
+      while (z > s && SPACE.test(chars[z - 1].u)) z--;
       let w = 0, sp = 0;
-      for (let k = s; k < end; k++) { w += cw(chars[k]); if (chars[k].u === ' ') sp++; }
-      const pi = chars[s]?.pi ?? { a: 0, b: 0 }, ind = para ? pi.a : pi.b;
-      const last = e >= chars.length || chars[e - 1]?.u === '\n';
+      for (let k = s; k < z; k++) { w += k < z - 1 ? cw(chars[k]) : own(chars[k]); if (chars[k].u === ' ') sp++; }
+      const ind = indent(s, para);
+      const end = e >= chars.length, last = (end && !b.full) || chars[e - 1]?.u === '\n';
       const width = auto ? 0 : b.width;
       let x = b.align === 1 ? (width - w) / 2 : b.align === 2 ? width - w : ind;
-      const add = b.align === 3 && !last && sp && !auto ? Math.max(0, (width - ind - w) / sp) : 0;
-      for (let k = s; k < e; k++) { xs.push(x); x += cw(chars[k]) + (chars[k].u === ' ' && k < end ? add : 0); }
+      let add = b.align === 3 && !last && sp && !auto ? Math.max(0, (width - ind - w) / sp) : 0;
+      // Nothing comes up from where the text goes on, so that line may get short.
+      if (end && add > 0.5 * styles[chars[s].s].size) add = 0;
+      for (let k = s; k < e; k++) { xs.push(x); x += (k < e - 1 ? cw : own)(chars[k]) + (chars[k].u === ' ' && k < z ? add : 0); }
       xs.push(x);
     }
     lines.push({ s, e, v, xs, asc, desc });
@@ -307,22 +460,29 @@ export const layout = (b: Block, limit: number) => {
     let para = true;
     // one hard paragraph
     for (;;) {
-      const s = i;
-      let k = i;
-      while (k < chars.length && chars[k].fix && !chars[k].br) k++;
-      if (k >= chars.length ? s < k : chars[k].fix) {
-        i = Math.min(k + 1, chars.length);
+      const s = i, e = asRead(s);
+      let x = indent(s, para), kept = e >= 0;
+      if (kept && e + 1 < chars.length && chars[e].u !== '\n') {
+        // It wrapped here. Where the next line has changed, its first word may fit on this one now.
+        let to = x;
+        for (let k = s; k <= e; k++) to += cw(chars[k]);
+        if (asRead(e + 1) < 0) kept = !goesOn(e + 1, to);
+        else if (W < Infinity) chars[e].over ??= spare(e + 1, to);
+      }
+      if (kept) {
+        i = e + 1;
         emit(s, i, true, para);
       } else {
-        const pi = chars[s].pi ?? { a: 0, b: 0 };
-        let x = b.align === 0 || b.align === 3 ? (para ? pi.a : pi.b) : 0, brk = -1;
-        for (k = s; k < chars.length; k++) {
+        let brk = -1, k = s;
+        for (; k < chars.length; k++) {
           const c = chars[k];
+          // Lines end where they did unless something has to move, so that those after them can stay as they were.
+          if (k > s && chars[k - 1].over !== undefined && !goesOn(k, x)) { brk = k; break; }
           if (c.u === '\n') { k++; brk = -2; break; }
           const w = cw(c);
-          if (c.u !== ' ' && x + w - Math.max(0, c.ex) > W + 0.01 && k > s) { if (brk < 0) brk = k; break; }
+          if (c.u !== ' ' && x + Math.min(w, own(c)) > W + 0.01 && k > s) { if (brk < 0) brk = k; break; }
           x += w;
-          if (c.u === ' ' || c.u === '-' || c.u === '\u2014' || c.u === '\u2013' || cjk.test(c.u)) brk = k + 1;
+          if (canEnd(chars, k)) brk = k + 1;
         }
         i = brk === -2 || k >= chars.length ? k : brk;
         emit(s, i, false, para);
@@ -334,7 +494,7 @@ export const layout = (b: Block, limit: number) => {
   if (!chars.length || chars[chars.length - 1].u === '\n') {
     // An empty last line still needs somewhere for the caret to stand.
     const n = chars.length;
-    if (n) v -= b.leading;
+    if (n) v -= b.leads?.[1] ?? b.leading;
     const st = styles[chars[n - 1]?.s ?? 0], w = b.width;
     const x = b.align === 1 ? w / 2 : b.align === 2 ? w : chars[n - 1]?.pi.a ?? 0;
     lines.push({ s: n, e: n, v, xs: [x], asc: st.size * 0.8, desc: -0.2 * st.size });
@@ -348,48 +508,24 @@ export const layout = (b: Block, limit: number) => {
   b.box = bboxOf(pts);
 };
 
-/** Release the paragraph around [from, to] from its original line breaks. */
-export const loosen = (b: Block, from: number, to = from) => {
-  const c = b.chars;
-  let s = Math.min(from, c.length - 1);
-  if (s < 0) return;
-  let ln = 0;
-  while (s > 0 && c[s - 1].u !== '\n') { if (c[s - 1].br && ++ln > 1) break; s--; }
-  let e = Math.min(to, c.length);
-  while (e < c.length && c[e].u !== '\n') e++;
-  if (e < c.length) e++;
-  // Keep the wrapped lines' spacing, but not their individual positions.
-  for (let i = s; i < e; i++) {
-    const q = c[i];
-    if (!q.fix) continue;
-    q.fix = false; q.br = false;
-    const st = b.styles[q.s];
-    if (q.u === ' ' || Math.abs(q.ex) > 0.3 * st.size) q.ex = 0;
-    if (i > s && c[i - 1].u !== '\n') q.dv = undefined;
-  }
-};
-
-export const loosenAll = (b: Block) => {
-  b.chars.forEach((q, i) => {
-    if (!q.fix) return;
-    q.fix = false; q.br = false;
-    if (q.u === ' ' || Math.abs(q.ex) > 0.3 * b.styles[q.s].size) q.ex = 0;
-    if (i && b.chars[i - 1].u !== '\n') q.dv = undefined;
-  });
+/** Lay all lines out anew. For a new width, where they ended doesn't count any more. */
+export const loosen = (b: Block, rewrap = false) => {
+  for (const q of b.chars) { q.n = q.at = undefined; if (rewrap) q.over = undefined; }
 };
 
 export type Faces = (key: string) => TTF | undefined;
 export const fallbackFace = (s: Style) => s.face || faceKey(s.font ? familyFor(s.font) : 'arimo', s.font?.bold ?? false, s.font?.italic ?? false);
+/** Bundled faces for letters that `want` doesn't have. A loaded font only says in its name whether it is bold or italic. */
+export const standIns = (want: string) => ['arimo', 'opensans', 'tinos'].map((f) => faceKey(f, /bold/i.test(want), /ital|obliq/i.test(want)));
 /** Pick a glyph for a character, switching to a bundled font if necessary. */
 export const makeChar = (b: Block, u: string, si: number, faces: Faces, pi: Indent): Ch & { sub?: boolean } => {
-  const at = (s: number, code: number, len: number, gw: number) => ({ u, code, len, s, gw, ex: 0, fix: false, br: false, ox: 0, pi });
+  const at = (s: number, code: number, len: number, gw: number) => ({ u, code, len, s, gw, ex: u === ' ' ? (b.gap ?? 0) * b.styles[s].size : 0, ox: 0, pi });
   if (u === '\n') return at(si, -1, 0, 0);
   if (b.styles[si].base >= 0) si = b.styles[si].base;
   const st = b.styles[si];
   if (st.font) { const g = st.font.encode(u); if (g) return at(si, g.code, g.len, g.w / 1000); if (u === ' ') return at(si, -1, 0, 0.25); }
   const want = fallbackFace(st), cp = u.codePointAt(0)!;
-  const suffix = want.includes('-') ? want.slice(want.indexOf('-')) : '-regular';
-  for (const key of [want, 'arimo' + suffix, 'opensans' + suffix, 'tinos' + suffix]) {
+  for (const key of [want, ...standIns(want)]) {
     const t = faces(key), g = t?.gid(cp);
     if (!t || !g) continue;
     const s = key === st.face ? si : addStyle(b, { ...st, font: null, res: '', face: key, base: si });
@@ -400,20 +536,29 @@ export const makeChar = (b: Block, u: string, si: number, faces: Faces, pi: Inde
   return { ...at(st.face ? si : addStyle(b, { ...st, font: null, res: '', face: want, base: si }), q, 2, (t?.adv(q) ?? 500) / 1000), sub: true };
 };
 
-/** Write a block. `name` maps a bundled face to its resource name on the page. */
-export const writeBlock = (b: Block, name: (face: string, gids: number[]) => string): string => {
-  const shown = b.lines.filter((l) => l.e > l.s);
-  if (!b.chars.some((c) => c.u.trim())) return '';
+/**
+ * The tag that lets a block be read back the way it was laid out. `kx` and `ky` are how far it
+ * has been stretched along and across its lines. `B` says what follows each line: a number of
+ * line breaks, 0 for a wrap between words or -1 for a wrap with nothing to put back.
+ */
+export const tagOf = (b: Block, kx = 1, ky = 1): string => {
   const breaks: number[] = [];
-  let first = true, I = 0;
-  for (const l of shown) {
-    const blank = b.chars.slice(l.s, l.e).every((c) => c.u === '\n');
-    if (blank) { if (breaks.length) breaks[breaks.length - 1]++; continue; }
-    if (first) { I = l.xs[0]; first = false; }
-    breaks.push(b.chars[l.e - 1].u === '\n' ? 1 : 0);
+  let I: number | null = null;
+  for (const l of b.lines) {
+    if (l.e <= l.s) continue;
+    const cs = b.chars.slice(l.s, l.e), z = cs[cs.length - 1];
+    // Nothing is written for a blank line, so it counts as one more break after the line above.
+    if (cs.every((c) => c.code < 0)) { if (breaks.length && z.u === '\n') breaks[breaks.length - 1]++; continue; }
+    I ??= l.xs[0];
+    breaks.push(z.u === '\n' ? 1 : z.code < 0 || SPACE.test(z.u) ? 0 : -1);
   }
-  let s = `/PEdB <</W ${num(b.width)}/L ${num(b.leading)}/A ${b.align}/I ${num(I)}/B[${breaks.join(' ')}]>> BDC\nq\nBT\n`;
-  let state = '', font = '', tr = 0;
+  return `/PEdB <</W ${num(b.width * kx)}/L ${num(b.leading * ky)}/A ${b.align}/I ${num((I ?? 0) * kx)}/B[${breaks.join(' ')}]>> BDC\n`;
+};
+/** Write a block. `name` maps a bundled face to its resource name on the page. */
+export const writeBlock = (b: Block, name: (st: Style, codes: number[]) => string): string => {
+  if (!b.chars.some((c) => c.u.trim())) return '';
+  let s = tagOf(b);
+  let state: string | null = null, font = '', tr = 0, tc = 0;
   let rules = '';
   for (const l of b.lines) {
     for (let i = l.s; i < l.e;) {
@@ -422,9 +567,15 @@ export const writeBlock = (b: Block, name: (face: string, gids: number[]) => str
       while (j < l.e && b.chars[j].s === si) j++;
       const cs = b.chars.slice(i, j), x0 = l.xs[i - l.s];
       if (cs.every((c) => c.code < 0)) { i = j; continue; }
-      if (st.state !== state) { s += st.state; state = st.state; }
+      if (st.state !== state) {
+        // Every change starts from a clean state, or what only the last words had, such as a color, would carry on.
+        s += `${state === null ? '' : 'ET\nQ\n'}q\n${st.state}BT\n`;
+        state = st.state; font = ''; tr = 0; tc = 0;
+      }
       if (st.tr !== tr) { s += `${st.tr} Tr\n`; tr = st.tr; }
-      const res = st.face ? name(st.face, cs.map((c) => c.code)) : st.res, f = `/${res} ${num(st.size)} Tf\n`;
+      // Letter spacing has to be recognizable as such when this is read again, or wide spacing would turn into spaces.
+      if (st.ls / st.hs !== tc) { tc = st.ls / st.hs; s += `${num(tc)} Tc\n`; }
+      const f = `/${name(st, cs.flatMap((c) => (c.code < 0 ? [] : [c.code])))} ${num(st.size)} Tf\n`;
       if (f !== font) { s += f; font = f; }
       s += mul([st.hs, 0, st.skew, 1, x0, l.v + st.rise], b.m).map(num).join(' ') + ' Tm\n[';
       let pen = x0, buf: number[] = [];
@@ -438,7 +589,7 @@ export const writeBlock = (b: Block, name: (face: string, gids: number[]) => str
           pen = want;
         }
         for (let q = c.len - 1; q >= 0; q--) buf.push((c.code >> (8 * q)) & 255);
-        pen += c.gw * st.size * st.hs;
+        pen += c.gw * st.size * st.hs + st.ls;
       });
       if (buf.length) s += hexStr(buf);
       s += ']TJ\n';
@@ -449,7 +600,7 @@ export const writeBlock = (b: Block, name: (face: string, gids: number[]) => str
       i = j;
     }
   }
-  return s + 'ET\nQ\n' + rules + 'EMC\n';
+  return `${s}${state === null ? '' : 'ET\nQ\n'}${rules}EMC\n`;
 };
 export { isRtl };
 export const plain = (b: Block) => b.chars.map((c) => c.u).join('');

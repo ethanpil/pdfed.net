@@ -1,38 +1,48 @@
 // Interprets a page content stream into a flat list of paint objects, each
 // knowing its byte range and the exact graphics state it was painted in.
-import { EOF, isDict, Lexer, Name, num, Op, PStr, ser, Stream, toLatin1, type Dict, type Doc, type Obj } from './cos';
+import { EOF, isDict, Lexer, Name, nameStr, num, Op, PStr, ser, Stream, toLatin1, type Dict, type Doc, type Obj } from './cos';
 import { PdfFont, type Glyph } from './fonts';
-import { apply, bboxOf, IDENT, intersect, mul, type Box, type Mat } from './geom';
+import { apply, bboxOf, IDENT, intersect, inv, mul, type Box, type Mat } from './geom';
 
-type Entry = { k: string; s: number; e: number; t?: string; m?: Mat };
+type Entry = { k: string; s: number; e: number; t?: string; m?: Mat; /** Takes hold of the matrix in force where it is set. */ here?: boolean };
 export type Level = { parent: Level | null; pn: number; depth: number; log: Entry[] };
 /** Position in the stream, with enough context to leave and re-enter it. */
 export type Snap = { lv: Level; n: number; tlm: Mat | null; adv: number };
 export type RGB = [number, number, number];
+/** A marked-content span: where its opening operator is, the first object in it, and the layer it puts things on, if any. */
+export type Mark = { up: Mark | null; s: number; e: number; snap: Snap; st: GState; first: number; oc: string; /** The numbers its content has on the page, for the document's tags. */ ids: number[]; /** The operator without the text it gives other programs to read, if it has any. */ bare?: string };
+/** A pattern used as a color, with the components that tint it. */
+export type Pat = { name: string; tint: string };
 export type GState = {
   ctm: Mat; fill: RGB | null; stroke: RGB | null; lw: number; ca: number; CA: number;
   font: string; fs: number; tc: number; tw: number; tz: number; tl: number; ts: number; tr: number; clip: Box | null;
   /** Corners of the innermost clip paths, for objects that sit at an angle. */
   cp: number[][][];
-  fcs: string; scs: string; dash: boolean; special: boolean;
+  fcs: string; scs: string; dash: boolean; fp: Pat | null; sp: Pat | null;
 };
 export type TextRun = { font: PdfFont; glyphs: (Glyph & { x: number })[]; adv: number; trm: Mat; body: string };
 export type PObj = {
   i: number; type: 'text' | 'path' | 'image' | 'form' | 'shading';
-  s: number; e: number; snap: Snap; st: GState; box: Box; oc: string; tag: Tag | null;
+  s: number; e: number; snap: Snap; st: GState; box: Box; oc: string; mk: Mark | null; tag: Tag | null;
   run?: TextRun; tm?: Mat; quad?: number[][]; segs?: number[]; paint?: string; name?: string;
   /** Path source and clip operator, when the same path also sets the clip. */
   geo?: string; clipOp?: string;
   /** What must stay behind to keep later text in place when this is removed. */
   gap?: string; pre?: string;
 };
-export type Tag = { W: number; L: number; A: number; B: number[]; I: number };
-export type Range = { s: number; e: number; o0: number; o1: number; kind: 'q' | 'tag' | 'oc' };
+/** A text block we wrote. `raw` only says that the text belongs together, and nothing about how it's laid out. */
+export type Tag = { W: number; L: number; A: number; B: number[]; I: number; raw: boolean };
+/** `mk` is the marked content around the range, not counting its own. */
+export type Range = { s: number; e: number; o0: number; o1: number; kind: 'q' | 'tag' | 'oc'; mk: Mark | null };
 export type Content = { data: Uint8Array; objs: PObj[]; clean: boolean; units: Range[]; badQ: number[]; open: number; end: Snap; fonts: Map<string, PdfFont> };
 
 const g2 = (v: number): RGB => { const x = Math.max(0, Math.min(1, v)); return [x, x, x]; };
 const cmyk = (c: number, m: number, y: number, k: number): RGB => [(1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k)];
 
+/** The layers a mark sits on, outermost first. */
+export const layersAt = (m: Mark | null): string[] => { const r: string[] = []; for (; m; m = m.up) if (m.oc) r.unshift(m.oc); return r; };
+/** The numbers by which the document's tags know what's inside a mark. */
+export const idsAt = (m: Mark | null): number[] => { const r: number[] = []; for (; m; m = m.up) r.push(...m.ids); return r; };
 /** Every point of a parsed path. */
 export const segPts = (g: number[]): number[][] => {
   const out: number[][] = [];
@@ -56,10 +66,10 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
   let lv: Level = { parent: null, pn: 0, depth: 0, log: [] };
   let st: GState = {
     ctm: IDENT, fill: [0, 0, 0], stroke: [0, 0, 0], lw: 1, ca: 1, CA: 1, font: '', fs: 1, tc: 0, tw: 0, tz: 1, tl: 0, ts: 0, tr: 0,
-    clip: pageBox, cp: [], fcs: '', scs: '', dash: false, special: false,
+    clip: pageBox, cp: [], fcs: '', scs: '', dash: false, fp: null, sp: null,
   };
   const stack: { st: GState; s: number; o0: number; mc: number; mcMin: number }[] = [];
-  const mcs: { tag: string; oc: string; pe: Tag | null; s: number; o0: number; depth: number }[] = [];
+  const mcs: { mk: Mark; pe: Tag | null; depth: number; kind: Range['kind'] | '' }[] = [];
   const badQ: number[] = [];
   let clean = true, args: Obj[] = [], argStart = -1;
   let tlm: Mat | null = null, tm: Mat = IDENT, adv = 0;
@@ -67,14 +77,15 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
   const xobj = doc.dict(res?.get('XObject')), gsd = doc.dict(res?.get('ExtGState')), csd = doc.dict(res?.get('ColorSpace')), props = doc.dict(res?.get('Properties'));
   const n = (i: number) => (typeof args[i] === 'number' ? (args[i] as number) : 0);
   const nm = (i: number) => (args[i] instanceof Name ? (args[i] as Name).name : '');
-  const log = (k: string, t?: string, m?: Mat) => { lv.log.push({ k, s: argStart, e: lx.p, t, m }); if (!lv.depth) clean = false; };
+  const log = (k: string, t?: string, m?: Mat, here?: boolean) => { lv.log.push({ k, s: argStart, e: lx.p, t, m, here }); if (!lv.depth) clean = false; };
   const snap = (): Snap => ({ lv, n: lv.log.length, tlm, adv });
-  const oc = () => { for (let i = mcs.length - 1; i >= 0; i--) if (mcs[i].oc) return mcs[i].oc; return ''; };
+  const mark = () => mcs[mcs.length - 1]?.mk ?? null;
   const pe = () => { for (let i = mcs.length - 1; i >= 0; i--) if (mcs[i].pe) return mcs[i].pe; return null; };
-  const push = (o: Omit<PObj, 'i' | 'st' | 'oc' | 'tag'>) => {
+  const push = (o: Omit<PObj, 'i' | 'st' | 'oc' | 'mk' | 'tag'>) => {
     if (!lv.depth) clean = false;
     if (st.clip) o.box = intersect(o.box, st.clip);
-    objs.push({ ...o, i: objs.length, st, oc: oc(), tag: pe() });
+    const mk = mark();
+    objs.push({ ...o, i: objs.length, st, oc: layersAt(mk).pop() ?? '', mk, tag: pe() });
   };
   const pt = (x: number, y: number) => { const c = st.ctm; segs.push(c[0] * x + c[2] * y + c[4], c[1] * x + c[3] * y + c[5]); cx = x; cy = y; };
   const segBox = (): Box => {
@@ -93,19 +104,21 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
       if (/^(S|s|B|b)/.test(op)) { const w = (st.lw * Math.sqrt(Math.abs(st.ctm[0] * st.ctm[3] - st.ctm[1] * st.ctm[2]))) / 2; b[0] -= w; b[1] -= w; b[2] += w; b[3] += w; }
       push({ type: 'path', s, e: lx.p, snap: snap(), box: b, segs, paint: op, geo: clipPending ? src() : undefined, clipOp: clipPending || undefined });
     }
-    if (clipPending) {
+    // Without a path there is nothing to clip to, and nothing is clipped.
+    if (clipPending && segs.length) {
       const t = `${src()} ${clipPending} n`;
       lv.log.push({ k: 'clip', s, e: lx.p, t });
       if (!lv.depth) clean = false;
-      st = { ...st, clip: st.clip ? intersect(st.clip, segBox()) : segBox(), cp: segs.length && segs.length < 600 ? [...st.cp.slice(-7), segPts(segs)] : st.cp };
+      st = { ...st, clip: st.clip ? intersect(st.clip, segBox()) : segBox(), cp: segs.length < 600 ? [...st.cp.slice(-7), segPts(segs)] : st.cp };
     }
     segs = []; pathStart = -1; clipPending = '';
   };
   let opStart = 0, clipAt = 0, btAt = 0, btState = st, clipText = false;
   let painted: { s: number; e: number; t: string }[] = []; // text in this BT that doesn't clip
-  const color = (stroke: boolean, c: RGB | null, special = false) => {
-    st = stroke ? { ...st, stroke: c } : { ...st, fill: c, special };
+  const color = (stroke: boolean, c: RGB | null, p: Pat | null = null) => {
+    st = stroke ? { ...st, stroke: c, sp: p } : { ...st, fill: c, fp: p };
   };
+  const pattern = (): Pat | null => { const a = args[args.length - 1]; return a instanceof Name ? { name: a.name, tint: args.slice(0, -1).map((x) => ser(x)).join(' ') } : null; };
   const csColor = (stroke: boolean): RGB | null => {
     const v = args.filter((x) => typeof x === 'number') as number[];
     const cs = stroke ? st.scs : st.fcs;
@@ -121,7 +134,7 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
   };
   const cs = (stroke: boolean) => {
     const c = nm(0);
-    st = stroke ? { ...st, scs: c, stroke: [0, 0, 0] } : { ...st, fcs: c, fill: [0, 0, 0] };
+    st = stroke ? { ...st, scs: c, stroke: [0, 0, 0], sp: null } : { ...st, fcs: c, fill: [0, 0, 0], fp: null };
   };
   const show = (parts: Obj[], s: number, before = '') => {
     let font = fonts.get(st.font);
@@ -168,7 +181,7 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
         if (!x) { clean = false; badQ.push(opStart); break; }
         st = x.st; lv = lv.parent!;
         const bal = x.mc === mcs.length && x.mcMin === x.mc;
-        if (!lv.depth && bal) units.push({ s: x.s, e: lx.p, o0: x.o0, o1: objs.length, kind: 'q' });
+        if (!lv.depth && bal) units.push({ s: x.s, e: lx.p, o0: x.o0, o1: objs.length, kind: 'q', mk: mark() });
         const up = stack[stack.length - 1];
         if (up) up.mcMin = Math.min(up.mcMin, x.mcMin);
         break;
@@ -191,19 +204,20 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
           if (d.has('LW')) s2.lw = doc.num(d.get('LW'), 1);
           st = s2;
         }
-        log('gs:' + nm(0));
+        // A soft mask stays where the matrix put it, so later changes to the matrix can't be merged with earlier ones.
+        log('gs:' + nm(0), undefined, undefined, isDict(doc.get(d?.get('SMask'))));
         break;
       }
       case 'g': st = { ...st, fcs: '' }; color(false, g2(n(0))); log('fill!'); break;
       case 'rg': st = { ...st, fcs: '' }; color(false, [n(0), n(1), n(2)]); log('fill!'); break;
       case 'k': st = { ...st, fcs: '' }; color(false, cmyk(n(0), n(1), n(2), n(3))); log('fill!'); break;
-      case 'G': color(true, g2(n(0))); log('stroke!'); break;
-      case 'RG': color(true, [n(0), n(1), n(2)]); log('stroke!'); break;
-      case 'K': color(true, cmyk(n(0), n(1), n(2), n(3))); log('stroke!'); break;
+      case 'G': st = { ...st, scs: '' }; color(true, g2(n(0))); log('stroke!'); break;
+      case 'RG': st = { ...st, scs: '' }; color(true, [n(0), n(1), n(2)]); log('stroke!'); break;
+      case 'K': st = { ...st, scs: '' }; color(true, cmyk(n(0), n(1), n(2), n(3))); log('stroke!'); break;
       case 'cs': cs(false); log('fcs'); break;
       case 'CS': cs(true); log('scs'); break;
-      case 'sc': case 'scn': color(false, csColor(false), true); log('fill'); break;
-      case 'SC': case 'SCN': color(true, csColor(true)); log('stroke'); break;
+      case 'sc': case 'scn': color(false, csColor(false), pattern()); log('fill'); break;
+      case 'SC': case 'SCN': color(true, csColor(true), pattern()); log('stroke'); break;
       case 'm': if (pathStart < 0) pathStart = argStart; segs.push(0); pt(n(0), n(1)); break;
       case 'l': if (pathStart < 0) pathStart = argStart; segs.push(segs.length ? 1 : 0); pt(n(0), n(1)); break;
       case 'c': if (pathStart < 0) pathStart = argStart; segs.push(2); pt(n(0), n(1)); pt(n(2), n(3)); pt(n(4), n(5)); break;
@@ -284,16 +298,19 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
       }
       case 'BMC': case 'BDC': {
         const tag = nm(0);
-        const d = isDict(args[1]) ? args[1] : null;
+        const d = isDict(args[1]) ? args[1] : null, all = d ?? (tag !== 'OC' && nm(1) ? doc.dict(props?.get(nm(1))) : null), rest = [...(all ?? [])].filter(([k]) => !/^(ActualText|Alt|E)$/.test(k));
+        const bare = rest.length < (all?.size ?? 0) ? `${nameStr(tag)} ${d ? `${ser(new Map(rest))} BDC` : 'BMC'}` : undefined;
         let t: Tag | null = null;
-        if (tag === 'PEdB' && d) t = { W: doc.num(d.get('W')), L: doc.num(d.get('L')), A: doc.num(d.get('A')), I: doc.num(d.get('I')), B: doc.nums(d.get('B')) };
-        mcs.push({ tag, oc: tag === 'OC' && props?.has(nm(1)) ? nm(1) : '', pe: t, s: argStart, o0: objs.length, depth: lv.depth });
+        if (tag === 'PEdB' && d) t = { W: doc.num(d.get('W')), L: doc.num(d.get('L')), A: doc.num(d.get('A')), I: doc.num(d.get('I')), B: doc.nums(d.get('B')), raw: !d.has('W') };
+        // What we moved out of its tag still says which one that was.
+        const oc = tag === 'OC' && props?.has(nm(1)) ? nm(1) : '', from = tag === 'PEdM', ids = from ? doc.nums(d?.get('M')) : all?.has('MCID') ? [doc.num(all.get('MCID'), -1)] : [];
+        mcs.push({ mk: { up: mark(), s: argStart, e: lx.p, snap: snap(), st, first: objs.length, oc, ids, bare }, pe: t, depth: lv.depth, kind: t ? 'tag' : oc || from ? 'oc' : '' });
         break;
       }
       case 'EMC': {
         const m = mcs.pop();
         if (stack.length) stack[stack.length - 1].mcMin = Math.min(stack[stack.length - 1].mcMin, mcs.length);
-        if (m && !m.depth && !lv.depth && (m.pe || m.oc)) units.push({ s: m.s, e: lx.p, o0: m.o0, o1: objs.length, kind: m.pe ? 'tag' : 'oc' });
+        if (m?.kind && !m.depth && !lv.depth) units.push({ s: m.mk.s, e: lx.p, o0: m.mk.first, o1: objs.length, kind: m.kind, mk: m.mk.up });
         break;
       }
       default: break;
@@ -328,12 +345,19 @@ const fold = (lv: Level, n: number, own: boolean): Fold => {
     if (k === 'fill!') { out.delete('fcs'); k = 'fill'; }
     else if (k === 'stroke!') { out.delete('scs'); k = 'stroke'; }
     out.delete(k); out.set(k, e);
+    if (e.here) f.last = k;
   }
   return f;
 };
 const write = (data: Uint8Array, f: Fold, skip?: (k: string) => boolean) => {
-  let s = '';
-  for (const [k, v] of f.out) if (!skip?.(k)) s += ('k' in v ? v.t ?? toLatin1(data.subarray(v.s, v.e)) : `${v.map(num).join(' ')} cm`) + '\n';
+  let s = '', left = IDENT; // `left` is the matrix left out so far
+  const cm = (m: Mat) => `${m.map(num).join(' ')} cm\n`;
+  for (const [k, v] of f.out) {
+    const e = 'k' in v ? v : null;
+    if (skip?.(k)) { if (!e) left = mul(v as Mat, left); continue; }
+    const t = e ? `${e.t ?? toLatin1(data.subarray(e.s, e.e))}\n` : cm(v as Mat);
+    s += e?.here && left !== IDENT ? cm(left) + t + cm(inv(left)) : t;
+  }
   return s;
 };
 const TEXTKEYS = /^(Tc|Tw|Tz|TL|Tf|Tr|Ts)$/;

@@ -1,11 +1,11 @@
 import type { AnnotInfo } from '../core/annots';
-import type { Align, ItemInfo, PageContent, TextOp, TextStyle } from '../core/engine';
+import type { Align, EditResult, ItemInfo, PageContent, TextOp, TextStyle } from '../core/engine';
 import type { RGB } from '../core/content';
-import { toView, fromView, IDENT, within, type Box } from '../core/geom';
-import { app, cached, edit, emit, getContent, on, store, type Tab, type Tool } from './app';
-import { $, btn, dialog, field, h, hex, icon, showMenu, unhex } from './dom';
+import { apply, toView, fromView, IDENT, turn, within, type Mat } from '../core/geom';
+import { app, busy, cached, edit, emit, getContent, on, pageNo, settled, store, type Tab, type Tool } from './app';
+import { $, btn, dialog, field, h, hex, icon, redraw, showMenu, unhex } from './dom';
 import { cmd, pageMenu } from './commands';
-import { applyT, cropSelected, endText, formatText, goPage, onNote, pageSize, paint, reveal, rotateBy, selBox, selFrame, setTool, text, textSend, textStyleNow } from './view';
+import { applyT, cropSelected, endText, formatText, goPage, onNote, pageSize, paint, reveal, selBox, selFrame, setTool, text, textSend, textStyleNow, toText } from './view';
 import { api, idleApi } from './rpc';
 
 const props = $('#props'), panel = $('#panel'), plist = $('#pages');
@@ -16,7 +16,7 @@ const r2 = (v: number) => Math.round(v * 100) / 100;
 const number = (label: string, v: number, on: (n: number) => void, o: { min?: number; max?: number; step?: number; title?: string } = {}) => {
   const i = h('input', { type: 'number', value: String(r2(v)), step: o.step ?? 1, min: o.min, max: o.max, title: o.title, 'aria-label': o.title ?? label });
   i.addEventListener('change', () => { const n = parseFloat(i.value); if (Number.isFinite(n)) on(Math.max(o.min ?? -1e6, Math.min(o.max ?? 1e6, n))); });
-  i.addEventListener('keydown', (e) => { if (e.key === 'Enter') i.blur(); if (!e.ctrlKey && !e.metaKey) e.stopPropagation(); });
+  i.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); i.blur(); toText(); } if (!e.ctrlKey && !e.metaKey) e.stopPropagation(); }); // Enter itself must not reach the text
   return h('label', null, h('span', null, label), i);
 };
 const color = (label: string, c: RGB | null, on: (c: RGB | null) => void, none = false) => {
@@ -46,24 +46,29 @@ const textControls = (st: TextStyle, align: Align, leading: number, fonts: PageC
   ].filter((x): x is HTMLDivElement => !!x);
 };
 const arrangeRow = () => row(btn('front', 'Bring to front', () => cmd('front')), btn('up', 'Bring forward', () => cmd('forward')), btn('down', 'Send backward', () => cmd('backward')), btn('back', 'Send to back', () => cmd('back')), h('span', { class: 'grow' }), btn('copy', 'Duplicate', () => cmd('duplicate')), btn('trash', 'Delete', () => cmd('delete')));
-const geometry = (t: Tab, b: Box) => {
-  const pg = t.info.pages[t.sel.page], v = toView(pg.box, pg.rot, b), fr = selFrame(t)!, turned = fr.F !== IDENT;
-  const w = turned ? fr.b[2] - fr.b[0] : v[2] - v[0], q = turned ? fr.b[3] - fr.b[1] : v[3] - v[1];
-  const scaleTo = (nw: number, nh: number) => {
-    if (turned) { const sx = nw / (w || 1), sy = nh / (q || 1); void applyT(within(fr.F, [sx, 0, 0, sy, fr.b[0] * (1 - sx), fr.b[3] * (1 - sy)])); return; }
-    const o = fromView(pg.box, pg.rot, v[0], v[1]), swap = pg.rot % 180 !== 0, fx = w > 0.01 ? nw / w : 1, fy = q > 0.01 ? nh / q : 1, sx = swap ? fy : fx, sy = swap ? fx : fy;
-    void applyT([sx, 0, 0, sy, o[0] - sx * o[0], o[1] - sy * o[1]]);
-  };
-  const to = (x: number, y: number) => { const a = fromView(pg.box, pg.rot, v[0], v[1]), z = fromView(pg.box, pg.rot, x, y); void applyT([1, 0, 0, 1, z[0] - a[0], z[1] - a[1]]); };
-  const lock = h('input', { type: 'checkbox', checked: store('lockRatio') !== '0', onchange: (e: Event) => store('lockRatio', (e.target as HTMLInputElement).checked ? '1' : '0') });
-  const min = { min: 0.1 };
+/** Where the selection is on screen, how large and how far turned. A turned object is measured along its own axes. */
+const measure = (t: Tab, c: PageContent) => {
+  const { box, rot } = t.info.pages[t.sel.page], v = toView(box, rot, selBox(t, c)!), { F, b } = selFrame(t, c)!, turned = F !== IDENT;
   // Shown clockwise, as it looks on screen. Several objects have no shared angle, so there the field turns them by the amount typed.
-  const o = t.sel.items.length === 1 && !t.sel.annots.length ? cached(t, t.sel.page)?.items[t.sel.items[0]] : undefined;
-  const deg = o ? +((((pg.rot - (o.ang * 180) / Math.PI) % 360) + 540) % 360 - 180).toFixed(2) : 0;
-  const angle = t.sel.items.length && !t.sel.annots.length ? number('Angle', deg, (n) => rotateBy(((deg - n) * Math.PI) / 180), { title: 'Rotation in degrees, clockwise' }) : null;
+  const o = t.sel.items.length === 1 && !t.sel.annots.length ? c.items[t.sel.items[0]] : undefined;
+  return { box, rot, v, F, b, turned, w: turned ? b[2] - b[0] : v[2] - v[0], q: turned ? b[3] - b[1] : v[3] - v[1], deg: o ? +((((rot - (o.ang * 180) / Math.PI) % 360) + 540) % 360 - 180).toFixed(2) : 0 };
+};
+const geometry = (t: Tab, c: PageContent) => {
+  // What is typed is worked out from where things are then: the edit before it may have changed that.
+  const set = (f: (m: ReturnType<typeof measure>) => Mat) => void applyT((t, c) => (selBox(t, c) ? f(measure(t, c)) : null));
+  const to = (x: number | null, y: number | null) => set(({ box, rot, v }) => { const a = fromView(box, rot, v[0], v[1]), z = fromView(box, rot, x ?? v[0], y ?? v[1]); return [1, 0, 0, 1, z[0] - a[0], z[1] - a[1]]; });
+  const lock = h('input', { type: 'checkbox', checked: store('lockRatio') !== '0', onchange: (e: Event) => store('lockRatio', (e.target as HTMLInputElement).checked ? '1' : '0') });
+  const scaleTo = (nw: number | null, nh: number | null) => set(({ box, rot, v, F, b, turned, w, q }) => {
+    const fw = nw !== null && w > 0.01 ? nw / w : 1, fh = nh !== null && q > 0.01 ? nh / q : 1, fx = nw === null && lock.checked ? fh : fw, fy = nh === null && lock.checked ? fw : fh;
+    if (turned) return within(F, [fx, 0, 0, fy, b[0] * (1 - fx), b[3] * (1 - fy)]);
+    const o = fromView(box, rot, v[0], v[1]), swap = rot % 180 !== 0, sx = swap ? fy : fx, sy = swap ? fx : fy;
+    return [sx, 0, 0, sy, o[0] - sx * o[0], o[1] - sy * o[1]];
+  });
+  const min = { min: 0.1 }, { v, w, q, deg } = measure(t, c);
+  const angle = t.sel.items.length && !t.sel.annots.length ? number('Angle', deg, (n) => set((m) => turn(((m.deg - n) * Math.PI) / 180, ...apply(m.F, (m.b[0] + m.b[2]) / 2, (m.b[1] + m.b[3]) / 2))), { title: 'Rotation in degrees, clockwise' }) : null;
   return [
-    row(number('X', v[0], (n) => to(n, v[1]), { title: 'Distance from left, in points' }), number('Y', v[1], (n) => to(v[0], n), { title: 'Distance from top, in points' })),
-    row(number('W', w, (n) => scaleTo(n, lock.checked ? (q * n) / (w || 1) : q), { ...min, title: 'Width in points' }), number('H', q, (n) => scaleTo(lock.checked ? (w * n) / (q || 1) : w, n), { ...min, title: 'Height in points' })),
+    row(number('X', v[0], (n) => to(n, null), { title: 'Distance from left, in points' }), number('Y', v[1], (n) => to(null, n), { title: 'Distance from top, in points' })),
+    row(number('W', w, (n) => scaleTo(n, null), { ...min, title: 'Width in points' }), number('H', q, (n) => scaleTo(null, n), { ...min, title: 'Height in points' })),
     row(h('label', null, lock, 'Keep proportions')),
     row(angle, btn('rotl', 'Rotate left 90°', () => cmd('rotL')), btn('rotr', 'Rotate right 90°', () => cmd('rotR'))),
   ];
@@ -74,13 +79,15 @@ const itemProps = (t: Tab, c: PageContent): Node[] => {
   if (!b) return [];
   const names: Record<string, string> = { text: 'Text', path: 'Shape', image: 'Image', form: 'Group', shading: 'Gradient' };
   out.push(h('h3', null, its.length + annots.length > 1 ? `${its.length + annots.length} objects` : its[0] ? names[its[0].kind] : ''));
-  out.push(...geometry(t, b));
+  out.push(...geometry(t, c));
   if (its.length) { out.push(h4('Order')); out.push(arrangeRow()); }
   const texts = its.filter((x) => x.kind === 'text' && x.lines?.length), shapes = its.filter((x) => x.kind === 'path'), one = its.length === 1 && !annots.length ? its[0] : null;
-  const over = (o: Record<string, unknown>) => void edit(() => api.restyle(t.info.id, page, items, o), true);
+  // Runs on what is selected when its turn comes: the edits before it can give objects other numbers.
+  const run = (f: (id: number, page: number, items: number[]) => Promise<EditResult>) => void edit(async (d) => (d.sel.items.length ? f(d.info.id, d.sel.page, d.sel.items) : null), true);
+  const over = (o: Record<string, unknown>) => run((id, page, items) => api.restyle(id, page, items, o));
   if (texts.length && texts.length === its.length) {
-    const x = texts[0], run = (op: TextOp) => void edit(() => api.formatBlocks(t.info.id, page, items, [op]), true);
-    out.push(h4('Text'), ...textControls(x.style!, x.align ?? 0, x.leading ?? 12, c.fonts, (patch) => run({ t: 'fmt', a: 0, b: 1, patch }), (o) => run(o)));
+    const x = texts[0], format = (op: TextOp) => run((id, page, items) => api.formatBlocks(id, page, items, [op]));
+    out.push(h4('Text'), ...textControls(x.style!, x.align ?? 0, x.leading ?? 12, c.fonts, (patch) => format({ t: 'fmt', a: 0, b: 1, patch }), format));
     out.push(row(opacity(x.alpha, (n) => over({ alpha: n }))));
     if (one) out.push(row(h('button', { type: 'button', class: 'b', onclick: () => cmd('editText') }, 'Edit text')));
   } else if (shapes.length && shapes.length === its.length) {
@@ -93,7 +100,7 @@ const itemProps = (t: Tab, c: PageContent): Node[] => {
   if (one?.kind === 'form') out.push(row(h('button', { type: 'button', class: 'b', onclick: () => cmd('ungroup') }, 'Split group')), h('p', { class: 'hint' }, 'Split the group to edit the text and shapes inside it.'));
   if (annots.length && !its.length) {
     const as = annots.map((id) => c.annots.find((a) => a.id === id)).filter((a): a is AnnotInfo => !!a), a = as[0];
-    const up = (style: Record<string, unknown>) => void edit(() => api.updateAnnots(t.info.id, page, annots, { style }), true);
+    const up = (style: Record<string, unknown>) => void edit(async (d) => (d.sel.annots.length ? api.updateAnnots(d.info.id, d.sel.page, d.sel.annots, { style }) : null), true);
     if (a) {
       out[0] = h('h3', null, as.length > 1 ? `${as.length} comments` : KIND[a.type]?.[0] ?? 'Comment');
       if (as.every((q) => q.editable)) {
@@ -128,9 +135,16 @@ const toolProps = (t: Tab): Node[] | null => {
   return null;
 };
 let propsKey = '';
+/** The field being filled in. It is left alone until it has reported its value, and what changed meanwhile is shown then. */
+let used: Element | null = null, late = false;
+for (const n of ['pointerdown', 'input']) props.addEventListener(n, (e) => { used = (e.target as Element).closest('input,select'); });
+for (const n of ['change', 'focusout']) props.addEventListener(n, (e) => { if (e.target === used) used = null; if (n === 'focusout' && late) setTimeout(drawProps); });
 const drawProps = () => {
   const t = app.cur;
   if (!t) { props.replaceChildren(); return; }
+  const f = document.activeElement, wait = props.contains(f) ? busy() : null;
+  if (wait || (used && used === f)) { late = true; void wait?.then(() => late && drawProps()); return; }
+  late = false;
   if (props.contains(document.activeElement) && (document.activeElement as HTMLElement).id === 'note' && propsKey === `${t.sel.page}:${t.sel.annots}`) return;
   propsKey = `${t.sel.page}:${t.sel.annots}`;
   let out: Node[] | null = null;
@@ -150,7 +164,7 @@ const drawProps = () => {
       if (e) out.push(h('p', { class: 'hint' }, e));
     }
   }
-  props.replaceChildren(...(out ?? []));
+  redraw(props, ...(out ?? []));
 };
 on(['sel', 'tool', 'text', 'content', 'page', 'doc', 'tabs'], drawProps);
 onNote((id) => { const t = app.cur, c = t && cached(t, t.sel.page); if (c && !t!.sel.annots.includes(id)) { t!.sel = { page: t!.sel.page, items: [], annots: [id] }; } emit('sel'); let n = 0; const go = () => { const e = document.getElementById('note') as HTMLTextAreaElement | null; if (e) e.focus(); else if (n++ < 20) setTimeout(go, 50); }; setTimeout(go, 60); });
@@ -168,8 +182,8 @@ const drawObjects = (t: Tab) => {
   const n = c.items.length, list = h('div', { class: 'vlist', style: `height:${n * RH}px`, role: 'listbox', 'aria-label': 'Objects, front to back', 'aria-multiselectable': 'true' });
   const S = new Set(t.sel.page === page ? t.sel.items : []);
   const names = new Map(t.info.layers.map((l) => [l.id, l.name]));
-  /** Finish any open text edit first, since that can change what each row refers to. */
-  const ready = async () => { if (!text) return true; await endText(); return (await getContent(t, page))?.items.length === n; };
+  /** Finish open text and running edits first, since they can change what each row refers to. */
+  const ready = async () => { await endText(); return (await settled(t, () => page))?.items.length === n; };
   const draw = () => {
     const a = Math.max(0, Math.floor((panel.scrollTop - 34) / RH) - 4), z = Math.min(n, a + Math.ceil(panel.clientHeight / RH) + 10);
     list.replaceChildren(...Array.from({ length: Math.max(0, z - a) }, (_, r) => {
@@ -204,7 +218,7 @@ const drawObjects = (t: Tab) => {
     }));
   };
   const top = panel.scrollTop;
-  panel.replaceChildren(h('div', { class: 'ptool' }, btn('front', 'Bring to front', () => cmd('front'), { disabled: !S.size }), btn('up', 'Bring forward', () => cmd('forward'), { disabled: !S.size }), btn('down', 'Send backward', () => cmd('backward'), { disabled: !S.size }), btn('back', 'Send to back', () => cmd('back'), { disabled: !S.size }), h('span', { class: 'grow' }), btn('trash', 'Delete', () => cmd('delete'), { disabled: !S.size })), list);
+  redraw(panel, h('div', { class: 'ptool' }, btn('front', 'Bring to front', () => cmd('front'), { disabled: !S.size }), btn('up', 'Bring forward', () => cmd('forward'), { disabled: !S.size }), btn('down', 'Send backward', () => cmd('backward'), { disabled: !S.size }), btn('back', 'Send to back', () => cmd('back'), { disabled: !S.size }), h('span', { class: 'grow' }), btn('trash', 'Delete', () => cmd('delete'), { disabled: !S.size })), list);
   panel.scrollTop = top;
   if (S.size === 1) { const y = (n - 1 - [...S][0]) * RH; if (y < panel.scrollTop || y > panel.scrollTop + panel.clientHeight - 60) panel.scrollTop = y - 60; }
   draw();
@@ -216,7 +230,7 @@ const drawLayers = (t: Tab) => {
   panel.replaceChildren(h('div', { class: 'ptool' }, h('button', { type: 'button', class: 'b', onclick: async () => { const n = await ask('New layer', `Layer ${ls.length + 1}`); if (n) void edit(() => api.addLayer(id, n), true); } }, 'New layer'), h('span', { class: 'grow' }),
     h('button', { type: 'button', class: 'b', disabled: !has || !ls.length, onclick: (e: MouseEvent) => showMenu([...ls.map((l) => ({ label: l.name, run: () => edit(() => api.moveToLayer(id, t.sel.page, t.sel.items, l.id)) })), '-' as const, { label: 'No layer', run: () => edit(() => api.moveToLayer(id, t.sel.page, t.sel.items, 0)) }], e.clientX, e.clientY) }, 'Move selection to…')),
   ...(ls.length ? ls.map((l) => h('div', { class: 'ly' }, btn(l.on ? 'eye' : 'eyeoff', `${l.on ? 'Hide' : 'Show'} ${l.name}`, () => void edit(() => api.toggleLayer(id, l.id, !l.on), true)),
-    h('button', { type: 'button', title: 'Select everything on this layer on the current page', onclick: async () => { await endText(); const c = await getContent(t, t.page); if (c) { t.sel = { page: t.page, items: c.items.flatMap((o, i) => (o.oc === l.id ? [i] : [])), annots: [] }; emit('sel'); } } }, l.name),
+    h('button', { type: 'button', title: 'Select everything on this layer on the current page', onclick: async () => { await endText(); const c = await settled(t, () => t.page); if (c) { t.sel = { page: t.page, items: c.items.flatMap((o, i) => (o.oc === l.id ? [i] : [])), annots: [] }; emit('sel'); } } }, l.name),
     h('button', { type: 'button', class: 'b', onclick: async () => { const n = await ask('Rename layer', l.name); if (n) void edit(() => api.renameLayer(id, l.id, n), true); } }, 'Rename'))) : [h('p', { class: 'empty' }, 'This PDF has no layers. Create one to group objects you want to show or hide together. To change what’s in front, use the Objects tab.')]));
   panel.onscroll = null;
 };
@@ -254,12 +268,13 @@ const thumb = (x: Thumb) => {
   x.cv.style.width = w * f + 'px'; x.cv.style.height = q * f + 'px';
   if (x.key === key || !x.seen) return;
   x.key = key;
-  idleApi.render(t.info.id, i, { scale: f * d, x: 0, y: 0, w: w * f * d, h: q * f * d }).then((b) => { if (x.key === key) paint(x.cv, b); }, () => { x.key = ''; });
+  idleApi.renderPage(t.info.id, p.id, { scale: f * d, x: 0, y: 0, w: w * f * d, h: q * f * d }).then((b) => { if (x.key === key) paint(x.cv, b); }, () => { x.key = ''; });
 };
+/** The pages being dragged, by id. */
 let dragPages: number[] = [];
 const drawThumbs = () => {
   const t = app.cur;
-  if (!t || owner !== t.info.id) { for (const x of thumbs.values()) io.unobserve(x.el); thumbs.clear(); list.replaceChildren(); owner = t?.info.id ?? -1; }
+  if (!t || owner !== t.info.id) { for (const x of thumbs.values()) io.unobserve(x.el); thumbs.clear(); list.replaceChildren(); owner = t?.info.id ?? -1; dragPages = []; }
   if (!t) return;
   const ids = new Set(t.info.pages.map((p) => p.id));
   for (const [id, x] of thumbs) if (!ids.has(id)) { io.unobserve(x.el); x.el.remove(); thumbs.delete(id); }
@@ -281,17 +296,17 @@ const drawThumbs = () => {
         marks();
       };
       el.oncontextmenu = (e) => { e.preventDefault(); const c = app.cur!; if (!c.psel.has(idx())) { c.psel = new Set([idx()]); marks(); } pageMenu(e, false); };
-      el.ondragstart = (e) => { const c = app.cur!; dragPages = c.psel.has(idx()) ? pickedPages(c) : [idx()]; e.dataTransfer!.setData('application/x-pdfed-page', '1'); e.dataTransfer!.effectAllowed = 'move'; };
+      el.ondragstart = (e) => { const c = app.cur!; dragPages = (c.psel.has(idx()) ? pickedPages(c) : [idx()]).map((n) => c.info.pages[n].id); e.dataTransfer!.setData('application/x-pdfed-page', '1'); e.dataTransfer!.effectAllowed = 'move'; };
       el.ondragover = (e) => { if (!dragPages.length) return; e.preventDefault(); const r = el.getBoundingClientRect(), after = e.clientY > r.top + r.height / 2; el.classList.toggle('after', after); el.classList.toggle('before', !after); };
       el.ondragleave = () => el.classList.remove('before', 'after');
       el.ondrop = (e) => {
         if (!dragPages.length) return;
         e.preventDefault(); e.stopPropagation();
-        const to = idx() + (el.classList.contains('after') ? 1 : 0), from = dragPages;
+        const after = el.classList.contains('after'), from = dragPages;
         dragPages = []; el.classList.remove('before', 'after');
         const c = app.cur!;
         c.psel = new Set();
-        void edit(() => api.movePages(c.info.id, from, to)).then(() => emit('page'));
+        void edit(async (d) => { const to = pageNo(d, p.id), l = from.map((x) => pageNo(d, x)).filter((n) => n >= 0); return to >= 0 && l.length ? api.movePages(d.info.id, l, to + (after ? 1 : 0)) : null; }).then(() => emit('page'));
       };
       el.ondragend = () => { dragPages = []; };
     }
@@ -313,7 +328,7 @@ list.addEventListener('keydown', (e) => {
   const t = app.cur;
   if (!t || !/^(ArrowUp|ArrowDown|Delete|Backspace)$/.test(e.key)) return;
   e.preventDefault(); e.stopPropagation();
-  if (e.key.startsWith('Arrow')) { const n = Math.max(0, Math.min(t.info.pages.length - 1, t.page + (e.key === 'ArrowUp' ? -1 : 1))); t.psel = new Set([n]); anchor = n; goPage(n); t.page = n; emit('page'); } else void cmd('pageDelete');
+  if (e.key.startsWith('Arrow')) { const n = Math.max(0, Math.min(t.info.pages.length - 1, t.page + (e.key === 'ArrowUp' ? -1 : 1))); t.psel = new Set([n]); anchor = n; goPage(n); emit('page'); } else void cmd('pageDelete');
 });
 
 // ---- tools

@@ -9,7 +9,8 @@ const inflate = (b: Uint8Array): Uint8Array => {
   let n = 0;
   try {
     const inf = new Inflate((c) => { out.push(c); n += c.length; });
-    for (let i = 2; i < b.length; i += 512) inf.push(b.subarray(i, i + 512), i + 512 >= b.length);
+    // Never marked as the last piece: some programs leave out the end of the data, and then nothing of that piece would come out.
+    for (let i = 2; i < b.length; i += 512) inf.push(b.subarray(i, i + 512));
   } catch { /* keep what was decoded */ }
   const r = new Uint8Array(n);
   n = 0;

@@ -1,8 +1,8 @@
 // Comments and markup, written as standard annotations with their own
 // appearance streams so every PDF reader shows them the same way.
-import { dict, latin1, N, Name, num, Ref, Stream, strText, textStr, type Dict, type Doc, type Obj } from './cos';
+import { dict, isDict, latin1, N, Name, num, Ref, Stream, strText, textStr, type Dict, type Doc, type Obj } from './cos';
 import type { RGB } from './content';
-import { apply, bboxOf, boxMat, type Box, type Mat } from './geom';
+import { apply, bboxOf, boxMat, IDENT, mul, type Box, type Mat } from './geom';
 
 export type AnnotStyle = { color: RGB; fill: RGB | null; width: number; alpha: number; dash?: boolean };
 export type AnnotSpec = AnnotStyle & {
@@ -110,42 +110,77 @@ const color = (doc: Doc, o: Obj | undefined): RGB | null => {
   return c.length === 1 ? [c[0], c[0], c[0]] : c.length === 3 ? [c[0], c[1], c[2]] : c.length === 4 ? [(1 - c[0]) * (1 - c[3]), (1 - c[1]) * (1 - c[3]), (1 - c[2]) * (1 - c[3])] : null;
 };
 const chunk = (a: number[], n: number) => Array.from({ length: Math.floor(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
+/** Corners of marked text in the order used here: top left, top right, bottom left, bottom right, as seen along the text. Some programs begin at the bottom or go round. */
+const corners = (q: number[]): number[] => {
+  let [a, b, c, d] = chunk(q, 2);
+  const x = b[0] - a[0], y = b[1] - a[1];
+  if ((d[0] - c[0]) * x + (d[1] - c[1]) * y < 0) [c, d] = [d, c];
+  return ((a[1] - c[1]) * x < (a[0] - c[0]) * y ? [c, d, a, b] : [a, b, c, d]).flat();
+};
+/** Clouds and lines that say how long they are, which would end up as plain ones when drawn here. */
+const special = (doc: Doc, d: Dict) => doc.name(doc.dict(d.get('BE'))?.get('S')) === 'C' || doc.get(d.get('Cap')) === true || doc.num(d.get('LL')) !== 0;
 export const listAnnots = (doc: Doc, page: Dict): AnnotInfo[] => doc.arr(page.get('Annots')).flatMap((r) => {
   const d = doc.dict(r), type = doc.name(d?.get('Subtype'));
   if (!d || !(r instanceof Ref) || /^(Popup|Widget|Link)$/.test(type) || doc.num(d.get('F')) & 2) return [];
   const rc = doc.nums(d.get('Rect')), bs = doc.dict(d.get('BS')), le = doc.arr(d.get('LE')).map((x) => (x instanceof Name ? x.name : 'None'));
   const box: Box = [Math.min(rc[0], rc[2]), Math.min(rc[1], rc[3]), Math.max(rc[0], rc[2]), Math.max(rc[1], rc[3])];
-  const geo = /^(Highlight|Underline|StrikeOut)$/.test(type) ? chunk(doc.nums(d.get('QuadPoints')), 8) : type === 'Line' ? [doc.nums(d.get('L'))] : type === 'Ink' ? doc.arr(d.get('InkList')).map((x) => doc.nums(x)) : [box];
+  const geo = /^(Highlight|Underline|StrikeOut)$/.test(type) ? chunk(doc.nums(d.get('QuadPoints')), 8).map(corners) : type === 'Line' ? [doc.nums(d.get('L'))] : type === 'Ink' ? doc.arr(d.get('InkList')).map((x) => doc.nums(x)) : [box];
   return [{
     id: r.num, type, box, text: strText(doc.get(d.get('Contents'))), author: strText(doc.get(d.get('T'))), date: strText(doc.get(d.get('M'))),
     color: color(doc, d.get('C')) ?? [0, 0, 0], fill: /^(Square|Circle)$/.test(type) ? color(doc, d.get('IC')) : null,
     width: bs?.has('W') ? doc.num(bs.get('W')) : 1, alpha: doc.num(d.get('CA'), 1), dash: doc.name(bs?.get('S')) === 'D', geo,
-    heads: [(le[0] ?? 'None') !== 'None', (le[1] ?? 'None') !== 'None'], editable: EDITABLE.test(type) && geo.length > 0 && geo[0].length > 1,
+    heads: [(le[0] ?? 'None') !== 'None', (le[1] ?? 'None') !== 'None'], editable: EDITABLE.test(type) && geo.length > 0 && geo[0].length > 1 && !special(doc, d),
   }];
 });
 
+/**
+ * Turn the picture of an annotation that we can't redraw. Readers stretch it to fit the
+ * annotation's box, so a new box alone would only squash it.
+ */
+const turnLook = (doc: Doc, o: Obj, box: Box, T: Mat, depth = 0): Obj => {
+  const f = doc.get(o);
+  // One picture per state, or several to choose from.
+  if (isDict(f) && depth < 2) return new Map([...f].map(([k, v]) => [k, turnLook(doc, v, box, T, depth + 1)]));
+  if (!(f instanceof Stream) || doc.nums(f.dict.get('BBox')).length !== 4) return o;
+  const m = doc.nums(f.dict.get('Matrix')), M = m.length === 6 ? (m as unknown as Mat) : IDENT, b = boxMat(doc.nums(f.dict.get('BBox')) as Box, M);
+  const sx = (box[2] - box[0]) / (b[2] - b[0] || 1), sy = (box[3] - box[1]) / (b[3] - b[1] || 1), d: Dict = new Map(f.dict);
+  d.set('Matrix', [...mul(mul(M, [sx, 0, 0, sy, box[0] - b[0] * sx, box[1] - b[1] * sy]), T)]);
+  return doc.add(new Stream(d, f.raw));
+};
 export const updateAnnot = (doc: Doc, info: AnnotInfo, ch: { T?: Mat; style?: Partial<AnnotStyle>; text?: string }) => {
   const r = new Ref(info.id), old = doc.dict(r)!, d: Dict = new Map(old);
   if (ch.text !== undefined) { d.set('Contents', textStr(ch.text)); d.delete('RC'); }
   if (ch.T || ch.style) {
-    const T = ch.T;
-    if (info.editable) {
+    const T = ch.T, drawn = doc.dict(d.get('AP'))?.has('N');
+    // What only moves keeps its picture, which may come from a program that draws things differently.
+    if (info.editable && !(drawn && !ch.style && T && T[0] === 1 && !T[1] && !T[2] && T[3] === 1)) {
       const box = info.type === 'Square' || info.type === 'Circle' || info.type === 'Text';
       let geo = info.geo;
-      if (T) geo = box ? [boxMat(info.box, info.type === 'Text' ? [1, 0, 0, 1, T[0] * info.box[0] + T[2] * info.box[1] + T[4] - info.box[0], T[1] * info.box[0] + T[3] * info.box[1] + T[5] - info.box[1]] : T)]
-        : info.geo.map((g) => chunk(g, 2).flatMap(([x, y]) => apply(T, x, y)));
+      if (T) {
+        // A note always stays upright and the same size, so only its center moves.
+        const cx = (info.box[0] + info.box[2]) / 2, cy = (info.box[1] + info.box[3]) / 2, [x1, y1] = apply(T, cx, cy);
+        geo = box ? [boxMat(info.box, info.type === 'Text' ? [1, 0, 0, 1, x1 - cx, y1 - cy] : T)] : info.geo.map((g) => chunk(g, 2).flatMap(([x, y]) => apply(T, x, y)));
+      }
       const st = { ...info, ...ch.style };
       const n = build(doc, { ...st, type: info.type as AnnotSpec['type'], geo });
       if (ch.style?.fill === null) d.delete('IC');
       for (const [k, v] of n) d.set(k, v);
-    } else if (T) d.set('Rect', boxMat(info.box, T));
+    } else if (T) {
+      d.set('Rect', boxMat(info.box, T));
+      if ((T[1] || T[2] || T[0] < 0 || T[3] < 0) && drawn) d.set('AP', turnLook(doc, d.get('AP')!, info.box, T));
+      const move = (o?: Obj) => chunk(doc.nums(o), 2).flatMap(([x, y]) => apply(T, x, y));
+      for (const k of ['QuadPoints', 'Vertices', 'CL', 'L']) if (d.has(k)) d.set(k, move(d.get(k)));
+      if (d.has('InkList')) d.set('InkList', doc.arr(d.get('InkList')).map(move));
+    }
   }
   d.set('M', textStr(pdfDate()));
   doc.put(r, d);
 };
-export const removeAnnots = (doc: Doc, page: Dict, ids: Set<number>) => {
-  const all = doc.arr(page.get('Annots'));
-  const pop = new Set<number>();
-  for (const a of all) if (a instanceof Ref && ids.has(a.num)) { const x = doc.dict(a)?.get('Popup'); if (x instanceof Ref) pop.add(x.num); }
-  page.set('Annots', all.filter((a) => !(a instanceof Ref && (ids.has(a.num) || pop.has(a.num)))));
+export const removeAnnots = (doc: Doc, page: Dict, ids: Set<number>, pages: Ref[]) => {
+  const all = doc.arr(page.get('Annots')), gone = new Set<number>();
+  for (const a of all) if (a instanceof Ref && ids.has(a.num)) { gone.add(a.num); const x = doc.dict(a)?.get('Popup'); if (x instanceof Ref) gone.add(x.num); }
+  page.set('Annots', all.filter((a) => !(a instanceof Ref && gone.has(a.num))));
+  // Replies and tags can still refer to them, which would keep them in the file. Another page may show the same one, though.
+  for (const r of pages) for (const a of doc.arr(doc.dict(r)?.get('Annots'))) if (a instanceof Ref) gone.delete(a.num);
+  for (const n of gone) doc.put(new Ref(n), null);
 };

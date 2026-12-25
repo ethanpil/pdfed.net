@@ -1,6 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { constants, deflateSync } from 'node:zlib';
 import { expect, test } from 'vitest';
 import type { ShapeSpec } from '../src/core/annots';
-import type { Engine } from '../src/core/engine';
+import { Doc, Name, PStr, Ref, Stream, toLatin1, type Obj } from '../src/core/cos';
+import type { Engine, ItemInfo } from '../src/core/engine';
+import { decodeStream } from '../src/core/filters';
+import { TTF } from '../src/core/fonts';
 import { apply, inv, turn, within } from '../src/core/geom';
 import { diff, makeEngine } from './node-engine';
 
@@ -8,8 +13,8 @@ const REG = { scale: 1, x: 0, y: 0, w: 612, h: 792 };
 const shape = (x: number, o: Partial<ShapeSpec> = {}): ShapeSpec => ({ kind: 'rect', geo: [x, 100, x + 50, 150], color: [1, 0, 0], fill: [0, 1, 0], width: 2, alpha: 0.5, ...o });
 const items = (e: Engine, id: number, page: number) => e.content(id, page).items;
 const words = (e: Engine, id: number, page: number) => items(e, id, page).map((i) => i.chars?.join(''));
-const addText = async (e: Engine, id: number, page: number, text: string) => {
-  await e.textBegin(id, page, null, 1, { m: [1, 0, 0, 1, 72, 700], width: 0, style: { family: 'arimo', bold: false, italic: false, under: false, size: 14, rgb: [0, 0, 0], label: '' } });
+const addText = async (e: Engine, id: number, page: number, text: string, width = 0) => {
+  await e.textBegin(id, page, null, 1, { m: [1, 0, 0, 1, 72, 700], width, style: { family: 'arimo', bold: false, italic: false, under: false, size: 14, rgb: [0, 0, 0], label: '' } });
   await e.textOp({ t: 'ins', at: 0, del: 0, text });
   e.textCommit();
 };
@@ -280,4 +285,556 @@ test('an arrow is one object', async () => {
   const e = await makeEngine(), { id } = e.create(612, 792);
   e.addShape(id, 0, shape(100, { kind: 'line', heads: [false, true] }));
   expect(items(e, id, 0)).toHaveLength(1);
+});
+
+const HELV = '/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>>>';
+const stream = (dict: string, body: string) => `<<${dict}/Length ${body.length}>>\nstream\n${body}\nendstream`;
+const picture = (rgb: string) => stream('/Type/XObject/Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceRGB', rgb);
+/** Type into a text on the first page, over the next `del` characters. */
+const type = async (e: Engine, id: number, at: number, text: string, del = 0, item = 0) => {
+  await e.textBegin(id, 0, item, 1);
+  await e.textOp({ t: 'ins', at, del, text });
+  e.textCommit();
+};
+/** Where the lines of an upright text start and end on the first page, and how high they sit. */
+const lines = (e: Engine, id: number, item = 0) => { const { m, lines: ls } = items(e, id, 0)[item]; return ls!.map((l) => ({ x0: m![4] + l.xs[0], x1: m![4] + l.xs[l.xs.length - 1], y: m![5] + l.v })); };
+/** Every string and stream in a saved file, unpacked. */
+const held = (b: Uint8Array) => {
+  const d = new Doc(b), seen = new Set<number>(), out: string[] = [];
+  const walk = (o: Obj | undefined) => {
+    if (o instanceof Ref) { if (!seen.has(o.num)) { seen.add(o.num); walk(d.get(o)); } }
+    else if (o instanceof PStr) out.push(toLatin1(o.b));
+    else if (o instanceof Stream) { walk(o.dict); out.push(toLatin1(d.data(o))); }
+    else if (Array.isArray(o) || o instanceof Map) for (const x of o.values()) walk(x);
+  };
+  walk(d.root);
+  return out.join('\n');
+};
+
+test('what was deleted or replaced is not in the saved file', async () => {
+  const e = await makeEngine();
+  const f = () => e.open(pdf({ res: `${HELV}/XObject<</A 5 0 R/B 6 0 R>>`, content: 'q 100 0 0 100 100 100 cm /A Do Q q 100 0 0 100 300 100 cm /B Do Q /Span <</ActualText(Secret words)>> BDC BT /F 14 Tf 72 700 Td (Secret words) Tj ET EMC', page: '/Thumb 7 0 R', more: [picture('AAA'), picture('BBB'), picture('Secret thumbnail')] })).id;
+  const a = f();
+  e.remove(a, 0, [0]);
+  await type(e, a, 0, 'Open', 6, 1);
+  expect(held(e.save(a))).not.toMatch(/AAA|Secret/);
+  expect(held(e.save(a))).toContain('BBB');
+  // Pages share what they draw for as long as one of them does.
+  const b = f();
+  e.duplicatePages(b, [0]);
+  e.remove(b, 0, [0]);
+  expect(held(e.save(b))).toContain('AAA');
+  expect(held(e.save(b, [0]))).not.toContain('AAA');
+  e.deletePages(b, [1]);
+  expect(held(e.save(b))).not.toContain('AAA');
+  // A reply refers to the comment it answers.
+  const note = (s: string) => `<</Type/Annot/Subtype/Text/Rect[0 0 9 9]/Contents${s}>>`, c = e.open(pdf({ page: '/Annots[5 0 R 6 0 R]', more: [note('(Secret)'), note('(Fine)/IRT 5 0 R')] })).id;
+  e.remove(c, 0, [], [5]);
+  expect(held(e.save(c))).not.toContain('Secret');
+  expect(held(e.save(c))).toContain('Fine');
+  // One that is on two pages is only gone from the first.
+  const d = e.open(pdf({ cat: '/Pages 6 0 R', page: '/Annots[5 0 R]', more: [note('(Shared)'), '<</Type/Pages/Kids[3 0 R 7 0 R]/Count 2>>', '<</Type/Page/Parent 6 0 R/MediaBox[0 0 9 9]/Annots[5 0 R]>>'] })).id;
+  e.remove(d, 0, [], [5]);
+  expect([0, 1].map((i) => e.content(d, i).annots.length)).toEqual([0, 1]);
+});
+
+test('what a group borrows from its page is saved', async () => {
+  const e = await makeEngine();
+  const { id } = e.open(pdf({ res: '/XObject<</G 5 0 R/A 6 0 R/B 7 0 R>>', content: '/G Do', more: [stream('/Type/XObject/Subtype/Form/BBox[0 0 612 792]', 'q 100 0 0 100 100 100 cm /A Do Q'), picture('AAA'), picture('BBB')] }));
+  e.addShape(id, 0, shape(400));
+  const j = e.open(e.save(id)).id;
+  expect(diff(e.render(id, 0, REG).data, e.render(j, 0, REG).data)).toBe(0);
+  expect(px(e, j, 0, 150, 150)).toEqual([65, 65, 65]);
+});
+
+test('form values go with their page, and come back with it', async () => {
+  const f = pdf({ page: '/Annots[5 0 R]', cat: '/AcroForm<</Fields[5 0 R]>>', more: ['<</Type/Annot/Subtype/Widget/FT/Tx/T(a)/V(Secret)/F 4/P 3 0 R/Rect[100 100 200 200]>>'] });
+  const e = await makeEngine(), { id } = e.open(f);
+  e.insertBlank(id, 1, 200, 200);
+  expect(held(e.save(id, [1]))).not.toContain('Secret');
+  e.deletePages(id, [0]);
+  expect(held(e.save(id))).not.toContain('Secret');
+  e.undo(id);
+  expect(held(e.save(id))).toContain('Secret');
+});
+
+/** Two tagged pages with a line each, the first one also with a picture, and bookmarks to both. */
+const tagged = () => pdf({
+  cat: '/Pages 5 0 R/StructTreeRoot 8 0 R/Outlines 15 0 R/Names<</Dests<</Names[(two)[6 0 R/Fit]]>>>>', page: '/StructParents 0', res: `${HELV}/XObject<</A 7 0 R>>`,
+  content: '/P <</MCID 0>> BDC BT /F 14 Tf 72 700 Td (First line) Tj ET EMC /Figure <</MCID 1>> BDC q 100 0 0 100 100 300 cm /A Do Q EMC',
+  more: [
+    '<</Type/Pages/Kids[3 0 R 6 0 R]/Count 2>>', `<</Type/Page/Parent 5 0 R/MediaBox[0 0 612 792]/StructParents 1/Resources<<${HELV}>>/Contents 9 0 R>>`, picture('AAA'),
+    '<</Type/StructTreeRoot/K 10 0 R/ParentTree<</Nums[0[11 0 R 12 0 R]1[13 0 R]]>>>>', stream('', '/P <</MCID 0>> BDC BT /F 14 Tf 72 700 Td (Second line) Tj ET EMC'),
+    '<</S/Document/P 8 0 R/K[11 0 R 14 0 R 13 0 R]/Alt(Whole file)>>', '<</S/P/P 10 0 R/Pg 3 0 R/K 0/ActualText(Line one)>>', '<</S/Figure/P 14 0 R/Pg 3 0 R/K[1<</Type/OBJR/Obj 7 0 R>>]/Alt(Ann at work)>>',
+    '<</S/P/P 10 0 R/Pg 6 0 R/K<</Type/MCR/MCID 0>>/ActualText(Line two)>>', '<</S/Sect/P 10 0 R/K 12 0 R/Alt(About Ann)>>',
+    '<</Type/Outlines/First 16 0 R/Last 19 0 R/Count 4>>', '<</Title(A)/Parent 15 0 R/Next 17 0 R/Dest[3 0 R/Fit]>>', '<</Title(B)/Parent 15 0 R/Prev 16 0 R/Next 19 0 R/A<</S/GoTo/D(two)>>/First 18 0 R/Last 18 0 R/Count 1>>',
+    '<</Title(C)/Parent 17 0 R/Dest[3 0 R/Fit]>>', '<</Title(D)/Parent 15 0 R/Prev 17 0 R/Dest[6 0 R/Fit]>>',
+  ],
+});
+test('operators stay apart when what stood between them goes', async () => {
+  // Many programs leave out every space that isn't needed.
+  const content = "BT/F 14 Tf 1 0 0 1 72 700 Tm(One)Tj 0 -40 Td[(Two)]TJ 14 TL 0 Tc(Three)' 40 TL 0 Tw(Four)' ET q 100 0 0 100 100 300 cm/A Do Q";
+  const e = await makeEngine(), { id } = e.open(pdf({ res: `${HELV}/XObject<</A 5 0 R>>`, content, more: [picture('AAA')] })), known = new Set("BT ET q Q cm Tf Tm Td Tj TJ TL Tc Tw Tz Tr Ts T* ' Do BDC EMC rg RG g G w re W n".split(' '));
+  const page = () => { const d = new Doc(e.save(id)); return toLatin1(d.data(d.get(d.dict(d.arr(d.dict(d.dict(d.root)!.get('Pages'))!.get('Kids'))[0])!.get('Contents')) as Stream)); };
+  const odd = () => page().replace(/\((?:\\.|[^\\)])*\)|<<[^>]*>>|<[^>]*>|\/[^\s/()<>[\]]*/g, ' ').split(/[\s[\]]+/).filter((w) => w && !/^[-+.\d]+$/.test(w) && !known.has(w));
+  expect(odd()).toEqual([]);
+  const n = e.content(id, 0).items.length;
+  expect(n).toBeGreaterThan(3);
+  for (let i = 0; i < n; i++) {
+    for (const f of [() => e.transform(id, 0, [i], [1, 0, 0, 1, 5, 0]), () => e.remove(id, 0, [i]), () => e.arrange(id, 0, [i], 'front'), () => e.arrange(id, 0, [(i + 1) % n], { before: i })]) { f(); expect(odd()).toEqual([]); e.undo(id); }
+  }
+});
+
+test('descriptions in a file go with what they describe', async () => {
+  const e = await makeEngine(), { id } = e.open(tagged());
+  e.transform(id, 0, [1], [1, 0, 0, 1, 50, 0]);
+  expect(held(e.save(id))).toMatch(/Ann at work[^]*Line two|Line two[^]*Ann at work/);
+  e.remove(id, 0, [1]);
+  expect(held(e.save(id))).not.toMatch(/Ann|AAA/);
+  expect(held(e.save(id))).toMatch(/Line one/);
+  e.undo(id);
+  expect(held(e.save(id))).toMatch(/About Ann/);
+  await type(e, id, 0, 'My ');
+  expect(held(e.save(id))).not.toMatch(/Line one/);
+  expect(held(e.save(id))).toMatch(/Whole file/);
+  expect(held(e.save(id))).toMatch(/Ann at work/);
+});
+
+test('descriptions are still found after something was moved', async () => {
+  const line = (n: number, y: number, t: string) => `/P <</MCID ${n}>> BDC BT /F 14 Tf 72 ${y} Td (${t}) Tj ET EMC`, words = (n: string, up: number, id: number) => `<</S/Span/P ${up} 0 R/Pg 3 0 R/K ${id}/ActualText(said ${n})>>`;
+  const file = pdf({
+    cat: '/Pages 2 0 R/StructTreeRoot 6 0 R', page: '/StructParents 0', res: `${HELV}/XObject<</A 5 0 R>>`,
+    content: `/Figure <</MCID 0>> BDC q 100 0 0 100 100 300 cm /A Do Q EMC ${line(1, 700, 'A line of text and')} ${line(2, 684, 'one that follows it')} ${line(3, 500, 'left')} ${line(4, 450, 'right')} 0 0 1 rg /P <</MCID 5>> BDC 300 100 50 50 re f EMC`,
+    more: [
+      picture('AAA'), '<</S/Document/Type/StructTreeRoot/K[7 0 R 8 0 R 9 0 R 10 0 R 13 0 R]/ParentTree<</Nums[0[7 0 R 8 0 R 9 0 R 11 0 R 12 0 R 13 0 R]]>>>>', '<</S/Figure/P 6 0 R/Pg 3 0 R/K 0/Alt(said picture)>>', words('first', 6, 1), words('second', 6, 2),
+      '<</S/Figure/P 6 0 R/K[11 0 R 12 0 R]/Alt(said chart)>>', words('left', 10, 3), words('right', 10, 4), words('box', 6, 5),
+    ],
+  });
+  const e = await makeEngine(), { id } = e.open(file), said = () => [...new Set(held(e.save(id)).match(/said \w+/g))].map((x) => x.slice(5)).sort().join(' ');
+  const at = (f: (x: ItemInfo) => boolean) => e.content(id, 0).items.findIndex(f), text = (t: string) => at((x) => x.kind === 'text' && x.chars!.join('').startsWith(t)), image = () => at((x) => x.kind === 'image');
+  expect(said()).toBe('box chart first left picture right second');
+  // In front of everything, and on a layer.
+  e.arrange(id, 0, [image()], 'front');
+  e.arrange(id, 0, [image()], 'back');
+  expect(said()).toMatch(/picture/);
+  e.remove(id, 0, [image()]);
+  expect(said()).toBe('box chart first left right second');
+  // A text made of two tagged lines is written as one.
+  e.transform(id, 0, [text('A line')], [1, 0, 0, 1, 5, 0]);
+  expect(said()).toMatch(/first.*second/);
+  e.remove(id, 0, [text('A line')]);
+  expect(said()).toBe('box chart left right');
+  // Things moved together stay apart, and what's put behind another isn't taken for a part of it.
+  e.transform(id, 0, [text('left'), text('right')], [1, 0, 0, 1, 5, 0]);
+  e.arrange(id, 0, [text('left')], { before: at((x) => x.kind === 'path') });
+  e.remove(id, 0, [text('left')]);
+  expect(said()).toBe('box chart right');
+  // The description of a whole goes with the last part.
+  e.remove(id, 0, [text('right')]);
+  expect(said()).toBe('box');
+});
+
+test('tags and bookmarks go with their page, and come back with it', async () => {
+  const e = await makeEngine(), { id } = e.open(tagged());
+  /** Titles of the bookmarks, read in both directions, and how many a list says it shows. */
+  const marks = (b: Uint8Array) => {
+    const d = new Doc(b), text = (r: Obj | undefined) => toLatin1((d.dict(r)!.get('Title') as PStr).b);
+    const level = (r: Obj | undefined): string => {
+      const o = d.dict(r)!, there: string[] = [], back: string[] = [];
+      for (let x = o.get('First'); x; x = d.dict(x)!.get('Next')) there.push(text(x) + (d.dict(x)!.has('First') ? level(x) : ''));
+      for (let x = o.get('Last'); x; x = d.dict(x)!.get('Prev')) back.unshift(text(x));
+      expect(back).toEqual(there.map((x) => x[0]));
+      return `(${there.join('')}:${d.num(o.get('Count'))})`;
+    };
+    return level(d.dict(d.root)!.get('Outlines'));
+  };
+  expect(marks(e.save(id))).toBe('(AB(C:1)D:4)');
+  const two = e.save(id, [1]);
+  expect(held(two)).toMatch(/Line two/);
+  expect(held(two)).not.toMatch(/Ann|Line one|First line|AAA/);
+  expect(marks(two)).toBe('(BD:2)');
+  // One that leads nowhere stays for the sake of those below it.
+  e.deletePages(id, [1]);
+  expect(held(e.save(id))).not.toMatch(/Line two|Second line/);
+  expect(marks(e.save(id))).toBe('(AB(C:1):3)');
+  e.undo(id);
+  expect(held(e.save(id))).toMatch(/Line two/);
+  expect(marks(e.save(id))).toBe('(AB(C:1)D:4)');
+});
+
+test('page labels stay with their pages', async () => {
+  const page = '<</Type/Page/Parent 5 0 R/MediaBox[0 0 612 792]>>';
+  const e = await makeEngine(), { id } = e.open(pdf({
+    cat: '/Pages 5 0 R/PageLabels<</Nums[0<</S/r>>2<</S/D/St 7/P(A-)>>]>>', content: '',
+    more: ['<</Type/Pages/Kids[3 0 R 6 0 R 7 0 R 8 0 R 9 0 R]/Count 5>>', page, page, page, page],
+  }));
+  /** The labels as another reader shows them. */
+  const labels = (b = e.save(id)) => {
+    const d = new Doc(b), l = d.arr(d.dict(d.dict(d.root)!.get('PageLabels'))!.get('Nums')), out: string[] = [];
+    for (let i = 0; i < d.num(d.dict(d.dict(d.root)!.get('Pages'))!.get('Count')); i++) {
+      let k = l.length - 2;
+      while (d.num(l[k]) > i) k -= 2;
+      const r = d.dict(l[k + 1])!, n = d.num(r.get('St'), 1) + i - d.num(l[k]);
+      out.push((r.has('P') ? toLatin1((r.get('P') as PStr).b) : '') + (d.name(r.get('S')) === 'r' ? ['', 'i', 'ii', 'iii', 'iv'][n] : n));
+    }
+    return out.join(' ');
+  };
+  expect(labels()).toBe('i ii A-7 A-8 A-9');
+  e.deletePages(id, [0]);
+  expect(labels()).toBe('i A-7 A-8 A-9');
+  e.undo(id);
+  expect(labels()).toBe('i ii A-7 A-8 A-9');
+  e.movePages(id, [0], 4);
+  expect(labels().split(' ').sort().join(' ')).toBe('A-7 A-8 A-9 i ii');
+  expect(labels()).toMatch(/^i A-7 .*ii/);
+  e.undo(id);
+  e.duplicatePages(id, [1]);
+  expect(labels()).toBe('i ii iii A-7 A-8 A-9');
+  expect(labels(e.save(id, [3, 4]))).toBe('A-7 A-8');
+});
+
+test('long words and dashes stay whole when a text is opened again', async () => {
+  const e = await makeEngine(), { id } = e.create(612, 792), s = 'See https://example.com/a/very/long/address/that/does/not/fit from 2010–2020–2030–2040 on';
+  await addText(e, id, 0, s, 100);
+  for (let i = 0; i < 3; i++) await type(e, id, 0, 'S', 1);
+  expect(words(e, id, 0)).toEqual([s]);
+});
+
+test('letter-spaced text keeps its spacing', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ res: HELV, content: 'BT /F 14 Tf 3 Tc 100 600 Td (ANNUAL REPORT) Tj ET' })), before = lines(e, id)[0].x1;
+  for (let i = 0; i < 2; i++) await type(e, id, 0, 'A', 1);
+  expect(words(e, id, 0)).toEqual(['ANNUAL REPORT']);
+  expect(lines(e, id)[0].x1).toBeCloseTo(before, 1);
+});
+
+test('kerning goes along with the text size', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ res: HELV, content: 'BT /F 40 Tf 100 600 Td [(A) 120 (V) 120 (A) -90 (l) -90 (l)] TJ ET' })), w = () => { const [l] = lines(e, id); return l.x1 - l.x0; }, before = w();
+  await e.formatBlocks(id, 0, [0], [{ t: 'fmt', a: 0, b: 1, patch: { size: 8 } }]);
+  expect(words(e, id, 0)).toEqual(['AVAll']);
+  expect(w()).toBeCloseTo(before / 5, 1);
+});
+
+test('several raised characters stay in their line', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ res: HELV, content: 'BT /F 12 Tf 100 600 Td (x) Tj /F 7 Tf 5 Ts (2) Tj /F 12 Tf 0 Ts ( + y) Tj /F 7 Tf 5 Ts (2) Tj /F 12 Tf 0 Ts ( = z) Tj ET' }));
+  for (const s of ['x2 + y2 = z', '!x2 + y2 = z', '!!x2 + y2 = z']) { expect(words(e, id, 0)).toEqual([s]); await type(e, id, 0, '!'); }
+});
+
+test('slightly tilted text stays in place when it is edited', async () => {
+  const e = await makeEngine();
+  const { id } = e.open(pdf({ res: HELV, content: 'BT /F 12 Tf 72 740 Td (Straight) Tj ET BT /F 12 Tf 0.999997 0.002443 -0.002443 0.999997 300 650 Tm (Tilted) Tj ET' })), before = e.render(id, 0, REG).data;
+  await type(e, id, 0, 'T', 1, 1);
+  expect(diff(before, e.render(id, 0, REG).data)).toBe(0);
+});
+
+test('centered and right-aligned lines stay in place when one of them is edited', async () => {
+  const e = await makeEngine();
+  // Two lines of 49.01 and 95.72 pt.
+  for (const [at, x] of [[0.5, 300], [1, 400]]) {
+    const { id } = e.open(pdf({ res: HELV, content: `BT /F 14 Tf 1 0 0 1 ${x - 49.014 * at} 700 Tm (Reports) Tj 1 0 0 1 ${x - 95.718 * at} 683 Tm (of the company) Tj ET` }));
+    const mid = () => lines(e, id).map((l) => l.x0 + (l.x1 - l.x0) * at);
+    for (let i = 0; i < 3; i++) await type(e, id, 7, '!');
+    expect(lines(e, id)).toHaveLength(2);
+    for (const v of mid()) expect(v).toBeCloseTo(x, 1);
+  }
+});
+
+test('the other words of a line keep their look when it is edited', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ res: HELV, content: 'BT /F 24 Tf 72 700 Td (Black ) Tj ET q 1 0 0 rg BT /F 24 Tf 141 700 Td (red ) Tj ET Q BT /F 24 Tf 181 700 Td (black) Tj ET' }));
+  const red = () => { const d = e.render(id, 0, REG).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 200 && d[i + 1] < 120) n++; return n; }, before = red();
+  await type(e, id, 0, '!');
+  expect(words(e, id, 0)).toEqual(['!Black red black']);
+  expect(Math.abs(red() - before)).toBeLessThan(20);
+});
+
+test('a soft mask stays put when what it covers is written again', async () => {
+  const e = await makeEngine();
+  // It shows only the first 60 points of the text.
+  const { id } = e.open(pdf({ res: `${HELV}/ExtGState<</M 5 0 R>>`, content: 'q 1 0 0 1 100 500 cm /M gs BT /F 24 Tf 0 0 Td (Masked words) Tj ET Q', more: ['<</Type/ExtGState/SMask<</S/Luminosity/G 6 0 R>>>>', stream('/Type/XObject/Subtype/Form/BBox[0 -10 60 40]/Group<</S/Transparency/CS/DeviceGray>>', '1 g 0 -10 60 40 re f')] }));
+  const before = e.render(id, 0, REG).data;
+  e.transform(id, 0, [0], [1, 0, 0, 1, 0, 0]);
+  expect(diff(before, e.render(id, 0, REG).data)).toBe(0);
+  await type(e, id, 12, '!');
+  expect(diff(before, e.render(id, 0, REG).data)).toBe(0);
+});
+
+test('a gradient fill goes along with its shape', async () => {
+  const e = await makeEngine();
+  const { id } = e.open(pdf({ res: '/Pattern<</P 5 0 R>>', content: '/Pattern cs /P scn 100 100 100 100 re f', more: ['<</Type/Pattern/PatternType 2/Shading<</ShadingType 2/ColorSpace/DeviceRGB/Coords[100 0 200 0]/Function<</FunctionType 2/Domain[0 1]/C0[1 0 0]/C1[0 0 1]/N 1>>/Extend[true true]>>>>'] }));
+  const near = (x: number, y: number, to: number[]) => px(e, id, 0, x, y).forEach((v, i) => expect(Math.abs(v - to[i])).toBeLessThan(6));
+  const [a, b] = [px(e, id, 0, 110, 150), px(e, id, 0, 190, 150)];
+  e.transform(id, 0, [0], [1, 0, 0, 1, 200, 0]);
+  near(310, 150, a); near(390, 150, b);
+  e.transform(id, 0, [0], turn(Math.PI / 2, 350, 150));
+  near(350, 110, a); near(350, 190, b);
+});
+
+test('objects stay on their layer when they are reordered', async () => {
+  const e = await makeEngine(), sq = (x: number) => `q ${x} 0 50 50 re f Q\n`;
+  const f = () => e.open(file(`${sq(0)}/OC /L BDC\n${sq(100)}${sq(200)}EMC\n${sq(300)}`, image, '/Properties<</L 6 0 R>>')).id;
+  const on = (id: number) => items(e, id, 0).map((i) => [i.box[0], i.oc]);
+  const a = f(), b = f();
+  e.arrange(a, 0, [3], 'backward');
+  expect(on(a)).toEqual([[0, 0], [100, 6], [300, 0], [200, 6]]);
+  e.arrange(b, 0, [1], 'front');
+  expect(on(b)).toEqual([[0, 0], [200, 6], [300, 0], [100, 6]]);
+});
+
+test('a copy can be pasted after its original is undone', async () => {
+  const e = await makeEngine(), { id } = e.create(612, 792), dot = (...c: number[]) => ({ w: 1, h: 1, rgb: Uint8Array.from(c) });
+  e.addImage(id, 0, dot(255, 0, 0), [100, 0, 0, 100, 100, 100]);
+  e.copy(id, 0, [0]);
+  e.undo(id);
+  e.addImage(id, 0, dot(0, 0, 255), [100, 0, 0, 100, 300, 300]);
+  e.paste(id, 0, [150, 150]);
+  expect(px(e, id, 0, 150, 150)).toEqual([255, 0, 0]);
+});
+
+test('pasting again steps on instead of covering the last copy', async () => {
+  const e = await makeEngine(), { id } = e.create(612, 792), at = (page: number) => items(e, id, page).map((i) => Math.round(i.box[0]));
+  e.insertBlank(id, 1, 612, 792);
+  e.addShape(id, 0, shape(100));
+  e.copy(id, 0, [0]);
+  for (const page of [0, 0, 1, 1]) e.paste(id, page);
+  const [x] = at(0);
+  expect([at(0), at(1)]).toEqual([[x, x + 12, x + 24], [x, x + 12]]);
+});
+
+test('text that is pasted or moved stays apart from the text it lands beside', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ res: HELV, content: 'BT /F 12 Tf 100 600 Td (First) Tj ET BT /F 12 Tf 100 500 Td (Second) Tj ET' }));
+  e.copy(id, 0, [0]);
+  expect(e.paste(id, 0).sel!.items).toEqual([2]);
+  e.transform(id, 0, [1], [1, 0, 0, 1, 0, 114.4]);
+  expect(words(e, id, 0)).toEqual(['First', 'Second', 'First']);
+});
+
+test('stamps turn with their picture and notes keep their shape', async () => {
+  const e = await makeEngine();
+  const { id } = e.open(pdf({ page: '/Annots[5 0 R]', more: ['<</Type/Annot/Subtype/Stamp/Rect[200 400 400 440]/F 4/AP<</N 6 0 R>>>>', stream('/Type/XObject/Subtype/Form/BBox[0 0 200 40]', '1 0 0 rg 0 0 100 40 re f 0 0 1 rg 100 0 100 40 re f')] }));
+  e.updateAnnots(id, 0, [e.content(id, 0).annots[0].id], { T: turn(Math.PI / 2, 300, 420) });
+  expect([px(e, id, 0, 300, 330), px(e, id, 0, 300, 510)]).toEqual([[255, 0, 0], [0, 0, 255]]);
+  const n = e.addAnnot(id, 0, { type: 'Text', geo: [[100, 100, 120, 120]], color: [1, 1, 0], fill: null, width: 1, alpha: 1 }).annot!;
+  e.updateAnnots(id, 0, [n], { T: turn(Math.PI / 2, 110, 110) });
+  e.content(id, 0).annots[1].box.forEach((v, i) => expect(v).toBeCloseTo([100, 100, 120, 120][i], 3));
+});
+
+test('marks from other programs keep their look', async () => {
+  const e = await makeEngine(), mark = (d: string) => `<</Type/Annot/F 4/C[1 0 0]${d}>>`;
+  const { id } = e.open(pdf({ page: '/Annots[5 0 R 6 0 R 7 0 R]', more: [
+    // An underline whose corners begin at the bottom, one whose corners go round, and a box with a cloud for an edge.
+    mark('/Subtype/Underline/Rect[100 680 200 720]/QuadPoints[100 680 200 680 100 720 200 720]'),
+    mark('/Subtype/Highlight/Rect[300 680 400 720]/QuadPoints[300 680 400 680 400 720 300 720]'),
+    mark('/Subtype/Square/Rect[100 300 200 400]/BE<</S/C/I 1>>/AP<</N 8 0 R>>'), stream('/Type/XObject/Subtype/Form/BBox[0 0 100 100]', '1 0 0 rg 40 40 20 20 re f')] }));
+  const [line, light, cloud] = e.content(id, 0).annots;
+  e.updateAnnots(id, 0, [line.id, light.id], { style: { color: [0, 0, 1] } });
+  expect(px(e, id, 0, 150, 684)[0]).toBeLessThan(200);
+  expect([px(e, id, 0, 310, 700), px(e, id, 0, 390, 700)]).toEqual([[0, 0, 255], [0, 0, 255]]);
+  expect(cloud.editable).toBe(false);
+  e.updateAnnots(id, 0, [cloud.id], { T: [1, 0, 0, 1, 50, 0] });
+  expect([px(e, id, 0, 200, 350), px(e, id, 0, 151, 350)]).toEqual([[255, 0, 0], [255, 255, 255]]);
+});
+
+test('objects on a hidden layer can’t be picked', async () => {
+  const e = await makeEngine();
+  const { id } = e.open(pdf({ content: '0 0 50 50 re f /OC /L BDC 0 0 50 50 re f EMC', res: '/Properties<</L 5 0 R>>', cat: '/OCProperties<</OCGs[5 0 R]/D<</OFF[5 0 R]>>>>', more: ['<</Type/OCG/Name(Hidden)>>'] }));
+  expect(items(e, id, 0).map((i) => i.hidden)).toEqual([false, true]);
+  e.toggleLayer(id, 5, true);
+  expect(items(e, id, 0).map((i) => i.hidden)).toEqual([false, false]);
+});
+
+test('a crop leaves pages alone that it misses', async () => {
+  const e = await makeEngine(), { id } = e.create(612, 792);
+  e.insertBlank(id, 1, 200, 200);
+  await addText(e, id, 0, 'Away');
+  e.addShape(id, 1, shape(100, { alpha: 1 }));
+  const small = () => e.render(id, 1, { scale: 1, x: 0, y: 0, w: 200, h: 200 }).data, before = small();
+  e.cropPages(id, [0, 1], [300, 300, 500, 500]);
+  expect(e.info(id).pages[0].box).toEqual([300, 300, 500, 500]);
+  expect(diff(before, small())).toBe(0);
+});
+
+test('typing on a blank line leaves the lines around it alone', async () => {
+  const e = await makeEngine(), { id } = e.create(612, 792);
+  await addText(e, id, 0, 'AAA\n\nBBB');
+  await type(e, id, 4, 'XXX');
+  expect(words(e, id, 0)).toEqual(['AAA\nXXX\nBBB']);
+  lines(e, id).forEach((l, i) => expect(l.y).toBeCloseTo(700 - 16.8 * i, 2));
+});
+
+test('lines of text stay in place when something is put behind one of them', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ res: HELV, content: "BT /F 20 Tf 60 TL 100 730 Td (One) ' (Two) ' (Three) ' ET 300 300 50 50 re f" }));
+  const at = () => items(e, id, 0).map((i) => (i.kind === 'text' ? i.m![5] : 'box'));
+  // To its own place, which changes nothing, and behind the second line.
+  e.arrange(id, 0, [1], { before: 1 });
+  expect(at()).toEqual([670, 610, 550, 'box']);
+  e.arrange(id, 0, [3], { before: 1 });
+  expect(at()).toEqual([670, 'box', 610, 550]);
+});
+
+test('stretched text keeps its line spacing when it is edited', async () => {
+  const e = await makeEngine(), { id } = e.create(612, 792);
+  await addText(e, id, 0, 'One\nTwo');
+  e.transform(id, 0, [0], [1, 0, 0, 2, 0, -700]);
+  await type(e, id, 3, '\nMore');
+  lines(e, id).forEach((l, i) => expect(l.y).toBeCloseTo(700 - 33.6 * i, 1));
+});
+
+test('a clip without a path hides nothing', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ content: 'W n 100 100 50 50 re f' }));
+  expect(items(e, id, 0).map((i) => [i.box, i.hidden])).toEqual([[[100, 100, 150, 150], false]]);
+});
+
+test('a page is found by its id wherever it has gone', async () => {
+  const e = await makeEngine(), { id } = e.create(612, 792);
+  e.insertBlank(id, 1, 612, 792);
+  e.addShape(id, 1, shape(100, { alpha: 1 }));
+  const pid = e.info(id).pages[1].id, before = e.render(id, 1, REG).data;
+  e.movePages(id, [1], 0);
+  expect(e.pageContent(id, pid).items).toHaveLength(1);
+  expect(diff(before, e.renderPage(id, pid, REG).data)).toBe(0);
+  e.deletePages(id, [0]);
+  expect(() => e.renderPage(id, pid, REG)).toThrow('cancelled');
+});
+
+test('letters added to a text in a font of ours are in the saved file', async () => {
+  const e = await makeEngine(), { id } = e.create(612, 792);
+  await addText(e, id, 0, 'Hello');
+  await type(e, id, 5, ' World');
+  const j = e.open(e.save(id)).id;
+  expect(diff(e.render(id, 0, REG).data, e.render(j, 0, REG).data)).toBe(0);
+});
+
+test('letters an embedded font has no shape for come from another one', async () => {
+  // Cut down the usual way: "Q" is empty, but has its width and its place in the character map.
+  const t = new Uint8Array(readFileSync('public/fonts/arimo-regular.ttf')), v = new DataView(t.buffer), g = new TTF(t).gid(81), at: Record<string, number> = {};
+  for (let i = 0; i < v.getUint16(4); i++) at[toLatin1(t.subarray(12 + i * 16, 16 + i * 16))] = v.getUint32(20 + i * 16);
+  if (v.getInt16(at.head + 50)) v.setUint32(at.loca + g * 4, v.getUint32(at.loca + g * 4 + 4)); else v.setUint16(at.loca + g * 2, v.getUint16(at.loca + g * 2 + 2));
+  const e = await makeEngine(), { id } = e.open(pdf({ res: '/Font<</F 5 0 R>>', content: 'BT /F 20 Tf 100 700 Td (Hello) Tj ET', more: [
+    `<</Type/Font/Subtype/TrueType/BaseFont/ABCDEF+Arimo/Encoding/WinAnsiEncoding/FirstChar 0/LastChar 255/Widths[${Array(256).fill(600).join(' ')}]/FontDescriptor 6 0 R>>`,
+    '<</Type/FontDescriptor/FontName/ABCDEF+Arimo/Flags 32/FontBBox[0 -200 1000 900]/ItalicAngle 0/Ascent 900/Descent -200/CapHeight 700/StemV 80/FontFile2 7 0 R>>', stream('', toLatin1(t))] }));
+  await e.textBegin(id, 0, 0, 1);
+  const subs: number[] = [];
+  for (const text of 'oQ') subs.push((await e.textOp({ t: 'ins', at: 5, del: 0, text })).subs);
+  expect(subs).toEqual([0, 1]);
+});
+
+test('a loaded font takes letters of every kind', async () => {
+  const e = await makeEngine(), b = new Uint8Array(readFileSync('public/fonts/tinos-bold.ttf')), { key, label } = e.addUserFont(b), { id } = e.create(612, 792);
+  expect(label).toBe('Tinos Bold');
+  await e.textBegin(id, 0, null, 1, { m: [1, 0, 0, 1, 72, 700], width: 0, style: { family: key, bold: false, italic: false, under: false, size: 14, rgb: [0, 0, 0], label } });
+  expect((await e.textOp({ t: 'ins', at: 0, del: 0, text: 'Café – ★ 5 €' })).subs).toBe(1);
+  e.textCommit();
+  const j = e.open(e.save(id)).id;
+  expect(words(e, j, 0).join('')).toContain('Café');
+  expect(diff(e.render(id, 0, REG).data, e.render(j, 0, REG).data)).toBe(0);
+  // Loading it again changes nothing, but another font by that name is one of its own.
+  const other = b.slice(); other[other.length - 1] ^= 1;
+  expect(e.addUserFont(b.slice()).key).toBe(key);
+  expect(e.addUserFont(other).key).not.toBe(key);
+});
+
+test('compressed data that lacks its end is read in full', () => {
+  for (const n of [5, 5000]) {
+    const s = '1 0 0 1 72 72 cm '.repeat(n), b = new Uint8Array(deflateSync(s, { finishFlush: constants.Z_SYNC_FLUSH }));
+    expect(toLatin1(decodeStream(new Stream(new Map([['Filter', new Name('FlateDecode')]]), b), (o) => o ?? null))).toBe(s);
+  }
+});
+
+/** Type a letter into the first text and take it out again. */
+const touch = async (e: Engine, id: number) => {
+  await e.textBegin(id, 0, items(e, id, 0).findIndex((i) => i.kind === 'text'), 1);
+  await e.textOp({ t: 'ins', at: 1, del: 0, text: 'x' });
+  await e.textOp({ t: 'ins', at: 1, del: 1, text: '' });
+  e.textCommit();
+};
+
+test('lines of text stay between the shapes they are drawn between', async () => {
+  const row = (y: number, s: string) => `0.8 0.9 1 rg 90 ${y - 6} 200 18 re f 0 g BT /F 12 Tf 100 ${y} Td (${s}) Tj ET\n`;
+  const e = await makeEngine(), { id } = e.open(pdf({ res: HELV, content: row(700, 'First row') + row(682, 'Second row') + row(664, 'Third row') })), before = e.render(id, 0, REG).data;
+  expect(words(e, id, 0).filter(Boolean)).toHaveLength(1);
+  e.transform(id, 0, [0, 1, 2, 3], [1, 0, 0, 1, 0, 0]);
+  expect(diff(before, e.render(id, 0, REG).data)).toBe(0);
+  await touch(e, id);
+  expect(diff(before, e.render(id, 0, REG).data)).toBe(0);
+});
+
+test('what an edit doesn’t reach stays where it was', async () => {
+  const e = await makeEngine();
+  for (const s of [
+    // Justified lines, broken earlier than necessary, as TeX does it
+    '5.3333 Tw (The rows of a table can wrap ) Tj T* 3.3333 Tw (to a new line before they have ) Tj T* 0 Tw (to, and stay that way.) Tj',
+    // The room after a bullet, a tab, and uneven distances between lines
+    '[(\\225) -800 (Point one: with) -1000 (a tab in it)] TJ 14 -14 Td (and another line that is below) Tj 0 -12.6 Td (and a third) Tj',
+    // Breaks where a line could have gone on
+    '(Phone numbers may be long, like +1) Tj T* (800-555-0199 for the help desk) Tj',
+    '(Down to a mere 12.5 degrees or) Tj T* (-0.19 in the coldest of winters) Tj',
+  ]) {
+    const { id } = e.open(pdf({ res: HELV.replace('Helvetica', 'Courier'), content: `BT /F 10 Tf 12 TL 100 700 Td ${s} ET` })), before = e.render(id, 0, REG).data;
+    expect(words(e, id, 0)).toHaveLength(1);
+    await touch(e, id);
+    expect(diff(before, e.render(id, 0, REG).data)).toBe(0);
+  }
+});
+
+test('changing several texts at once is one step to undo', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ res: HELV, content: [700, 500, 300].map((y) => `BT /F 20 Tf 72 ${y} Td (Some words) Tj ET\n`).join('') }));
+  const old = e.render(id, 0, REG).data, sizes = () => items(e, id, 0).map((i) => i.style!.size);
+  await e.formatBlocks(id, 0, [0, 1, 2], [{ t: 'fmt', a: 0, b: 1, patch: { size: 30 } }]);
+  const now = e.render(id, 0, REG).data;
+  expect(sizes()).toEqual([30, 30, 30]);
+  expect(e.undo(id).info.canUndo).toBe(false);
+  expect(diff(old, e.render(id, 0, REG).data)).toBe(0);
+  expect(e.redo(id).info.canRedo).toBe(false);
+  expect(diff(now, e.render(id, 0, REG).data)).toBe(0);
+  expect(diff(now, e.render(e.open(e.save(id)).id, 0, REG).data)).toBe(0);
+  // Something else after it is a step of its own.
+  e.remove(id, 0, [0]);
+  e.undo(id); e.undo(id);
+  expect(sizes()).toEqual([20, 20, 20]);
+});
+
+test('a heading is a text of its own', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ res: HELV.replace('<</F', '<</B<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>>/F'), content: `BT /B 12 Tf 15 TL 100 700 Td (1.2 On headings) Tj /F 12 Tf T* (They stand above a text.) Tj
+    /B 12 Tf 0 -100 Td (A bold start) Tj /F 12 Tf ( goes on) Tj T* (in the next line.) Tj ET` }));
+  expect(words(e, id, 0)).toEqual(['1.2 On headings', 'They stand above a text.', 'A bold start goes on in the next line.']);
+});
+
+test('new lines keep the distance of those in the same place', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ res: HELV, content: 'BT /F 12 Tf 100 700 Td (One point that is long enough to) Tj 0 -14 Td (wrap) Tj 0 -15.5 Td (Another) Tj 0 -15.5 Td (A third that is long enough to) Tj 0 -14 Td (wrap) Tj 0 -15.5 Td (The last) Tj ET' }));
+  const gaps = () => lines(e, id).map((l, i, a) => +((a[i - 1]?.y ?? l.y) - l.y).toFixed(2));
+  expect(gaps()).toEqual([0, 14, 15.5, 15.5, 14, 15.5]);
+  await type(e, id, 0, 'Some more words in here. ');
+  expect(gaps()).toEqual([0, 14, 14, 15.5, 15.5, 14, 15.5]);
+  await type(e, id, words(e, id, 0)[0]!.length, '\nReally');
+  expect(gaps()).toEqual([0, 14, 14, 15.5, 15.5, 14, 15.5, 15.5]);
+  // Words that started a paragraph and then get moved to its second line
+  await type(e, id, words(e, id, 0)[0]!.indexOf('A third'), 'And some more words in here. ');
+  expect(gaps()).toEqual([0, 14, 14, 15.5, 15.5, 14, 14, 15.5, 15.5]);
+});
+
+test('lines wrap at their width while typing, and go back to where they were', async () => {
+  const e = await makeEngine(), { id } = e.create(612, 792), now = () => { const o = items(e, id, 0)[0]; return o.lines!.map((l) => o.chars!.slice(l.s, l.e).join('')); };
+  await addText(e, id, 0, 'The rows of a table can wrap to a new line before they have to, and stay that way.', 160);
+  const was = now();
+  await type(e, id, 5, 'longer ones, ');
+  expect(now()).not.toEqual(was);
+  for (const l of lines(e, id)) expect(l.x1 - l.x0).toBeLessThan(165);
+  await type(e, id, 5, '', 13);
+  expect(now()).toEqual(was);
+});
+
+test('an object keeps its place in the stack when it changes layers', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ res: `${HELV}/Properties<</L 5 0 R>>`, cat: '/OCProperties<</OCGs[5 0 R]/D<<>>>>', content: '1 0.8 0 rg 90 690 200 30 re f 0 g BT /F 20 Tf 100 700 Td (Words on a box) Tj ET', more: ['<</Type/OCG/Name(Boxes)>>'] })), before = e.render(id, 0, REG).data;
+  e.moveToLayer(id, 0, [0], 5);
+  expect(items(e, id, 0).map((i) => [i.kind, i.oc])).toEqual([['path', 5], ['text', 0]]);
+  expect(diff(before, e.render(id, 0, REG).data)).toBe(0);
+});
+
+test('images and groups with a layer of their own are on it', async () => {
+  const e = await makeEngine(), f = () => e.open(pdf({ res: '/XObject<</G 5 0 R>>', cat: '/OCProperties<</OCGs[6 0 R]/D<</OFF[6 0 R]>>>>', content: '/G Do', more: [stream('/Type/XObject/Subtype/Form/BBox[0 0 612 792]/OC 6 0 R', '100 100 50 50 re f 200 100 50 50 re f'), '<</Type/OCG/Name(Marks)>>'] })).id;
+  const a = f(), b = f(), state = (id: number) => items(e, id, 0).map((i) => [i.oc, i.hidden]);
+  expect(state(a)).toEqual([[6, true]]);
+  e.ungroup(a, 0, 0);
+  expect(state(a)).toEqual([[6, true], [6, true]]);
+  e.moveToLayer(b, 0, [0], 0);
+  expect(state(b)).toEqual([[0, false]]);
 });

@@ -64,6 +64,8 @@ export const textStr = (s: string): PStr => {
 const CT = new Uint8Array(256);
 for (const c of [0, 9, 10, 12, 13, 32]) CT[c] = 1;
 for (const c of '()<>[]{}/%') CT[c.charCodeAt(0)] = 2;
+/** Whether a byte can be a part of a number, a name or an operator, so that it needs a space next to another one. */
+export const regular = (c: number) => !CT[c];
 const HEX = new Int8Array(256).fill(-1);
 for (let i = 0; i < 10; i++) HEX[48 + i] = i;
 for (let i = 0; i < 6; i++) HEX[65 + i] = HEX[97 + i] = 10 + i;
@@ -557,6 +559,14 @@ export class Doc {
   undo() { const v = this.versions[this.vi]; this.apply(v.prev); this.vi--; this.restore(); return v.tag; }
   redo() { const v = this.versions[++this.vi]; this.apply(v.next); this.restore(); return v.tag; }
 
+  /** Make a single undo step of all that came after version `vi`. */
+  join(vi: number) {
+    const all = this.versions.slice(vi + 1, this.vi + 1), last = all[all.length - 1];
+    if (all.length < 2) return;
+    this.versions.splice(vi + 1, all.length, { ...last, next: all.flatMap((v) => v.next), prev: all.reverse().flatMap((v) => v.prev) });
+    this.vi = vi + 1;
+  }
+
   /**
    * Write a clean, compact file containing only reachable objects, so deleted
    * content is really gone. `pages` lists page objects that are still in use;
@@ -572,11 +582,17 @@ export class Doc {
     const visit = (o: Obj | undefined, stack: Obj[]) => {
       if (o instanceof Ref) {
         if (ids.has(o.num) || !this.has(o.num) || isLostPage(o)) return;
+        const v = replace?.get(o.num) ?? this.load(o.num);
+        if (v === null) return; // the same as no object
         ids.set(o.num, order.length + 1);
         order.push(o.num);
-        stack.push(replace?.get(o.num) ?? this.load(o.num));
+        stack.push(v);
       } else if (Array.isArray(o)) for (const x of o) visit(x, stack);
-      else if (isDict(o)) for (const x of o.values()) visit(x, stack);
+      else if (isDict(o)) {
+        // Tags tell where an image, group or comment is, but don't keep it in the file once nothing shows it.
+        const tag = /^(MCR|OBJR)$/.test(this.name(o.get('Type')));
+        for (const [k, x] of o) if (!tag || !/^(Obj|Stm|StmOwn)$/.test(k)) visit(x, stack);
+      }
       else if (o instanceof Stream) for (const [k, x] of o.dict) if (k !== 'Length') visit(x, stack);
     };
     const stack: Obj[] = [];
