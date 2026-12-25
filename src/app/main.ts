@@ -34,7 +34,7 @@ const withPassword = async <T>(name: string, f: (pw: string) => Promise<T>): Pro
     }
   }
 };
-const newTab = (info: DocInfo, name: string, handle?: FileSystemFileHandle): Tab => ({ info, name, handle, zoom: 1, sx: 0, sy: 0, page: 0, content: new Map(), sel: noSel(), psel: new Set() });
+const newTab = (info: DocInfo, name: string, handle?: FileSystemFileHandle, pw?: string): Tab => ({ info, name, handle, pw, zoom: 1, sx: 0, sy: 0, page: 0, content: new Map(), sel: noSel(), psel: new Set() });
 const show = (t: Tab | null) => { endCrop(); app.cur = t; showTab(); emit('tabs', 'doc', 'sel', 'page', 'zoom', 'tool'); };
 const addTab = async (t: Tab) => {
   if (app.singleLines) t.info = await api.setSingleLines(t.info.id, true);
@@ -51,9 +51,10 @@ export const openFile = async (f: File, handle?: FileSystemFileHandle, recent = 
   await endText();
   toast(`Opening ${f.name}…`);
   try {
-    const info = await withPassword(f.name, async (pw) => api.open(new Uint8Array(await f.arrayBuffer()), pw));
+    let used = '';
+    const info = await withPassword(f.name, async (pw) => { const r = await api.open(new Uint8Array(await f.arrayBuffer()), pw); used = pw; return r; });
     if (!info) { toast('Not opened.'); return false; }
-    await addTab(newTab(info, f.name, handle));
+    await addTab(newTab(info, f.name, handle, used));
     if (recent) void remember(f.name, async () => new Uint8Array(await f.arrayBuffer()), f.size, handle);
     toast(info.signed ? 'This PDF is digitally signed. Saving changes will invalidate the signature.' : info.wasEncrypted ? 'Unlocked. The copy you save won’t be password protected.' : info.form ? 'This PDF is a form. Click a field to fill it in.' : `Opened ${f.name}`);
     return true;
@@ -423,13 +424,14 @@ on(['page', 'zoom', 'tabs', 'tool', 'doc'], drawStatus);
 
 $('#welcome').append(h('div', { class: 'wel' }, h('h1', null, 'Edit any PDF, right here in your browser'), h('p', null, 'Change text, move objects, swap images, draw, comment and rearrange pages. Files are opened on this computer and never uploaded.'),
   h('button', { type: 'button', class: 'zone', onclick: open }, icon('open'), h('b', null, 'Open a PDF'), h('span', null, 'or drop one anywhere on this window')), h('div', { class: 'alt' }, h('button', { type: 'button', class: 'b', onclick: newDoc }, 'New blank document'), h('button', { type: 'button', class: 'b', onclick: async () => { try { const r = await fetch('./sample.pdf'); if (!r.ok) throw new Error(); await openFile(new File([await r.blob()], 'Sample.pdf', { type: 'application/pdf' }), undefined, false); } catch { toast('The sample couldn’t be loaded.', 'error'); } } }, 'Try the sample')),
-  startKeep({ file: openFile, draft: async (b, d) => {
+  startKeep({ file: openFile, draft: async (b, d, pw) => {
     await endText();
     const { id } = await api.open(b);
     // Counts as changed until it is saved.
-    await addTab(newTab(await api.markSaved(id, -1), d.name, d.handle));
+    const t = newTab(await api.markSaved(id, -1), d.name, d.handle, pw);
+    await addTab(t);
     toast(`Recovered ${d.name}. Save it to keep the changes.`);
-    return true;
+    return t;
   } })));
 
 // ---- keyboard, clipboard and drag and drop

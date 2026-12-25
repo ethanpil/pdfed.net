@@ -1155,13 +1155,13 @@ test('a recovery copy has the text still being typed and leaves everything as it
   expect(e.draft(id)).toBeNull();
   e.remove(id, 0, [1]); e.undo(id);
   await e.textBegin(id, 0, 0, 1);
-  await e.textOp({ t: 'ins', a: 5, b: 5, s: ' there' });
-  const v = e.version(id), read = (b: Uint8Array) => e.content(e.open(b).id, 0).items.map((i) => i.label).join();
+  await e.textOp({ t: 'ins', at: 5, del: 0, text: ' there' });
+  const v = e.version(id), read = (b: Uint8Array) => e.content(e.open(b).id, 0).items.map((i) => i.chars?.join('')).join();
   expect(read(e.draft(id)!)).toContain('Hello there');
   expect(e.version(id)).toBe(v);
   expect(e.info(id)).toMatchObject({ canRedo: true, dirty: false });
   expect(read(e.save(id))).not.toContain('there');
-  await e.textOp({ t: 'ins', a: 11, b: 11, s: '!' });
+  await e.textOp({ t: 'ins', at: 11, del: 0, text: '!' });
   e.textCommit();
   expect(read(e.draft(id)!)).toContain('Hello there!');
   const n = e.open(e.draft(id)!).id;

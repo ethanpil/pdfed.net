@@ -1,13 +1,13 @@
 // What stays in this browser between visits: copies of unsaved work, and the files opened last.
 import { app, emit, on, store, type Tab } from './app';
-import { btn, dialog, h, icon, redraw, toast } from './dom';
+import { btn, dialog, field, h, icon, redraw, toast } from './dom';
 import { idleApi } from './rpc';
 import { text } from './view';
 
 type Entry = { id: string; name: string; time: number; size: number; handle?: FileSystemFileHandle };
-type Draft = Entry & { /** The window it is open in. */ win: string };
+type Draft = Entry & { /** The window it is open in. */ win: string; /** For files that had a password: what it takes to read the copy with it. */ lock?: { salt: Uint8Array; iv: Uint8Array } };
 type Stores = 'drafts' | 'recent' | 'files';
-type Open = { file: (f: File, handle?: FileSystemFileHandle) => Promise<boolean>; draft: (bytes: Uint8Array, d: Draft) => Promise<boolean> };
+type Open = { file: (f: File, handle?: FileSystemFileHandle) => Promise<boolean>; draft: (bytes: Uint8Array, d: Draft, pw?: string) => Promise<Tab> };
 const MOST = 10, COPY = 50e6, COPIES = 200e6;
 
 let db: Promise<IDBDatabase> | null = null;
@@ -31,6 +31,20 @@ export const keeping = () => store('remember') !== '0';
 const newId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
 
 // ---- unsaved work
+const keyOf = async (pw: string, salt: Uint8Array) => crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt: salt as BufferSource, iterations: 300000 }, await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']), { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+/** What had a password is only kept in a form that takes the same password to read. */
+const locked = async (b: Uint8Array, pw: string) => {
+  const lock = { salt: crypto.getRandomValues(new Uint8Array(16)), iv: crypto.getRandomValues(new Uint8Array(12)) };
+  return { lock, bytes: new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: lock.iv }, await keyOf(pw, lock.salt), b as BufferSource)) };
+};
+const unlocked = async (b: Uint8Array, d: Draft): Promise<{ bytes: Uint8Array; pw?: string } | null> => {
+  for (let again = false; d.lock; again = true) {
+    const r = await dialog('This PDF is locked', [h('p', null, again ? 'That password didn’t work. Try again.' : `Enter the password that ${d.name} was opened with.`), field('Password', h('input', { type: 'password', name: 'pw', autocomplete: 'off', required: true }))], 'Open'), { pw } = r?.data ?? {};
+    if (!pw) return null;
+    try { return { bytes: new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: d.lock.iv as BufferSource }, await keyOf(pw, d.lock.salt), b as BufferSource)), pw }; } catch { /* wrong password */ }
+  }
+  return { bytes: b };
+};
 const win = newId();
 // The browser lets go of this when the window is closed or crashes, so others can tell whose work was left behind.
 if (navigator.locks) void navigator.locks.request(`pdfed-${win}`, () => new Promise(() => {})).catch(() => {});
@@ -48,8 +62,9 @@ const keepOne = async (t: Tab) => {
   rest = Math.max(rest, performance.now() + (performance.now() - t0) * 15);
   if (!app.tabs.includes(t) || !keeping()) return;
   if (!bytes) { if (was && !t.info.dirty) await letGo(t); else kept.set(t, { id, info, st }); return; }
+  const x = t.pw ? await locked(bytes, t.pw) : { bytes, lock: undefined };
   kept.set(t, { id, info, st });
-  await put('drafts', { id, win, name: t.name, time: Date.now(), size: bytes.length, handle: t.handle } as Draft, bytes);
+  await put('drafts', { id, win, name: t.name, time: Date.now(), size: bytes.length, handle: t.handle, lock: x.lock } as Draft, x.bytes);
   // Saved or closed meanwhile
   if (!app.tabs.includes(t) || (!t.info.dirty && text?.t !== t) || !keeping()) { kept.delete(t); await drop('drafts', [id]); }
 };
@@ -104,12 +119,22 @@ export const remember = async (name: string, bytes: () => Promise<Uint8Array>, s
 let open: Open;
 const when = (t: number) => { const d = new Date(t), today = d.toDateString() === new Date().toDateString(); return d.toLocaleString([], today ? { hour: 'numeric', minute: '2-digit' } : { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }); };
 const act = (f: () => Promise<unknown>) => async (e: Event) => { const d = (e.currentTarget as Element).closest('dialog'); try { await f(); } catch (x) { toast((x as Error).message, 'error'); } d?.close(); void draw(); };
+/** Hands a copy to a window, if it may have it. */
+const claim = async (id: string, may: (d: Draft) => boolean, to: string) => {
+  let got = false;
+  await run(['drafts'], 'readwrite', (s) => { const o = s('drafts'), q = o.get(id) as IDBRequest<Draft | undefined>; q.onsuccess = () => { if (q.result && may(q.result)) { got = true; o.put({ ...q.result, win: to }); } }; });
+  return got;
+};
 const restore = async (d: Draft) => {
-  if ((await alive()).has(d.win)) throw new Error('This file is open in another window.');
-  const b = await bytesOf(d.id);
-  if (!b) { await drop('drafts', [d.id]); throw new Error('This copy is gone.'); }
-  // It stays in store until the opened file has a copy of its own.
-  if (await open.draft(b, d)) { const t = app.tabs[app.tabs.length - 1]; kept.set(t, { id: d.id, info: t.info, st: null }); await run(['drafts'], 'readwrite', (s) => { s('drafts').put({ ...d, win }); }); }
+  // Taken over first and in one step, so that it can't be opened twice.
+  const others = await alive(), own = await claim(d.id, (x) => !others.has(x.win), win);
+  if (!own) throw new Error('This file is already open, or its copy is gone.');
+  let t: Tab | null = null;
+  try {
+    const b = await bytesOf(d.id), x = b && (await unlocked(b, d));
+    if (!b) { await drop('drafts', [d.id]); throw new Error('This copy is gone.'); }
+    if (x) { t = await open.draft(x.bytes, d, x.pw); kept.set(t, { id: d.id, info: t.info, st: null }); }
+  } finally { if (!t) await claim(d.id, () => true, d.win); }
 };
 const reopen = async (e: Entry) => {
   if (!e.handle) { const b = await bytesOf(e.id); if (!b) { await drop('recent', [e.id]); throw new Error('This copy is gone.'); } await open.file(new File([b as BlobPart], e.name, { type: 'application/pdf' })); return; }
@@ -128,12 +153,16 @@ const recents = (l: Entry[], again: () => void) => [...l.map((e) => row(e, `Open
   h('p', { class: 'hint' }, l.some((e) => !e.handle) ? 'This list and copies of these files are kept in this browser only. ' : 'This list is kept in this browser only. ', h('button', { type: 'button', class: 'link', onclick: async () => { await drop('recent', l.map((e) => e.id)).catch(() => {}); again(); } }, 'Clear the list'))];
 
 const spot = h('div', { class: 'kept' });
-let turn = 0;
+let turn = 0, seen = '';
 const draw = async () => {
   const n = ++turn;
   let d: Draft[] = [], r: Entry[] = [];
   try { d = await left(); if (keeping()) r = (await all<Entry>('recent')).sort((a, b) => b.time - a.time); } catch { /* no storage, no lists */ }
   if (n !== turn) return d.length;
+  // The same list isn't drawn again, as someone may just be pressing on it.
+  const now = JSON.stringify([d, r].map((l) => l.map((e) => [e.id, e.name, e.time])));
+  if (now === seen) return d.length;
+  seen = now;
   redraw(spot, ...(d.length ? [h('h2', null, 'Recover unsaved work'), ...unsaved(d, draw)] : []), ...(r.length ? [h('h2', null, 'Recent files'), ...recents(r, draw)] : []));
   return d.length;
 };
@@ -166,4 +195,4 @@ export const startKeep = (o: Open) => {
   return spot;
 };
 /** After a file was written in full. */
-export const wasSaved = (t: Tab, blob: Blob) => { if (!t.info.dirty) void letGo(t).catch(() => {}); void remember(t.name, async () => new Uint8Array(await blob.arrayBuffer()), blob.size, t.handle); };
+export const wasSaved = (t: Tab, blob: Blob) => { if (!t.info.dirty) void letGo(t).catch(() => {}); if (!t.pw || t.handle) void remember(t.name, async () => new Uint8Array(await blob.arrayBuffer()), blob.size, t.handle); };

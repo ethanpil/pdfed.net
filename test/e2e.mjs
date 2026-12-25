@@ -513,6 +513,8 @@ await page.keyboard.press('x'); await idle(300); await page.mouse.dblclick(...(a
 await page.locator('[data-m=Page]').click(); await menu('as new PDF'); ok('extracting pages warns about marks too', await page.getByText('Redaction isn’t finished').waitFor({ timeout: 3000 }).then(() => true, () => false)); await page.getByRole('button', { name: 'Cancel' }).click();
 clean('redacting', errs); await page.context().close();
 };
+/** One page, encrypted with the password “open me”. */
+const LOCKED = 'JVBERi0xLjMKJeLjz9MKMSAwIG9iago8PAovUHJvZHVjZXIgPDllM2JiMjZhYjQ+Cj4+CmVuZG9iagoyIDAgb2JqCjw8Ci9UeXBlIC9QYWdlcwovQ291bnQgMQovS2lkcyBbIDQgMCBSIF0KPj4KZW5kb2JqCjMgMCBvYmoKPDwKL1R5cGUgL0NhdGFsb2cKL1BhZ2VzIDIgMCBSCj4+CmVuZG9iago0IDAgb2JqCjw8Ci9UeXBlIC9QYWdlCi9SZXNvdXJjZXMgPDwKL0ZvbnQgPDwKL0YgPDwKL1R5cGUgL0ZvbnQKL1N1YnR5cGUgL1R5cGUxCi9CYXNlRm9udCAvSGVsdmV0aWNhCj4+Cj4+Cj4+Ci9NZWRpYUJveCBbIDAuMCAwLjAgMzAwIDMwMCBdCi9QYXJlbnQgMiAwIFIKL0NvbnRlbnRzIDUgMCBSCj4+CmVuZG9iago1IDAgb2JqCjw8Ci9MZW5ndGggNDIKPj4Kc3RyZWFtCiUBRiQYDSvmOie50HjqklGyjPd0aCYWUyz8ykhWGD90RH0mw2smkKBlewplbmRzdHJlYW0KZW5kb2JqCjYgMCBvYmoKPDwKL1YgMgovUiAzCi9MZW5ndGggMTI4Ci9QIDQyOTQ5NjcyOTIKL0ZpbHRlciAvU3RhbmRhcmQKL08gPDNkMzZlNGVhYTg3NWRjNTAzZWEwMWY5YzE4OTFkZWEwOGFjNWY1ZWZmYmNkMzBjOThiYjQ1ZGJjOWExODQ3YjU+Ci9VIDwzYzVmYTAyNTAwZjFjZDZlZjNjZjE2OTEyYTQyZjk5MzI4YmY0ZTVlNGU3NThhNDE2NDAwNGU1NmZmZmEwMTA4Pgo+PgplbmRvYmoKeHJlZgowIDcKMDAwMDAwMDAwMCA2NTUzNSBmIAowMDAwMDAwMDE1IDAwMDAwIG4gCjAwMDAwMDAwNTkgMDAwMDAgbiAKMDAwMDAwMDExOCAwMDAwMCBuIAowMDAwMDAwMTY3IDAwMDAwIG4gCjAwMDAwMDAzNDcgMDAwMDAgbiAKMDAwMDAwMDQzOSAwMDAwMCBuIAp0cmFpbGVyCjw8Ci9TaXplIDcKL1Jvb3QgMyAwIFIKL0luZm8gMSAwIFIKL0lEIFsgPDY2MzkzOTY2MzUzNzM4Mzc2NjYzMzA2NDM4MzYzOTM4MzYzNTM1NjM2NTMzNjIzOTM4Mzc2NDM5MzczODM4Mzc+IDw2NjM5Mzk2NjM1MzczODM3NjY2MzMwNjQzODM2MzkzODM2MzUzNTYzNjUzMzYyMzkzODM3NjQzOTM3MzgzODM3PiBdCi9FbmNyeXB0IDYgMCBSCj4+CnN0YXJ0eHJlZgo2NTQKJSVFT0YK';
 const keeping = async () => {
 const { page, ctx, base, errs, idle, spot, open, listed, menu, snap } = await start();
 const kept = (p) => p.locator('#welcome .kept'), label = (p, n) => p.getByRole('button', { name: n });
@@ -539,6 +541,19 @@ await p2.locator('.tab button').last().click(); await p2.waitForTimeout(500);
 await p2.locator('[data-m="File"]').click(); await p2.getByRole('menuitem', { name: 'Remember files' }).click(); await p2.waitForTimeout(700);
 const counts = await p2.evaluate(() => new Promise((ok) => { const r = indexedDB.open('pdfed'); r.onsuccess = () => { const s = ['drafts', 'recent', 'files'], x = r.result.transaction(s), q = s.map((n) => x.objectStore(n).count()); x.oncomplete = () => { r.result.close(); ok(q.map((y) => y.result).join()); }; }; }));
 ok('turning it off forgets everything', counts === '0,0,0' && (await kept(p2).innerText()) === '', counts);
+
+// A locked file keeps its password, also in the copy.
+await p2.evaluate(() => { delete window.showOpenFilePicker; });
+await p2.locator('[data-m="File"]').click(); await p2.getByRole('menuitem', { name: 'Remember files' }).click(); await p2.waitForTimeout(400);
+const fc = p2.waitForEvent('filechooser'); await p2.getByRole('button', { name: 'Open', exact: true }).click(); await (await fc).setFiles({ name: 'locked.pdf', mimeType: 'application/pdf', buffer: Buffer.from(LOCKED, 'base64') });
+const pass = async (p, s) => { await p.locator('dialog input[type=password]').fill(s); await p.locator('dialog button[value=ok]').click(); await p.waitForTimeout(900); };
+await pass(p2, 'open me'); await p2.waitForSelector('.page canvas.base'); await p2.locator('[data-m="Page"]').click(); await p2.getByRole('menuitem', { name: 'Duplicate page' }).click(); await p2.waitForTimeout(3500);
+const p3 = await ctx.newPage(); await p2.close(); await p3.goto(base); await kept(p3).getByText('Recover unsaved work').waitFor({ timeout: 5000 }).catch(() => {});
+const plainText = await p3.evaluate(() => new Promise((ok) => { const r = indexedDB.open('pdfed'); r.onsuccess = () => { const x = r.result.transaction(['drafts', 'files']), d = x.objectStore('drafts').getAllKeys(); let f; d.onsuccess = () => { f = x.objectStore('files').get(d.result[0]); }; x.oncomplete = () => { r.result.close(); ok(new TextDecoder().decode(f.result.slice(0, 5))); }; }; }));
+ok('the copy of a locked file is not readable', plainText.length > 0 && !plainText.startsWith('%PDF'), plainText);
+const first = () => kept(p3).locator('.kf button').first(); await first().dblclick(); await p3.waitForTimeout(500);
+await pass(p3, 'wrong'); ok('it takes the right password', (await p3.locator('dialog').innerText()).includes('didn’t work')); await pass(p3, 'open me'); await p3.waitForTimeout(600);
+ok('and opens once, with the changes', (await p3.locator('.tab').count()) === 1 && (await p3.locator('.pg').count()) === 2, [await p3.locator('.tab').count(), await p3.locator('.pg').count()]);
 clean('keeping', errs);
 };
 const parts = { keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY?.split(',');
