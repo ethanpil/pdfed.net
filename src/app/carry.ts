@@ -32,6 +32,21 @@ const follow = (m: Held, x0: number, y0: number) => {
 /** Lets what is in this list be moved with a finger. */
 export const carry = (list: HTMLElement) => {
   let x0 = 0, y0 = 0;
+  const held = new WeakSet<HTMLElement>();
+  // What was picked up doesn't scroll the list.
+  const still = (e: TouchEvent) => { if (one?.up && e.cancelable) e.preventDefault(); };
+  const end = (e: TouchEvent) => {
+    const m = one;
+    if (!m?.up || m.list !== list) { drop(); return; }
+    if (e.cancelable) e.preventDefault();
+    quiet = e.timeStamp;
+    if (!m.moved) { drop(); m.el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: m.x, clientY: m.y })); return; }
+    follow(m, x0, y0); // the row below can be a new one by now
+    const { over } = m;
+    m.over = null;
+    if (over) tell('drop', over, m);
+    drop();
+  };
   list.addEventListener('pointerdown', (e) => {
     if (e.pointerType !== 'touch') return;
     if (one) { drop(); return; }
@@ -39,9 +54,12 @@ export const carry = (list: HTMLElement) => {
     if (!el) return;
     x0 = e.clientX; y0 = e.clientY;
     const m: Held = (one = { id: e.pointerId, el, list, x: x0, y: y0, timer: 0, up: false, moved: false, over: null, ghost: null, data: new DataTransfer(), roll: 0 });
+    // Lists can draw their rows again while they scroll, and touches go on arriving at the old one.
+    const on = e.target as HTMLElement;
+    if (!held.has(on)) { held.add(on); on.addEventListener('touchmove', still, { passive: false }); on.addEventListener('touchend', end, { passive: false }); on.addEventListener('touchcancel', drop); }
     m.timer = window.setTimeout(() => { m.up = true; el.classList.add('carried'); navigator.vibrate?.(12); }, HOLD);
   });
-  list.addEventListener('pointermove', (e) => {
+  window.addEventListener('pointermove', (e) => {
     const m = one;
     if (!m || m.id !== e.pointerId || m.list !== list) return;
     const far = Math.hypot(e.clientX - x0, e.clientY - y0) > 9;
@@ -60,20 +78,7 @@ export const carry = (list: HTMLElement) => {
     }
     follow(m, x0, y0);
   });
-  // What was picked up doesn't scroll the list.
-  list.addEventListener('touchmove', (e) => { if (one?.up && e.cancelable) e.preventDefault(); }, { passive: false });
-  list.addEventListener('touchend', (e) => {
-    const m = one;
-    if (!m?.up || m.list !== list) { drop(); return; }
-    if (e.cancelable) e.preventDefault();
-    quiet = e.timeStamp;
-    if (!m.moved) { drop(); m.el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: m.x, clientY: m.y })); return; }
-    const { over } = m;
-    m.over = null;
-    if (over) tell('drop', over, m);
-    drop();
-  });
-  for (const n of ['touchcancel', 'pointercancel']) list.addEventListener(n, () => drop());
+  window.addEventListener('pointercancel', (e) => { if (one?.list === list && one.id === e.pointerId) drop(); });
   // The browser's own ways, which would come in between.
   list.addEventListener('dragstart', (e) => { if (e.isTrusted && one) e.preventDefault(); }, true);
   list.addEventListener('contextmenu', (e) => { if (e.isTrusted && (one || e.timeStamp - quiet < 500)) { e.preventDefault(); e.stopPropagation(); } }, true);

@@ -285,7 +285,7 @@ input.ff::selection,textarea.ff::selection{background:#2f8cff55}
 .phone .pfoot{display:block;flex:none;background:var(--chrome);border-top:1px solid var(--line);padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 .phone .pfoot:empty{display:none}
 /* The way back has to be in sight. */
-.otool .pri{position:sticky;right:0;flex:none}
+.otool .pri{position:sticky;right:0;flex:none;box-shadow:12px 0 var(--panel),-8px 0 var(--panel)}
 .pbar,.prow,.ptrow{display:flex;min-width:0}
 .ptrow .prow{flex:1}
 .pout.side{display:none}
@@ -385,9 +385,12 @@ input.ff::selection,textarea.ff::selection{background:#2f8cff55}
 .touch:not(.phone) .menu:not(.low) button{min-height:42px;font-size:15px;padding:4px 16px;align-items:center}
 .touch:not(.phone) .menu:not(.low){max-height:calc(var(--vh) - 16px);overflow-y:auto}
 .touch:not(.phone) .pfoot:not(:empty){display:block;position:absolute;left:50%;bottom:14px;transform:translateX(-50%);z-index:7;max-width:calc(100% - 20px);background:var(--panel);border:1px solid var(--soft);border-radius:12px;box-shadow:var(--shadow);overflow:hidden}
+/* So that the end of the last page can be scrolled out from behind it. */
+.touch:not(.phone) .stage:has(>.pfoot:not(:empty)) .content{margin-bottom:74px}
 .touch:not(.phone) #toast{bottom:120px}
 @media (max-height:980px){
 .touch:not(.phone) .tools{display:grid;grid-template-columns:43px 43px;width:95px;align-content:start}
+.touch:not(.phone) .tools hr{grid-column:1/-1}
 }
 @media (max-width:900px){.touch .actions .opt{display:none}}
 .pad{height:clamp(90px,calc(var(--vh) - 330px),190px)}

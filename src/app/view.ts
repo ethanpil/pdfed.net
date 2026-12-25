@@ -743,13 +743,15 @@ const tell = (x: TextSess) => {
 };
 /** The caret as a line on the page, from the bottom up. */
 const caretLine = (st: TextState, i: number): [Pt, Pt] | null => { const l = st.lines[lineOf(st, i)]; if (!l) return null; const u = l.xs[Math.min(i - l.s, l.xs.length - 1)]; return [apply(st.m, u, l.v + l.desc), apply(st.m, u, l.v + l.asc)]; };
+/** How much of the view is behind the bar for what is selected, which lies on top of it on tablets. */
+const covered = () => { const f = document.querySelector<HTMLElement>('#stage>.pfoot'); return f?.childElementCount ? f.offsetHeight + 14 : 0; };
 /** Scrolls no further than it takes to see the caret. */
 export const keepCaret = () => {
   const x = text, l = x && caretLine(x.st, x.b);
   if (!x || !l) return;
   const { box, rot } = x.t.info.pages[x.page], b = toView(box, rot, [Math.min(l[0][0], l[1][0]), Math.min(l[0][1], l[1][1]), Math.max(l[0][0], l[1][0]), Math.max(l[0][1], l[1][1])]), room = 28;
   const go = (lo: number, hi: number, from: number, size: number) => (hi + room > from + size ? Math.min(lo - room, hi + room - size) : lo - room < from ? lo - room : from);
-  const y = go(tops[x.page] + b[1] * k(), tops[x.page] + b[3] * k(), scroll.scrollTop, scroll.clientHeight), z = go(left(x.page) + b[0] * k(), left(x.page) + b[2] * k(), scroll.scrollLeft, scroll.clientWidth);
+  const y = go(tops[x.page] + b[1] * k(), tops[x.page] + b[3] * k(), scroll.scrollTop, scroll.clientHeight - covered()), z = go(left(x.page) + b[0] * k(), left(x.page) + b[2] * k(), scroll.scrollLeft, scroll.clientWidth);
   if (y !== scroll.scrollTop) scroll.scrollTop = y;
   if (z !== scroll.scrollLeft) scroll.scrollLeft = z;
 };
@@ -1181,7 +1183,7 @@ export const reveal = (page: number, b: Box) => {
   const t = app.cur;
   if (!t) return;
   const { box, rot } = t.info.pages[page], v = toView(box, rot, b), y = tops[page] + v[1] * k(), y2 = tops[page] + v[3] * k(), x = left(page) + v[0] * k();
-  if (y < scroll.scrollTop || y2 > scroll.scrollTop + scroll.clientHeight) scroll.scrollTop = Math.max(0, y - scroll.clientHeight / 3);
+  if (y < scroll.scrollTop || y2 > scroll.scrollTop + scroll.clientHeight - covered()) scroll.scrollTop = Math.max(0, y - scroll.clientHeight / 3);
   if (x < scroll.scrollLeft || x > scroll.scrollLeft + scroll.clientWidth) scroll.scrollLeft = Math.max(0, x - 60);
   touch(page); update();
 };

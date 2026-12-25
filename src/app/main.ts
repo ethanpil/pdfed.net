@@ -110,7 +110,8 @@ const share = async () => {
   if (!(await checkMarks()) || app.cur !== t) return;
   try {
     const bytes = await edit(async () => null, true).then(() => api.save(t.info.id));
-    await navigator.share({ files: [new File([bytes as BlobPart], t.name, { type: 'application/pdf' })] });
+    // Browsers refuse names without an ending they know.
+    await navigator.share({ files: [new File([bytes as BlobPart], /\.pdf$/i.test(t.name) ? t.name : `${t.name}.pdf`, { type: 'application/pdf' })] });
   } catch (e) { const n = (e as Error).name; if (n !== 'AbortError') toast(n === 'NotAllowedError' ? 'That took too long for your browser. Please try again.' : `Couldn’t share: ${(e as Error).message}`, 'error'); }
 };
 /** Saves the selected image as a file of its own. */
