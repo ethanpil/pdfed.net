@@ -136,7 +136,11 @@ const arrange = (how: 'front' | 'back' | 'forward' | 'backward') => { const t = 
 const rot = (d: number) => { showSel(); if (sel()) rotateBy((-d * Math.PI) / 2); };
 const del = () => { const t = sel(); showSel(); if (t) void edit((d) => api.remove(d.info.id, t.sel.page, t.sel.items, t.sel.annots)); };
 let clipText = '';
-const copy = async () => { const t = app.cur; await busy(); if (!t?.sel.items.length) return false; clipText = (await api.copy(t.info.id, t.sel.page, t.sel.items)) || 'PDFed object'; try { await navigator.clipboard.writeText(clipText); } catch { /* internal clipboard still works */ } return true; };
+/** The browser didn't let us put what was copied on the clipboard, so what is there is older. Until something may have been copied elsewhere. */
+let stale = false;
+window.addEventListener('blur', () => { stale = false; });
+for (const n of ['copy', 'cut']) document.addEventListener(n, () => { if (typingNow()) stale = false; });
+const copy = async () => { const t = app.cur; await busy(); if (!t?.sel.items.length) return false; clipText = (await api.copy(t.info.id, t.sel.page, t.sel.items)) || 'PDFed object'; try { await navigator.clipboard.writeText(clipText); stale = false; } catch { stale = true; /* internal clipboard still works */ } return true; };
 /** Comments can't be copied, so cutting leaves them where they are. */
 const cut = async () => { const t = app.cur; showSel(); if (t && (await copy())) void edit((d) => api.remove(d.info.id, t.sel.page, t.sel.items, [])); };
 /** Onto the page in view, also when what was copied is still selected on another one. */
@@ -146,7 +150,7 @@ const clip = async (away: boolean) => {
   if (!text) return void (await (away ? cut() : copy()));
   const v = pickedText();
   if (!v) return;
-  try { await navigator.clipboard.writeText(v); } catch { return toast(`Your browser didn’t allow that. Press ${C}${away ? 'X' : 'C'} instead.`, 'error'); }
+  try { await navigator.clipboard.writeText(v); stale = false; } catch { return toast(`Your browser didn’t allow that. Press ${C}${away ? 'X' : 'C'} instead.`, 'error'); }
   if (away && pickedText() === v) await insert('');
 };
 const erase = () => { if (text) { if (pickedText()) void insert(''); } else del(); };
@@ -154,13 +158,16 @@ const erase = () => { if (text) { if (pickedText()) void insert(''); } else del(
 const put = (f: File | undefined, s: string) => {
   const t = app.cur;
   if (!t) return;
-  if (text) { if (s) void insert(s); }
+  if (text) { if (s) void insert(s); else toast('There is no text to paste.'); }
+  else if (stale) paste();
   else if (f) void placeImage(f);
   else if (clipText && (!s || s === clipText)) paste();
   else if (s) { setTool('text'); void beginText(t.page, null, null, textSpot(t, t.page)).then(() => insert(s)); }
 };
 /** Paste from a button. Browsers may ask first, or refuse. */
 const pasteAny = async () => {
+  if (stale && !text) return paste();
+  const t = app.cur;
   let f: File | undefined, s = '';
   try {
     for (const i of await navigator.clipboard.read()) {
@@ -169,6 +176,7 @@ const pasteAny = async () => {
       if (i.types.includes('text/plain')) s ||= (await (await i.getType('text/plain')).text()).replace(/\r\n/g, '\n');
     }
   } catch { if (text || !clipText) return toast(`Your browser didn’t allow that. Press ${C}V to paste.`, 'error'); }
+  if (app.cur !== t) return; // it was meant for the file in view back then
   if (f || s || clipText) put(f, s); else toast('Nothing to paste.');
 };
 const selectAll = async () => { const t = app.cur; if (!t) return; await endText(); if (app.tool !== 'select') setTool('select'); const c = await settled(t, () => t.page); if (c) { t.sel = { page: t.page, items: c.items.flatMap((o, i) => (o.hidden ? [] : [i])), annots: c.annots.map((a) => a.id) }; emit('sel'); } };

@@ -393,6 +393,10 @@ await page.keyboard.press('Control+a'); await bar('Cut').click(); await idle(500
 ok('works on words while editing text', (await listed()).join() === 'Now Cut these words!', await listed());
 await page.locator('[data-m="View"]').click(); await menu('Toolbar'); ok('the toolbar can be hidden', !(await page.locator('#actions').isVisible())); await page.locator('[data-m="View"]').click(); await menu('Toolbar');
 await page.setViewportSize({ width: 760, height: 700 }); await idle(400); await snap('18-narrow'); ok('the page doesn’t scroll sideways in a small window', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+// A browser that keeps its clipboard to itself, as Safari can
+await page.setViewportSize({ width: 1360, height: 860 }); await open(words('One line', 500)); await page.evaluate(async () => { await navigator.clipboard.writeText('old'); navigator.clipboard.writeText = () => Promise.reject(new Error('no')); });
+await page.locator('#panel .ob').first().click(); await idle(); await bar('Copy').click(); await idle(400); await bar('Paste').click(); await idle(800);
+ok('pastes what was copied last when the clipboard is closed', (await listed()).join() === 'One line,One line', await listed());
 clean('toolbar', errs); await ctx.browser().close();
 };
 await Promise.all([toolbar(), text(), images(), shapes(), saving(), pages(), across(), panel(), late()].map((p) => p.catch((e) => ok('ran to the end', false, e.stack))));
