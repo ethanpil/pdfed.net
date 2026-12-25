@@ -162,8 +162,9 @@ toolPanels.sign = () => [
 on(['tool'], () => { if (app.tool !== 'sign') hover = null; else { room = cur?.k === 'type' && cur.f === 'arimo' ? [120, 16] : [150, 60]; if (!cur || !(sigs.includes(cur) || (cur.k === 'type' && cur.f === 'arimo'))) cur = sigs[0] ?? null; } });
 /** The signature that was put in a form's box for it, which isn't what the box itself looks like. */
 export const signedIn = (c: PageContent, b: Box): number | null => {
-  // Letters with long tails stick out a little.
-  const m = 3 + (b[3] - b[1]) / 4, i = c.items.findIndex((o) => !o.hidden && o.box[0] > b[0] - m && o.box[1] > b[1] - m && o.box[2] < b[2] + m && o.box[3] < b[3] + m && (o.kind === 'image' || (o.kind === 'path' && !!o.stroke && !o.fill && /C/i.test(o.d ?? '')) || (o.kind === 'text' && HANDS.some(([, l]) => (o.style?.label ?? '').replace(/^[A-Z]{6}\+/, '').startsWith(l.replace(/ /g, ''))))));
+  const area = (x: Box) => Math.max(0, x[2] - x[0]) * Math.max(0, x[3] - x[1]);
+  // Also when it was made larger since, or moved a little.
+  const i = c.items.findIndex((o) => !o.hidden && area([Math.max(o.box[0], b[0]), Math.max(o.box[1], b[1]), Math.min(o.box[2], b[2]), Math.min(o.box[3], b[3])]) > 0.3 * Math.min(area(o.box), area(b)) && (o.kind === 'image' || (o.kind === 'path' && !!o.stroke && !o.fill && /C/i.test(o.d ?? '')) || (o.kind === 'text' && HANDS.some(([, l]) => (o.style?.label ?? '').replace(/^[A-Z]{6}\+/, '').startsWith(l.replace(/ /g, ''))))));
   return i < 0 ? null : i;
 };
 /** Signs in the box that a form has for it. */
