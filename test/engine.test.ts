@@ -57,7 +57,7 @@ test('a page that reuses an undone page’s number keeps its content', async () 
   e.insertBlank(id, 1, 612, 792);
   expect(items(e, id, 1)).toHaveLength(0);
   e.undo(id);
-  e.duplicatePages(id, [0]);
+  await e.duplicatePages(id, [0]);
   e.addShape(id, 1, shape(200));
   expect(items(e, id, 1)).toHaveLength(2);
 });
@@ -129,8 +129,8 @@ test('form fields are drawn, and keep their look on copied pages', async () => {
   const look = '0 0 1 rg 0 0 100 100 re f';
   const f = () => pdf({ page: '/Annots[5 0 R]', cat: '/AcroForm<</Fields[5 0 R]>>', more: ['<</Type/Annot/Subtype/Widget/FT/Tx/T(a)/V(x)/F 4/P 3 0 R/Rect[100 100 200 200]/AP<</N 6 0 R>>>>', `<</Type/XObject/Subtype/Form/BBox[0 0 100 100]/Length ${look.length}>>\nstream\n${look}\nendstream`] });
   const e = await makeEngine(), a = e.open(f()).id, b = e.create(612, 792).id;
-  e.duplicatePages(a, [0]);
-  e.insertFile(b, 1, f());
+  await e.duplicatePages(a, [0]);
+  await e.insertFile(b, 1, f());
   for (const [id, page] of [[a, 0], [a, 1], [b, 1]]) expect(px(e, id, page, 150, 150)).toEqual([0, 0, 255]);
   const bg = e.lift(a, 0, [], [], REG, null).bg.data;
   expect([...bg.slice((642 * 612 + 150) * 4, (642 * 612 + 150) * 4 + 3)]).toEqual([0, 0, 255]);
@@ -143,8 +143,8 @@ test('a form field on a hidden layer stays hidden on copied pages', async () => 
   const look = '0 0 1 rg 0 0 100 100 re f';
   const f = () => pdf({ page: '/Annots[5 0 R]', cat: '/AcroForm<</Fields[5 0 R]>>/OCProperties<</OCGs[7 0 R]/D<</OFF[7 0 R]>>>>', more: ['<</Type/Annot/Subtype/Widget/OC 7 0 R/FT/Tx/T(a)/F 4/P 3 0 R/Rect[100 100 200 200]/AP<</N 6 0 R>>>>', `<</Type/XObject/Subtype/Form/BBox[0 0 100 100]/Length ${look.length}>>\nstream\n${look}\nendstream`, '<</Type/OCG/Name(H)>>'] });
   const e = await makeEngine(), a = e.open(f()).id, b = e.create(612, 792).id;
-  e.duplicatePages(a, [0]);
-  const r = e.insertFile(b, 1, f());
+  await e.duplicatePages(a, [0]);
+  const r = await e.insertFile(b, 1, f());
   expect([px(e, a, 1, 150, 150), px(e, b, 1, 150, 150)]).toEqual([[255, 255, 255], [255, 255, 255]]);
   e.toggleLayer(b, r.info.layers[0].id, true);
   expect(px(e, b, 1, 150, 150)).toEqual([0, 0, 255]);
@@ -152,7 +152,7 @@ test('a form field on a hidden layer stays hidden on copied pages', async () => 
 
 test('hidden layers stay hidden and listed when pages are inserted', async () => {
   const f = pdf({ content: '/OC /L BDC 1 0 0 rg 100 100 100 100 re f EMC', res: '/Properties<</L 5 0 R>>', cat: '/OCProperties<</OCGs[5 0 R 6 0 R]/D<</OFF[5 0 R]>>>>', more: ['<</Type/OCG/Name(Hid)>>', '<</Type/OCG/Name(Unused)>>'] });
-  const e = await makeEngine(), { id } = e.create(612, 792), r = e.insertFile(id, 1, f);
+  const e = await makeEngine(), { id } = e.create(612, 792), r = await e.insertFile(id, 1, f);
   expect(px(e, id, 1, 150, 150)).toEqual([255, 255, 255]);
   expect(r.info.layers.map((l) => [l.name, l.on])).toEqual([['Hid', false]]);
   e.toggleLayer(id, r.info.layers[0].id, true);
@@ -184,7 +184,7 @@ test('form fields land in place on copies of pages with unbalanced state', async
   const e = await makeEngine();
   for (const content of ['q 2 0 0 2 0 0 cm', 'Q 2 0 0 2 0 0 cm 0 0 1 1 re f']) {
     const { id } = e.open(pdf({ content, page: '/Annots[5 0 R]', cat: '/AcroForm<</Fields[5 0 R]>>', more: ['<</Type/Annot/Subtype/Widget/FT/Tx/T(a)/F 4/P 3 0 R/Rect[100 100 200 200]/AP<</N 6 0 R>>>>', `<</Type/XObject/Subtype/Form/BBox[0 0 100 100]/Length ${look.length}>>\nstream\n${look}\nendstream`] }));
-    e.duplicatePages(id, [0]);
+    await e.duplicatePages(id, [0]);
     expect(px(e, id, 1, 150, 150)).toEqual([0, 0, 255]);
     expect(px(e, id, 1, 300, 300)).toEqual([255, 255, 255]);
   }
@@ -323,7 +323,7 @@ test('what was deleted or replaced is not in the saved file', async () => {
   expect(held(e.save(a))).toContain('BBB');
   // Pages share what they draw for as long as one of them does.
   const b = f();
-  e.duplicatePages(b, [0]);
+  await e.duplicatePages(b, [0]);
   e.remove(b, 0, [0]);
   expect(held(e.save(b))).toContain('AAA');
   expect(held(e.save(b, [0]))).not.toContain('AAA');
@@ -490,7 +490,7 @@ test('page labels stay with their pages', async () => {
   expect(labels().split(' ').sort().join(' ')).toBe('A-7 A-8 A-9 i ii');
   expect(labels()).toMatch(/^i A-7 .*ii/);
   e.undo(id);
-  e.duplicatePages(id, [1]);
+  await e.duplicatePages(id, [1]);
   expect(labels()).toBe('i ii iii A-7 A-8 A-9');
   expect(labels(e.save(id, [3, 4]))).toBe('A-7 A-8');
 });
@@ -884,7 +884,7 @@ test('single objects can be hidden and shown, also after saving', async () => {
   expect(e.find(id, 0, { text: 'words' })).toEqual([]);
   const only = e.open(pdf({ ...layered, content: '0 0 1 rg 300 300 50 50 re f' })).id;
   expect(diff(e.render(id, 0, REG).data, e.render(only, 0, REG).data)).toBe(0);
-  const j = e.open(e.save(id)).id, d = e.duplicatePages(j, [0]).info.id;
+  const j = e.open(e.save(id)).id, d = (await e.duplicatePages(j, [0])).info.id;
   expect(state(j)).toEqual(state(id));
   // Changing its layer or place doesn't bring an object back.
   e.moveToLayer(j, 0, [1], 0); e.arrange(j, 0, [0], 'front');
@@ -912,7 +912,7 @@ test('hidden objects stay hidden in another document', async () => {
   e.addShape(a, 0, shape(100)); e.addShape(a, 0, shape(300));
   e.setHidden(a, 0, [0], true, []);
   e.addShape(b, 0, shape(200)); e.setHidden(b, 0, [0], true, []);
-  const r = e.insertFile(b, 1, e.save(a));
+  const r = await e.insertFile(b, 1, e.save(a));
   expect(r.info.layers).toEqual([]);
   expect(items(e, b, 1).map((i) => i.off)).toEqual([true, false]);
   expect(diff(e.render(b, 1, REG).data, e.render(a, 0, REG).data)).toBe(0);
@@ -924,7 +924,7 @@ test('hidden objects stay hidden in another document', async () => {
 test('text can be read across pages, table rows and groups', async () => {
   const e = await makeEngine(), F = '/Font<</F <</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>';
   const { id } = e.open(file('BT /F 10 Tf 50 700 Td (Apples) Tj ET BT /F 10 Tf 300 700 Td (12) Tj ET q 1 0 0 1 50 400 cm /X Do Q', form('BT /F 12 Tf 10 10 Td (Inside a group) Tj ET'), F));
-  e.duplicatePages(id, [0]);
+  await e.duplicatePages(id, [0]);
   const [p, q] = e.info(id).pages.map((x) => x.id), { blocks } = e.read(id, p);
   expect(blocks.map((b) => b.chars.join(''))).toEqual(['Apples', '12', 'Inside a group']);
   // Where it is drawn, not where the group's own axes start.
@@ -1315,7 +1315,7 @@ test('a group doesn’t hide, cut off or lose track of what is in it', async () 
 
 test('headers, footers, watermarks and Bates numbers go on and come off again', async () => {
   const e = await makeEngine(), { id } = e.open(pdf({ content: '1 0 0 rg 300 300 50 50 re f' })), R = { scale: 1, x: 0, y: 0, w: 612, h: 792 }, clean = e.render(id, 0, R).data;
-  e.duplicatePages(id, [0]); e.duplicatePages(id, [0]);
+  await e.duplicatePages(id, [0]); await e.duplicatePages(id, [0]);
   const texts = (d: number, p: number) => e.content(d, p).items.filter((i) => i.kind === 'text').map((i) => i.chars!.join(''));
   const v = e.version(id), f = { family: 'arimo', size: 10, rgb: [0, 0, 0] as [number, number, number], alpha: 1, margin: 28 };
   await e.stamp(id, [1, 2], [{ kind: 'Footer', x: 2, text: 'ABC{page:6}', ...f }, { kind: 'Header', x: 0, text: 'Page {page} of {pages}', ...f }], 7, true);
@@ -1357,7 +1357,7 @@ test('stamps sit upright on turned pages, and images go behind', async () => {
 
 test('page numbers follow the pages of the file', async () => {
   const e = await makeEngine(), { id } = e.open(pdf({}));
-  e.duplicatePages(id, [0]); e.duplicatePages(id, [0]);
+  await e.duplicatePages(id, [0]); await e.duplicatePages(id, [0]);
   await e.stamp(id, [0, 2], [{ kind: 'Footer', x: 1, text: '{page} / {pages}', family: 'arimo', size: 10, rgb: [0, 0, 0], alpha: 1, margin: 28 }]);
   expect([0, 1, 2].map((p) => e.content(id, p).items.map((i) => i.chars!.join('')).join())).toEqual(['1 / 3', '', '3 / 3']);
 });
@@ -1376,7 +1376,7 @@ test('a smaller copy keeps only the pixels that show', async () => {
   expect(ims.map((x) => [d.num(x.dict.get('Width')), d.num(x.dict.get('Height'))])).toEqual([[625, 417], [625, 417]]);
   expect(diff(before, e.render(n, 0, REG).data)).toBeLessThan(0.001);
   // It is shown once more, and larger, so it needs all it has.
-  e.duplicatePages(id, [0]); e.transform(id, 1, [1], [2, 0, 0, 2, -200, -500]);
+  await e.duplicatePages(id, [0]); e.transform(id, 1, [1], [2, 0, 0, 2, -200, -500]);
   const b = await run({ ppi: 220, quality: 0.75, print: false });
   expect(b.bytes.length).toBe(b.was);
   e.shrinkStart(id, { ppi: 72, quality: 0.5, print: false }); e.rotatePages(id, [0], 90);
@@ -1406,6 +1406,37 @@ test('a smaller copy never makes a picture larger, and keeps sharp masks', async
 
 const free = (o: Partial<Free> = {}): Free => ({ family: 'arimo', bold: false, italic: false, size: 12, ink: [0, 0, 1], align: 0, m: [1, 0, 0, 1, 100, 700], w: 150, h: 20, tip: null, ...o });
 const boxy = (o: Partial<Free> = {}) => ({ type: 'FreeText' as const, geo: [], color: [1, 0, 0] as [number, number, number], fill: [1, 1, 0.8] as [number, number, number], width: 1, alpha: 1, author: 'Me', free: free(o) });
+test('forms that ask to be drawn again keep what they hold when copied or flattened', async () => {
+  const e = await makeEngine(), str = (d: string, b: string) => `<<${d}/Length ${b.length}>>\nstream\n${b}\nendstream`;
+  const mk = () => pdf({ cat: '/AcroForm<</NeedAppearances true/DA(/Helv 12 Tf 0 g)/Fields[5 0 R 6 0 R 7 0 R]>>', page: '/Annots[5 0 R 6 0 R 7 0 R]', more: ['<</Type/Annot/Subtype/Widget/FT/Tx/T(a)/V(New words)/Rect[100 700 300 720]/AP<</N 8 0 R>>>>', '<</Type/Annot/Subtype/Widget/FT/Tx/T(b)/V(No look yet)/Rect[100 650 300 670]/AP<<>>>>', '<</Type/Annot/Subtype/Widget/FT/Btn/T(c)/V/Yes/Rect[100 600 120 620]/AP<</N<</Yes 9 0 R/Off 10 0 R>>>>>>', str('/Type/XObject/Subtype/Form/BBox[0 0 200 20]', '/Tx BMC EMC'), str('/Type/XObject/Subtype/Form/BBox[0 0 20 20]', '0 0 20 20 re f'), str('/Type/XObject/Subtype/Form/BBox[0 0 20 20]', '')] });
+  const read = (id: number, p: number) => { const all: string[] = []; for (let n = 0; n < 9; n++) { const i = e.content(id, p).items.findIndex((x) => x.kind === 'form'); if (i < 0) break; try { e.ungroup(id, p, i); } catch { e.remove(id, p, [i]); } } for (const i of e.content(id, p).items) all.push(i.kind === 'text' ? i.chars!.join('') : i.kind); return all.join('|'); };
+  const a = e.open(mk()).id;
+  await e.duplicatePages(a, [0]);
+  expect(read(a, 1)).toMatch(/New words.*No look yet.*path/);
+  const b = e.create(612, 792).id;
+  await e.insertFile(b, 1, mk());
+  expect(read(b, 1)).toMatch(/New words.*No look yet.*path/);
+  const c = e.open(mk()).id;
+  await e.flattenForm(c);
+  expect(read(c, 0)).toMatch(/New words.*No look yet.*path/);
+});
+test('fields that show in several places are written in each of their fonts', async () => {
+  const got: string[] = [], e = await makeEngine((k) => { got.push(k); return true; });
+  const { id, pages } = e.open(pdf({ cat: '/AcroForm<</Fields[5 0 R 8 0 R]>>', page: '/Annots[6 0 R 7 0 R 8 0 R]', more: ['<</FT/Tx/T(a)/Kids[6 0 R 7 0 R]>>', '<</Type/Annot/Subtype/Widget/Parent 5 0 R/DA(/Helv 12 Tf)/Rect[100 700 300 720]>>', '<</Type/Annot/Subtype/Widget/Parent 5 0 R/DA(/Courier 12 Tf)/Rect[100 650 300 670]>>', '<</Type/Annot/Subtype/Widget/FT/Tx/T(a)/DA(/Times 12 Tf)/Rect[100 600 300 620]>>'] }));
+  await e.fillField(id, 6, 'Same');
+  expect(e.fields(id, pages[0].id).fields.map((f) => f.value)).toEqual(['Same', 'Same', 'Same']);
+  expect(['arimo-regular', 'cousine-regular', 'tinos-regular'].every((k) => got.includes(k))).toBe(true);
+});
+test('numbers in forms are read the way the field writes them', async () => {
+  const e = await makeEngine(), show = async (sep: number, v: string) => {
+    const { id } = e.open(pdf({ cat: '/AcroForm<</Fields[5 0 R]>>', page: '/Annots[5 0 R]', more: [`<</Type/Annot/Subtype/Widget/FT/Tx/T(n)/DA(/Helv 12 Tf)/Rect[100 700 300 720]/AA<</F<</S/JavaScript/JS(AFNumber_Format\\(2, ${sep}, 0, 0, "", true\\);)>>>>>>`] }));
+    await e.fillField(id, 5, v); await e.flattenForm(id); e.ungroup(id, 0, 0);
+    return e.content(id, 0).items.map((i) => i.chars?.join('') ?? '').join('');
+  };
+  expect(await Promise.all(['12.500', '12.5', '12,5', '1.234,5', 'N/A'].map((v) => show(2, v)))).toEqual(['12.500,00', '12,50', '12,50', '1.234,50', 'N/A']);
+  expect(await Promise.all(['12,500', '12.500', '(1,234.50)', '-3', '12,50'].map((v) => show(0, v)))).toEqual(['12,500.00', '12.50', '-1,234.50', '-3.00', '12.50']);
+});
+
 test('text boxes grow with their text and keep what they are', async () => {
   const e = await makeEngine(), { id } = e.open(pdf({}));
   const n = (await e.addAnnot(id, 0, { ...boxy(), text: 'A comment that is long enough to need more than a single line of text' })).annot!, get = (d = id) => e.content(d, 0).annots[0];

@@ -9,7 +9,7 @@ import { api } from './rpc';
 import { signField } from './sign';
 import { enders, endText, goPage, k, live, pageLayers, pageSize, type PageEl } from './view';
 
-type Ctl = { f: Field; el: HTMLElement; /** What the page shows for it. */ was: string };
+type Ctl = { f: Field; el: HTMLElement; /** What the page shows for it. */ was: string; /** Whether a box is on its way to being ticked or not. */ next?: boolean };
 type Layer = { div: HTMLDivElement; ctl: Map<number, Ctl>; key: string; k: number };
 const known = new WeakMap<Tab, Map<number, { rev: number; fields: Field[] }>>(), layers = new WeakMap<PageEl, Layer>(), asked = new Map<string, Promise<Field[]>>();
 const fieldsOn = async (t: Tab, pid: number): Promise<Field[]> => {
@@ -33,13 +33,15 @@ const commit = (c: Ctl) => {
   let v = valueOf(c);
   // What is typed in a list that also takes other words is a choice if it says the same.
   if (c.f.kind === 'combo' && typeof v === 'string') v = c.f.opts.find((o) => o.l === v)?.v ?? v;
-  if (flat(v) === c.was) return;
+  if (flat(v) === c.was || (isText(c.el) && c.el.value === labelOf(c.f, c.was))) return;
+  const { was } = c;
   c.was = flat(v);
   c.el.classList.add('wait');
-  void fill(c.f.id, v).finally(() => setTimeout(() => c.el.classList.remove('wait'), 350));
+  // What didn't get through is still new.
+  void fill(c.f.id, v).then((r) => { if (!r) c.was = was; }).finally(() => setTimeout(() => c.el.classList.remove('wait'), 350));
 };
 const labelOf = (f: Field, v: string) => (f.kind === 'combo' ? f.opts.find((o) => o.v === v)?.l ?? v : v);
-const press = (c: Ctl) => { const { f } = c; if (f.locked) return; if (f.checked && f.kind === 'radio' && f.keep) return; void fill(f.id, f.checked ? 'Off' : f.on); };
+const press = (c: Ctl) => { const { f } = c; if (f.locked) return; const on = c.next ?? f.checked; if (on && f.kind === 'radio' && f.keep) return; c.next = !on; void fill(f.id, on ? 'Off' : f.on).then((r) => { if (!r) c.next = undefined; }); };
 /** Goes to the next field, on this page or a later one. */
 const step = async (from: Ctl, e: PageEl, d: 1 | -1) => {
   const t = app.cur!, usable = (f: Field) => !f.locked && !/^(button|sign)$/.test(f.kind), here = [...layers.get(e)!.ctl.values()].filter((c) => usable(c.f)), n = here[here.indexOf(from) + d];
@@ -49,13 +51,20 @@ const step = async (from: Ctl, e: PageEl, d: 1 | -1) => {
     const { id } = t.info.pages[i], fs = (await fieldsOn(t, id)).filter(usable), f = d > 0 ? fs[0] : fs[fs.length - 1];
     if (app.cur !== t) return;
     if (!f) continue;
-    goPage(i);
-    wanted = f.id;
+    focusOn(f, i);
     return;
   }
 };
 /** The field to go to once its page is there. */
 let wanted = 0;
+const focusOn = (f: Field, i: number) => {
+  const el = [...live.values()].map((e) => layers.get(e)?.ctl.get(f.id)?.el).find(Boolean);
+  if (el) { wanted = 0; el.focus(); } else { wanted = f.id; goPage(i); }
+};
+/** Whether something is typed in a field that isn't part of the document yet. */
+export const typing = () => { const a = document.activeElement; for (const e of live.values()) for (const c of layers.get(e)?.ctl.values() ?? []) if (c.el === a) return isText(c.el) && c.el.value !== labelOf(c.f, c.was); return false; };
+/** Takes over what is typed so far. */
+export const takeTyped = () => { if (typing()) document.activeElement!.dispatchEvent(new Event('change')); };
 const keys = (c: Ctl, e: PageEl) => (ev: KeyboardEvent) => {
   const ctl = ev.ctrlKey || ev.metaKey;
   if (ev.key === 'Tab') { ev.preventDefault(); commit(c); void step(c, e, ev.shiftKey ? -1 : 1); }
@@ -69,7 +78,7 @@ const make = (f: Field, e: PageEl): Ctl => {
   const p = { class: `ff ${f.kind}${f.locked ? ' locked' : ''}${f.need ? ' need' : ''}`, 'aria-label': f.label, title: f.label, 'aria-required': f.need || undefined }, c: Ctl = { f, el: null!, was: '' };
   if (f.kind === 'check' || f.kind === 'radio') c.el = h('button', { ...p, type: 'button', role: f.kind === 'radio' ? 'radio' : 'checkbox', 'aria-checked': 'false', 'aria-disabled': f.locked || undefined, onclick: () => press(c) });
   else if (f.kind === 'list' || (f.kind === 'combo' && !f.free)) c.el = h('select', { ...p, disabled: f.locked, multiple: f.kind === 'list' && f.multi, size: f.kind === 'list' ? Math.max(2, f.opts.length) : undefined, onchange: () => commit(c) },
-    f.kind === 'combo' && !f.opts.some((o) => o.v === f.value) ? h('option', { value: f.value }, f.value) : null, ...f.opts.map((o) => h('option', { value: o.v }, o.l)));
+    ...f.opts.map((o) => h('option', { value: o.v }, o.l)));
   else if (f.kind === 'text' || f.kind === 'combo') {
     const o = { ...p, readonly: f.locked, maxlength: f.max || undefined, autocomplete: 'off', spellcheck: 'false', onchange: () => commit(c) };
     if (f.multi && f.kind === 'text') c.el = h('textarea', o);
@@ -84,9 +93,17 @@ const make = (f: Field, e: PageEl): Ctl => {
 };
 const update = (c: Ctl, f: Field) => {
   const busy = document.activeElement === c.el && isText(c.el) && c.el.value !== labelOf(c.f, c.was);
-  c.f = f; c.was = f.kind === 'list' ? flat(f.values) : f.value;
+  c.f = f; c.was = f.value; c.next = undefined;
   if (f.kind === 'check' || f.kind === 'radio') c.el.setAttribute('aria-checked', String(f.checked));
-  else if (c.el instanceof HTMLSelectElement) { if (f.kind === 'list') for (const o of c.el.options) o.selected = f.values.includes(o.value); else c.el.value = f.value; }
+  else if (c.el instanceof HTMLSelectElement) {
+    if (f.kind === 'list') {
+      const all = [...c.el.options], there = new Set(all.map((o) => o.value));
+      // Some files have the words of a choice where its value should be.
+      for (const o of all) o.selected = f.values.includes(o.value) || (f.values.includes(o.text) && !there.has(o.text));
+    } else { if (![...c.el.options].some((o) => o.value === f.value)) c.el.prepend(h('option', { value: f.value }, f.value)); c.el.value = f.value; }
+    // Only what is picked from now on is new, even if the file has something that isn't among the choices.
+    c.was = flat(valueOf(c));
+  }
   else if (isText(c.el) && !busy) {
     c.el.value = labelOf(f, f.value);
     // The control may write line breaks in another way than the file.
@@ -129,8 +146,7 @@ export const firstField = async () => {
   for (let j = 0; j < n; j++) {
     const i = (t.page + j) % n, f = (await fieldsOn(t, t.info.pages[i].id)).find((x) => !x.locked && !/^(button|sign)$/.test(x.kind));
     if (!f || app.cur !== t) continue;
-    const el = [...live.values()].map((e) => layers.get(e)?.ctl.get(f.id)?.el).find(Boolean);
-    if (el) el.focus(); else { wanted = f.id; goPage(i); }
+    focusOn(f, i);
     return;
   }
 };

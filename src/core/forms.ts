@@ -1,5 +1,5 @@
 // Form fields: what they hold, filling them in, and the looks that go with it.
-import { dict, latin1, N, Name, num, PStr, Ref, Stream, strText, textStr, toLatin1, type Dict, type Doc, type Obj } from './cos';
+import { dict, isDict, latin1, N, Name, num, PStr, Ref, Stream, strText, textStr, toLatin1, type Dict, type Doc, type Obj } from './cos';
 import type { RGB } from './content';
 import { ResEdit } from './edit';
 import { faceKey, type Embedded } from './fonts';
@@ -41,8 +41,13 @@ const kindOf = (doc: Doc, d: Dict): FieldKind | null => {
   const t = doc.name(up(doc, d, 'FT')), f = flags(doc, d);
   return t === 'Tx' ? 'text' : t === 'Btn' ? (f & 0x10000 ? 'button' : f & 0x8000 ? 'radio' : 'check') : t === 'Ch' ? (f & 0x20000 ? 'combo' : 'list') : t === 'Sig' ? 'sign' : null;
 };
+/** The looks of a box or button by state. A single look for all of them doesn't count. */
+const states = (doc: Doc, d: Dict): Dict | null => { const n = doc.get(doc.dict(d.get('AP'))?.get('N')); return isDict(n) ? n : null; };
+/** LibreOffice calls an empty box ☐, and doesn't have a look for Off. */
+const EMPTY = '\xe2\x98\x90';
+const offState = (doc: Doc, d: Dict) => { const n = states(doc, d); return n && !n.has('Off') && n.has(EMPTY) ? EMPTY : 'Off'; };
 /** The state that a box or button has when it is on. */
-const onState = (doc: Doc, d: Dict) => [...(doc.dict(doc.dict(d.get('AP'))?.get('N')) ?? new Map<string, Obj>()).keys()].find((k) => k !== 'Off') ?? (doc.name(d.get('AS')).replace(/^Off$/, '') || 'Yes');
+const onState = (doc: Doc, d: Dict) => [...(states(doc, d) ?? new Map<string, Obj>()).keys()].find((k) => k !== 'Off' && k !== EMPTY) ?? (doc.name(d.get('AS')).replace(/^Off$/, '') || 'Yes');
 const optsOf = (doc: Doc, d: Dict) => doc.arr(up(doc, d, 'Opt')).map((o) => { const a = doc.arr(o); return a.length > 1 ? { v: str(doc, a[0]), l: str(doc, a[1]) } : { v: str(doc, o), l: str(doc, o) }; });
 const rectOf = (doc: Doc, d: Dict): Box => { const r = doc.nums(d.get('Rect')); return [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])]; };
 const look = (doc: Doc, d: Dict) => {
@@ -61,7 +66,7 @@ export const listFields = (doc: Doc, page: Dict): Field[] => (acro(doc) ? doc.ar
   if (!kind || !(box[2] - box[0] > 0.5 && box[3] - box[1] > 0.5)) return [];
   const V = doc.get(up(doc, d, 'V')), name = nameOf(doc, d), on = kind === 'check' || kind === 'radio' ? onState(doc, d) : '', values = Array.isArray(V) ? V.map((x) => str(doc, x)) : V === null ? [] : [str(doc, V)];
   return [{
-    id: r.num, field: f.num, kind, name, label: str(doc, up(doc, d, 'TU')) || name, box, value: kind === 'sign' ? (V ? 'signed' : '') : values[0] ?? '', values, on, checked: !!on && doc.name(d.get('AS')) === on,
+    id: r.num, field: f.num, kind, name, label: str(doc, up(doc, d, 'TU')) || name, box, value: kind === 'sign' ? (V ? 'signed' : '') : values[0] ?? '', values, on, checked: (kind === 'check' || kind === 'radio') && d.has('AS') && doc.name(d.get('AS')) === on,
     opts: kind === 'combo' || kind === 'list' ? optsOf(doc, d) : [], locked: !!(ff & 1) || !!(doc.num(d.get('F')) & 64), need: !!(ff & 2), multi: kind === 'text' ? !!(ff & 0x1000) : !!(ff & 0x200000), secret: !!(ff & 0x2000), comb: kind === 'text' && !!(ff & 0x1000000),
     free: !!(ff & 0x40000), keep: !!(ff & 0x4000), max: kind === 'text' ? doc.num(up(doc, d, 'MaxLen')) : 0, align: Math.min(2, Math.max(0, doc.num(up(doc, d, 'Q') ?? acro(doc)?.get('Q')))) as Align, size: look(doc, d).size,
   }];
@@ -75,8 +80,8 @@ const frame = (doc: Doc, d: Dict, w: number, h: number) => {
   return (bg ? `q\n${bg}0 0 ${num(w)} ${num(h)} re f\nQ\n` : '') + (bc && lw ? `q\n${bc}${num(lw)} w\n${under ? `0 ${num(lw / 2)} m ${num(w)} ${num(lw / 2)} l` : `${num(lw / 2)} ${num(lw / 2)} ${num(w - lw)} ${num(h - lw)} re`} S\nQ\n` : '');
 };
 const border = (doc: Doc, d: Dict) => { const bs = doc.dict(d.get('BS')), b = doc.nums(d.get('Border')); return bs?.has('W') ? doc.num(bs.get('W')) : b.length > 2 ? b[2] : 1; };
-/** The faces that showing `text` in a field can take. */
-export const faceOf = (doc: Doc, w: Ref) => look(doc, doc.dict(w)!).face;
+/** The faces that a field is written in, wherever it shows. */
+export const faceOf = (doc: Doc, w: Ref) => [...new Set(sameName(doc, fieldOf(doc, w)).flatMap((f) => widgetsOf(doc, f)).concat(w).map((r) => look(doc, doc.dict(r)!).face))];
 /** Draws what a field holds. What its look has around the text stays. */
 const drawText = (doc: Doc, d: Dict, embeds: Map<string, Embedded>, faces: Faces, text: string, rows: { l: string; on: boolean }[] | null): Ref => {
   const b = rectOf(doc, d), W = b[2] - b[0], H = b[3] - b[1], turn = ((doc.num(doc.dict(d.get('MK'))?.get('R')) % 360) + 360) % 360, side = turn % 180 !== 0, w = side ? H : W, h = side ? W : H;
@@ -122,12 +127,20 @@ const drawMark = (doc: Doc, d: Dict, round: boolean, on: boolean): Ref => {
 // ---- numbers that a form works out by itself
 const script = (doc: Doc, d: Dict, k: string) => str(doc, doc.dict(doc.dict(up(doc, d, 'AA'))?.get(k))?.get('JS'));
 const args = (s: string) => [...s.matchAll(/"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|(-?[\d.]+|true|false)/g)].map((m) => (m[1] ?? m[2])?.replace(/\\u([0-9a-f]{4})/gi, (_, x) => String.fromCharCode(parseInt(x, 16))).replace(/\\(.)/g, '$1') ?? m[3]);
-const numberIn = (s: string) => { const c = /,\d{1,2}$/.test(s.trim()) || /\.\d{3},/.test(s) ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, ''); return parseFloat(c.replace(/[^\d.-]/g, '')) || 0; };
+/** `comma` says whether that is what the field has before its decimals. Without knowing, it's a guess. */
+const numberIn = (s: string, comma: boolean | null = null): number => {
+  const a = /[.,]?\d[\d.,’' ]*/.exec(s)?.[0].replace(/[’' ]/g, '') ?? '', both = a.includes(',') && a.includes('.');
+  const c = both ? a.lastIndexOf(',') > a.lastIndexOf('.') : comma ?? /,\d{1,2}$/.test(a), grouped = c ? /^\d{1,3}(\.\d{3})+(,|$)/ : /^\d{1,3}(,\d{3})+(\.|$)/;
+  const n = both || grouped.test(a) ? a.split(c ? '.' : ',').join('') : a;
+  return (parseFloat(n.replace(',', '.')) || 0) * (/^[^\d]*-|^\s*\(.*\)\s*$/.test(s) ? -1 : 1);
+};
+/** Whether a field has a comma before its decimals, if it says so. */
+const commaIn = (doc: Doc, d: Dict): boolean | null => { const m = /AF(?:Number|Percent)_(?:Format|Keystroke)\s*\(([^)]*)\)/.exec(script(doc, d, 'F') || script(doc, d, 'K')); if (!m) return null; const s = +args(m[1])[1]; return s === 2 || s === 3; };
 /** How a field shows its value: forms can ask for so many decimals or a currency. Anything else they ask for needs scripts, which aren't run. */
 const shownAs = (doc: Doc, d: Dict, v: string): string => {
   const m = /AF(Number|Percent)_Format\s*\(([^)]*)\)/.exec(script(doc, d, 'F'));
-  if (!m || !v.trim()) return v;
-  const a = args(m[2]), dec = Math.min(10, +a[0] || 0), sep = +a[1] || 0, pct = m[1] === 'Percent', n = numberIn(v) * (pct ? 100 : 1);
+  if (!m || !/\d/.test(v)) return v;
+  const a = args(m[2]), dec = Math.min(10, +a[0] || 0), sep = +a[1] || 0, pct = m[1] === 'Percent', n = numberIn(v, sep === 2 || sep === 3) * (pct ? 100 : 1);
   let [i, f] = Math.abs(n).toFixed(dec).split('.');
   if (sep === 0 || sep === 2 || sep === 4) i = i.replace(/\B(?=(\d{3})+$)/g, sep === 0 ? ',' : sep === 2 ? '.' : '’');
   const s = i + (f ? (sep === 2 || sep === 3 ? ',' : '.') + f : ''), cur = pct ? '' : a[4] ?? '', neg = n < 0 && /[1-9]/.test(s), paren = !pct && +a[2] >= 2;
@@ -138,13 +151,27 @@ const shownAs = (doc: Doc, d: Dict, v: string): string => {
 /** The words of all choices that a field offers. */
 export const choices = (doc: Doc, w: Ref) => optsOf(doc, doc.dict(w)!).map((o) => o.l).join('');
 
+/** The fields that go by the same full name, which makes them one. */
+const sameName = (doc: Doc, f: Ref): Ref[] => {
+  const me = doc.dict(f), name = nameOf(doc, me), out = new Map([[f.num, f]]);
+  if (!me || !name) return [f];
+  const near = (x: Obj, depth: number, pre: string): void => {
+    const d = doc.dict(x);
+    if (!(x instanceof Ref) || !d || depth > 30) return;
+    const n = d.has('T') ? (pre ? pre + '.' : '') + strText(doc.get(d.get('T'))) : pre;
+    if (n === name && d.has('T') && kindOf(doc, d) === kindOf(doc, me)) out.set(x.num, x);
+    if (n === pre || name.startsWith(n)) for (const k of doc.arr(d.get('Kids'))) near(k, depth + 1, n);
+  };
+  for (const x of doc.arr(acro(doc)?.get('Fields'))) near(x, 0, '');
+  return [...out.values()];
+};
 /** Every widget in the document with the page it is on. */
 const places = (doc: Doc, pages: Ref[]) => { const m = new Map<number, number>(); for (const p of pages) for (const a of doc.arr(doc.dict(p)?.get('Annots'))) if (a instanceof Ref) m.set(a.num, p.num); return m; };
 type Ctx = { doc: Doc; embeds: Map<string, Embedded>; faces: Faces };
 /** Puts a value in a field and draws it wherever it shows. */
 const write = ({ doc, embeds, faces }: Ctx, f: Ref, v: string | string[] | null, w: Ref | null) => {
   const kind = kindOf(doc, doc.dict(f)!) ?? kindOf(doc, doc.dict(w)!), ws = widgetsOf(doc, f).filter((r) => isWidget(doc, doc.dict(r))), F: Dict = new Map(doc.dict(f)!), ff = flags(doc, F);
-  const state = typeof v === 'string' ? v : 'Off', btn = kind === 'check' || kind === 'radio', list = v === null ? [] : Array.isArray(v) ? v : [v], opts = optsOf(doc, F);
+  const state = typeof v === 'string' && v !== EMPTY ? v : 'Off', btn = kind === 'check' || kind === 'radio', list = v === null ? [] : Array.isArray(v) ? v : [v], opts = optsOf(doc, F);
   if (btn) F.set('V', N(state)); else if (!list.length) F.delete('V'); else F.set('V', list.length > 1 ? list.map(textStr) : textStr(list[0]));
   F.delete('RV');
   if (kind === 'list' || kind === 'combo') { const at = list.map((x) => opts.findIndex((o) => o.v === x)).filter((i) => i >= 0).sort((a, b) => a - b); if (at.length) F.set('I', at); else F.delete('I'); }
@@ -153,11 +180,11 @@ const write = ({ doc, embeds, faces }: Ctx, f: Ref, v: string | string[] | null,
     const d: Dict = r.num === f.num ? F : new Map(doc.dict(r)!);
     if (r.num !== f.num) d.delete('V');
     if (btn) {
-      const on = onState(doc, d), looks = doc.dict(doc.dict(d.get('AP'))?.get('N'));
+      const on = onState(doc, d), looks = states(doc, d);
       // Buttons that stand for the same choice only go together when the form says so.
       const here = state !== 'Off' && on === state && (kind === 'check' || !!(ff & 0x2000000) || !w || r.num === w.num);
       if (!looks?.has(on)) d.set('AP', dict({ N: dict({ [on]: drawMark(doc, d, kind === 'radio', true), Off: drawMark(doc, d, kind === 'radio', false) }) }));
-      d.set('AS', N(here ? on : 'Off'));
+      d.set('AS', N(here ? on : offState(doc, d)));
     } else d.set('AP', dict({ N: drawText(doc, d, embeds, faces, kind === 'text' ? shownAs(doc, F, list[0] ?? '') : opts.find((o) => o.v === list[0])?.l ?? list[0] ?? '', kind === 'list' ? opts.map((o) => ({ l: o.l, on: list.includes(o.v) })) : null) }));
     doc.put(r, d);
   }
@@ -175,7 +202,7 @@ export const fillField = (c: Ctx, pages: Ref[], id: number, v: string | string[]
   const { doc } = c, w = new Ref(id), f = fieldOf(doc, w), at = places(doc, pages), done = [f];
   if (!isWidget(doc, doc.dict(w))) throw new Error('This field isn’t there any more.');
   const max = doc.num(up(doc, doc.dict(w), 'MaxLen')), kind = kindOf(doc, doc.dict(w)!);
-  write(c, f, kind === 'text' && max > 0 && typeof v === 'string' ? [...v].slice(0, max).join('') : v, w);
+  for (const x of sameName(doc, f)) { write(c, x, kind === 'text' && max > 0 && typeof v === 'string' ? [...v].slice(0, max).join('') : v, w); if (x.num !== f.num) done.push(x); }
   const order = doc.arr(acro(doc)?.get('CO')).filter((r): r is Ref => r instanceof Ref && r.num !== f.num);
   if (order.length) {
     const names = new Map<string, Ref>();
@@ -184,7 +211,7 @@ export const fillField = (c: Ctx, pages: Ref[], id: number, v: string | string[]
       const d = doc.dict(r), m = d && /AFSimple_Calculate\s*\(\s*["'](\w+)["']\s*,\s*([\s\S]*)\)/.exec(script(doc, d, 'C'));
       if (!m) continue;
       // A name can stand for all fields below it.
-      const want = args(m[2]).flatMap((s) => s.split(',')).map((s) => s.trim()), from = [...names].filter(([n]) => want.some((x) => n === x || n.startsWith(x + '.'))).map(([, x]) => numberIn(str(doc, doc.dict(x)!.get('V'))));
+      const want = args(m[2]).flatMap((s) => s.split(',')).map((s) => s.trim()), from = [...names].filter(([n]) => want.some((x) => n === x || n.startsWith(x + '.'))).map(([, x]) => numberIn(str(doc, doc.dict(x)!.get('V')), commaIn(doc, doc.dict(x)!)));
       if (!from.length) continue;
       const sum = from.reduce((a, b) => a + b, 0), n = m[1] === 'PRD' ? from.reduce((a, b) => a * b, 1) : m[1] === 'AVG' ? sum / from.length : m[1] === 'MIN' ? Math.min(...from) : m[1] === 'MAX' ? Math.max(...from) : sum, s = String(+n.toFixed(10));
       if (str(doc, up(doc, d, 'V')) !== s) { write(c, r, s, null); done.push(r); }
@@ -205,11 +232,23 @@ export const clearFields = (c: Ctx, pages: Ref[]) => {
   }
   plainForm(doc);
 };
-/** Gives fields a look of their own where the file leaves drawing them to the program that shows it. */
+/** Gives fields a look of their own where the file leaves drawing them to the program that shows it, or says that all have to be drawn again. */
 export const drawMissing = ({ doc, embeds, faces }: Ctx, pages: Ref[]) => {
+  const all = doc.get(acro(doc)?.get('NeedAppearances')) === true;
   for (const n of places(doc, pages).keys()) {
     const r = new Ref(n), old = doc.dict(r), kind = isWidget(doc, old) ? kindOf(doc, old) : null;
-    if (!old || !kind || kind === 'sign' || doc.dict(old.get('AP'))?.has('N')) continue;
+    if (!old || !kind || kind === 'sign') continue;
+    const btn = kind === 'check' || kind === 'radio' || kind === 'button', look = doc.get(doc.dict(old.get('AP'))?.get('N'));
+    if (btn && look !== null) {
+      // The value says which one is on where the box itself doesn't.
+      const v = doc.get(up(doc, old, 'V')), is = v instanceof Name ? v.name : null, on = onState(doc, old);
+      if (kind === 'button' || !states(doc, old)?.has(on) || is === null || (old.has('AS') && !all) || (kind === 'radio' && old.has('AS') && is === on)) continue;
+      const d: Dict = new Map(old);
+      d.set('AS', N(is === on ? on : offState(doc, d)));
+      doc.put(r, d);
+      continue;
+    }
+    if (kind === 'button' || (look instanceof Stream && !all)) continue;
     const d: Dict = new Map(old), V = doc.get(up(doc, d, 'V')), list = Array.isArray(V) ? V.map((x) => str(doc, x)) : V === null ? [] : [str(doc, V)], opts = optsOf(doc, d);
     d.set('AP', dict({ N: kind === 'check' || kind === 'radio' ? drawMark(doc, d, kind === 'radio', (doc.name(d.get('AS')) || 'Off') !== 'Off') : drawText(doc, d, embeds, faces, kind === 'text' ? shownAs(doc, d, list[0] ?? '') : opts.find((o) => o.v === list[0])?.l ?? list[0] ?? '', kind === 'list' ? opts.map((o) => ({ l: o.l, on: list.includes(o.v) })) : null) }));
     doc.put(r, d);

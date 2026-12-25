@@ -823,11 +823,13 @@ export class Engine {
 
   // ---- forms
   fields(id: number, pid: number): { rev: number; fields: Field[] } { const s = this.ds(id), i = this.indexOf(id, pid); return { rev: s.rev.get(pid) ?? 0, fields: listFields(s.doc, s.doc.dict(s.pages[i])!) }; }
+  /** The faces for drawing what the fields of a form hold. */
+  private looksFor(s: DocState) { return hasForm(s.doc) ? formFaces(s.doc, s.pages).flatMap((f) => facesFor('é', f)) : []; }
   private formCtx(s: DocState) { return { doc: s.doc, embeds: s.embeds, faces: (k: string) => this.faces.get(k) }; }
   /** Fills in the field that `widget` shows: words, the state of a box or button, or the choices of a list. */
   async fillField(id: number, widget: number, value: string | string[]): Promise<EditResult> {
     const s = this.ds(id);
-    if (s.doc.dict(new Ref(widget))) await this.need([...facesFor([value].flat().join('') + choices(s.doc, new Ref(widget)), faceOf(s.doc, new Ref(widget))), ...(s.doc.dict(s.doc.dict(s.doc.root)?.get('AcroForm'))?.has('CO') ? formFaces(s.doc, s.pages) : [])]);
+    if (s.doc.dict(new Ref(widget))) await this.need([...faceOf(s.doc, new Ref(widget)).flatMap((f) => facesFor([value].flat().join('') + choices(s.doc, new Ref(widget)), f)), ...(s.doc.dict(s.doc.dict(s.doc.root)?.get('AcroForm'))?.has('CO') ? formFaces(s.doc, s.pages) : [])]);
     const touched: number[] = [];
     return this.tx(s, touched, () => { touched.push(...fillField(this.formCtx(s), s.pages, widget, value)); });
   }
@@ -991,9 +993,10 @@ export class Engine {
     if (!keep.length) throw new Error('A PDF needs at least one page.');
     return this.tx(s, [], () => setPages(s.doc, keep));
   }
-  duplicatePages(id: number, idx: number[]): EditResult {
-    const s = this.ds(id), a = idx.slice().sort((x, y) => x - y), at = a[a.length - 1] + 1;
-    return this.tx(s, [], () => { const n = importPages(s.doc, a.map((i) => s.pages[i]), s.doc); setPages(s.doc, [...s.pages.slice(0, at), ...n, ...s.pages.slice(at)]); });
+  async duplicatePages(id: number, idx: number[]): Promise<EditResult> {
+    const s = this.ds(id); await this.need(this.looksFor(s));
+    const a = idx.slice().sort((x, y) => x - y), at = a[a.length - 1] + 1;
+    return this.tx(s, [], () => { drawMissing(this.formCtx(s), a.map((i) => s.pages[i])); const n = importPages(s.doc, a.map((i) => s.pages[i]), s.doc); setPages(s.doc, [...s.pages.slice(0, at), ...n, ...s.pages.slice(at)]); });
   }
   insertBlank(id: number, at: number, w: number, h: number): EditResult {
     const s = this.ds(id);
@@ -1019,9 +1022,14 @@ export class Engine {
     const { id } = this.create(612, 792);
     try { this.imagePages(id, 0, ims, o); return this.markSaved(this.open(this.save(id, ims.map((_, i) => i))).id, -1); } finally { this.close(id); }
   }
-  insertFile(id: number, at: number, bytes: Uint8Array, password = ''): EditResult {
+  async insertFile(id: number, at: number, bytes: Uint8Array, password = ''): Promise<EditResult> {
     const s = this.ds(id), o = this.ds(this.open(bytes, password).id);
-    try { return this.tx(s, [], () => setPages(s.doc, [...s.pages.slice(0, at), ...importPages(o.doc, o.pages, s.doc), ...s.pages.slice(at)])); } finally { this.close(o.id); }
+    try {
+      await this.need(this.looksFor(o));
+      drawMissing(this.formCtx(o), o.pages);
+      for (const e of o.embeds.values()) for (const [r, x] of subsetObjects(e)) o.doc.put(r, x);
+      return this.tx(s, [], () => setPages(s.doc, [...s.pages.slice(0, at), ...importPages(o.doc, o.pages, s.doc), ...s.pages.slice(at)]));
+    } finally { this.close(o.id); }
   }
   private eachPage(id: number, idx: number[], f: (d: Dict, doc: Doc) => void): EditResult {
     const s = this.ds(id);
