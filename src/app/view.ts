@@ -57,11 +57,15 @@ const makePage = (i: number, id: number): PageEl => {
 export const update = () => {
   const t = app.cur;
   if (!t || !tops.length) return;
+  // Keep the page being edited alive off screen, and follow it when pages move.
+  const held = text?.t === t ? t.info.pages.findIndex((p) => p.id === text!.el.id) : -1;
+  if (text?.t === t) { if (held < 0) void endText(); else text.page = held; }
   const y = scroll.scrollTop, H = scroll.clientHeight, a = Math.max(0, at(y) - 1), b = Math.min(tops.length - 1, at(y + H) + 1);
-  const want = new Set<number>();
-  for (let i = a; i <= b; i++) want.add(t.info.pages[i].id);
+  const shown = Array.from({ length: b - a + 1 }, (_, i) => a + i);
+  if (held >= 0 && (held < a || held > b)) shown.push(held);
+  const want = new Set(shown.map((i) => t.info.pages[i].id));
   for (const [id, e] of live) if (!want.has(id) || t.info.pages[e.i]?.id === undefined) { e.job?.cancel(); e.djob?.cancel(); e.div.remove(); live.delete(id); }
-  for (let i = a; i <= b; i++) {
+  for (const i of shown) {
     const { id } = t.info.pages[i];
     let e = live.get(id);
     if (!e) live.set(id, (e = makePage(i, id)));
@@ -78,6 +82,7 @@ export const update = () => {
   overlay();
 };
 const render = (t: Tab, e: PageEl) => {
+  if (t.info.pages[e.i]?.id !== e.id) return; // the page is gone
   const p = t.info.pages[e.i], [w, q] = pageSize(t, e.i), want = k() * dpr(), sc = Math.min(want, Math.sqrt(MAXPX / (w * q)));
   const key = `${p.rev}:${sc.toFixed(4)}`;
   if (e.shown !== key && e.asked !== key) {
@@ -161,7 +166,7 @@ let marquee: { page: number; a: Pt; b: Pt } | null = null;
 let guides: { page: number; l: [number, number, number, number][] } | null = null;
 let draft: { page: number; el: SVGElement[] } | null = null;
 let ghost: { page: number; T: Mat } | null = null;
-export let crop: { page: number; item: number | null; box: Box; full: Box } | null = null;
+export let crop: { page: number; id: number; rev: number; item: number | null; box: Box; full: Box } | null = null;
 export let finds: { page: number; quads: number[][] }[] = [];
 let findCur = '';
 export const setFinds = (f: typeof finds, cur: string) => { finds = f; findCur = cur; overlay(); };
@@ -527,7 +532,8 @@ const applyCrop = (all: boolean) => {
 };
 export const startCrop = (page: number, item: number | null, full: Box, box = full) => {
   endCrop();
-  crop = { page, item, full, box: [...box] as Box };
+  const pg = app.cur!.info.pages[page];
+  crop = { page, id: pg.id, rev: pg.rev, item, full, box: [...box] as Box };
   float.append(h('div', { class: 'bar cropbar' }, h('span', null, item !== null ? 'Drag the handles to crop the image' : 'Drag the handles to crop the page'),
     h('button', { class: 'b', type: 'button', onclick: () => { endCrop(); setTool('select'); } }, 'Cancel'),
     item === null && app.cur!.info.pages.length > 1 ? h('button', { class: 'b', type: 'button', onclick: () => applyCrop(true) }, 'Crop all pages') : null,
@@ -561,7 +567,7 @@ const cropDown = (ev: PointerEvent) => {
 };
 
 // ---- text editing
-type TextSess = { t: Tab; el: PageEl; page: number; st: TextState; a: number; b: number; ta: HTMLTextAreaElement; pend: number; cv: HTMLCanvasElement; goal: number | null; isNew: boolean };
+type TextSess = { t: Tab; el: PageEl; page: number; st: TextState; a: number; b: number; ta: HTMLTextAreaElement; pend: number; /** Length once every pending edit has been applied. */ len: number; cv: HTMLCanvasElement; goal: number | null; isNew: boolean };
 export let text: TextSess | null = null;
 let starting = false;
 const lineOf = (st: TextState, i: number) => { for (let j = st.lines.length - 1; j >= 0; j--) if (i >= st.lines[j].s) return j; return 0; };
@@ -589,7 +595,7 @@ const showText = (st: TextState) => {
     x.el.lift.style.transform = '';
     if (x.cv.parentNode !== x.el.lift) x.el.lift.replaceChildren(x.cv);
   } else x.cv.remove();
-  if (!x.pend) { x.a = Math.min(x.a, st.chars.length); x.b = Math.min(x.b, st.chars.length); }
+  if (!x.pend) { x.len = st.chars.length; x.a = Math.min(x.a, st.chars.length); x.b = Math.min(x.b, st.chars.length); }
   if (st.subs) toast(`${st.subs === 1 ? 'One character isn’t' : `${st.subs} characters aren’t`} in this PDF’s embedded font, so a close match is used.`);
   placeTa(); emit('text'); overlay();
 };
@@ -607,7 +613,8 @@ export const textSend = async (op: TextOp) => {
 };
 const insert = (str: string) => {
   const x = text!, a = Math.min(x.a, x.b), z = Math.max(x.a, x.b), clean = str.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').normalize('NFC');
-  x.a = x.b = a + graphemes(clean).length;
+  const n = graphemes(clean).length;
+  x.a = x.b = a + n; x.len += n - (z - a);
   x.goal = null;
   return textSend({ t: 'ins', at: a, del: z - a, text: str });
 };
@@ -625,7 +632,7 @@ const move = (dir: 'l' | 'r' | 'u' | 'd' | 'home' | 'end' | 'top' | 'bot', shift
   if (dir === 'l' || dir === 'r') {
     if (!shift && x.a !== x.b) p = dir === 'l' ? Math.min(x.a, x.b) : Math.max(x.a, x.b);
     else if (!word) p += dir === 'l' ? -1 : 1;
-    else { const sp = (i: number) => /\s/.test(st.chars[i] ?? ' '); if (dir === 'l') { while (p > 0 && sp(p - 1)) p--; while (p > 0 && !sp(p - 1)) p--; } else { while (p < n && !sp(p)) p++; while (p < n && sp(p)) p++; } }
+    else { const sp = (i: number) => (i < n ? /\s/.test(st.chars[i]) : !x.pend); if (dir === 'l') { while (p > 0 && sp(p - 1)) p--; while (p > 0 && !sp(p - 1)) p--; } else { while (p < n && !sp(p)) p++; while (p < n && sp(p)) p++; } }
   } else if (dir === 'top') p = 0;
   else if (dir === 'bot') p = n;
   else {
@@ -640,7 +647,8 @@ const move = (dir: 'l' | 'r' | 'u' | 'd' | 'home' | 'end' | 'top' | 'bot', shift
     }
   }
   if (dir !== 'u' && dir !== 'd') x.goal = null;
-  x.b = Math.max(0, Math.min(n, p));
+  // The caret can be ahead of the last reply while typing fast.
+  x.b = Math.max(0, Math.min(x.pend ? x.len : n, p));
   if (!shift) x.a = x.b;
   placeTa(); emit('text'); overlay();
 };
@@ -697,7 +705,7 @@ export const beginText = async (page: number, item: number | null, at1: Pt | nul
     const ta = makeTa();
     content.append(ta);
     const c = at1 && st.lines.length ? caretAt(st, at1) : st.chars.length;
-    text = { t, el, page, st, a: c, b: c, ta, pend: 0, cv: h('canvas'), goal: null, isNew: item === null };
+    text = { t, el, page, st, a: c, b: c, ta, pend: 0, len: st.chars.length, cv: h('canvas'), goal: null, isNew: item === null };
     if (under) { el.hold = t.info.pages[page].rev; el.detail.style.display = 'none'; el.dshown = ''; paint(el.base, under.bg); }
     t.sel = noSel(page); hover = null;
     showText(st); emit('sel');
@@ -706,8 +714,11 @@ export const beginText = async (page: number, item: number | null, at1: Pt | nul
 };
 /** Finish text editing and write the result to the page. */
 export const endText = async (cancel = false): Promise<void> => {
+  // A field that still has focus hasn't reported its value yet.
+  const f = document.activeElement as HTMLElement | null;
+  if (f?.closest('#props')) f.blur();
   const x = text;
-  if (!x) return;
+  if (!x) { await edit(async () => null, true); return; }
   text = null;
   x.ta.remove();
   if (cancel) { await api.textCancel(); unhold(x.el); emit('text', 'sel'); overlay(); return; }
@@ -734,20 +745,26 @@ const textDown = async (ev: PointerEvent) => {
     }
   }
   const was = !!text;
-  await endText();
-  const c = await getContent(t, e.i);
-  if (!c) return;
+  // The button can be released while the previous edit is still being written.
+  let early: PointerEvent | null = null;
+  const onUp = (u: PointerEvent) => { early ??= u; };
+  addEventListener('pointerup', onUp, true);
+  let c: PageContent | null;
+  try { await endText(); c = await getContent(t, e.i); } finally { removeEventListener('pointerup', onUp, true); }
+  if (!c || app.cur !== t) return;
   const i = hitText(c, p);
   if (i >= 0) { void beginText(e.i, i, p); return; }
   if (was && app.tool !== 'text') return;
   let q = p;
-  drag(ev, (m) => { q = ptIn(e, m); marquee = { page: e.i, a: p, b: q }; overlay(); }, () => {
+  const place = () => {
     marquee = null; overlay();
     const { rot } = t.info.pages[e.i], r = (rot * Math.PI) / 180, co = Math.round(Math.cos(r)), si = Math.round(Math.sin(r));
     const v = toView(t.info.pages[e.i].box, rot, [Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[0], q[0]), Math.max(p[1], q[1])]), area = (v[2] - v[0]) * k() > 12;
     const o = fromView(t.info.pages[e.i].box, rot, v[0], v[1] + app.text.size * (area ? 0.9 : 0.35));
     void beginText(e.i, null, null, { m: [co, si, -si, co, o[0], o[1]], width: area ? v[2] - v[0] : 0 });
-  });
+  };
+  if (early) { q = ptIn(e, early); place(); return; }
+  drag(ev, (m) => { q = ptIn(e, m); marquee = { page: e.i, a: p, b: q }; overlay(); }, place);
 };
 const hitText = (c: PageContent, p: Pt) => { for (let i = c.items.length - 1; i >= 0; i--) { const o = c.items[i]; if (o.kind === 'text' && !o.hidden && o.lines?.length && inBox(o.box, p, 2 / k())) return i; } return -1; };
 
@@ -834,5 +851,7 @@ export const reveal = (page: number, b: Box) => {
   if (y < scroll.scrollTop || y2 > scroll.scrollTop + scroll.clientHeight) scroll.scrollTop = Math.max(0, y - scroll.clientHeight / 3);
   if (x < scroll.scrollLeft || x > scroll.scrollLeft + scroll.clientWidth) scroll.scrollLeft = Math.max(0, x - 60);
 };
+// A crop refers to one object by position, so it ends when that page changes.
+on(['doc'], () => { const p = crop && app.cur?.info.pages[crop.page]; if (crop && (p?.id !== crop.id || p.rev !== crop.rev)) { endCrop(); if (app.tool === 'crop') setTool('select'); } });
 on(['doc'], relayout);
 on(['sel', 'content'], overlay);

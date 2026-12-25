@@ -5,7 +5,7 @@ import { toView, fromView, type Box } from '../core/geom';
 import { app, cached, edit, emit, getContent, on, store, type Tab, type Tool } from './app';
 import { $, btn, dialog, field, h, hex, icon, showMenu, unhex } from './dom';
 import { cmd, pageMenu } from './commands';
-import { applyT, cropSelected, formatText, goPage, onNote, pageSize, paint, reveal, selBox, setTool, text, textSend, textStyleNow } from './view';
+import { applyT, cropSelected, endText, formatText, goPage, onNote, pageSize, paint, reveal, selBox, setTool, text, textSend, textStyleNow } from './view';
 import { api, idleApi } from './rpc';
 
 const props = $('#props'), panel = $('#panel'), plist = $('#pages');
@@ -16,7 +16,7 @@ const r2 = (v: number) => Math.round(v * 100) / 100;
 const number = (label: string, v: number, on: (n: number) => void, o: { min?: number; max?: number; step?: number; title?: string } = {}) => {
   const i = h('input', { type: 'number', value: String(r2(v)), step: o.step ?? 1, min: o.min, max: o.max, title: o.title, 'aria-label': o.title ?? label });
   i.addEventListener('change', () => { const n = parseFloat(i.value); if (Number.isFinite(n)) on(Math.max(o.min ?? -1e6, Math.min(o.max ?? 1e6, n))); });
-  i.addEventListener('keydown', (e) => { if (e.key === 'Enter') i.blur(); e.stopPropagation(); });
+  i.addEventListener('keydown', (e) => { if (e.key === 'Enter') i.blur(); if (!e.ctrlKey && !e.metaKey) e.stopPropagation(); });
   return h('label', null, h('span', null, label), i);
 };
 const color = (label: string, c: RGB | null, on: (c: RGB | null) => void, none = false) => {
@@ -95,7 +95,7 @@ const itemProps = (t: Tab, c: PageContent): Node[] => {
       }
       if (as.length === 1) {
         const ta = h('textarea', { id: 'note', placeholder: 'Write a comment', 'aria-label': 'Comment text', value: a.text });
-        ta.addEventListener('keydown', (e) => e.stopPropagation());
+        ta.addEventListener('keydown', (e) => { if (!e.ctrlKey && !e.metaKey) e.stopPropagation(); });
         ta.addEventListener('change', () => void edit(() => api.updateAnnots(t.info.id, page, [a.id], { text: ta.value }), true));
         out.push(h4(a.author ? `Comment by ${a.author}` : 'Comment'), ta);
       }
@@ -161,13 +161,16 @@ const drawObjects = (t: Tab) => {
   const n = c.items.length, list = h('div', { class: 'vlist', style: `height:${n * RH}px`, role: 'listbox', 'aria-label': 'Objects, front to back', 'aria-multiselectable': 'true' });
   const S = new Set(t.sel.page === page ? t.sel.items : []);
   const names = new Map(t.info.layers.map((l) => [l.id, l.name]));
+  /** Finish any open text edit first, since that can change what each row refers to. */
+  const ready = async () => { if (!text) return true; await endText(); return (await getContent(t, page))?.items.length === n; };
   const draw = () => {
     const a = Math.max(0, Math.floor((panel.scrollTop - 34) / RH) - 4), z = Math.min(n, a + Math.ceil(panel.clientHeight / RH) + 10);
     list.replaceChildren(...Array.from({ length: Math.max(0, z - a) }, (_, r) => {
       const i = n - 1 - (a + r), o = c.items[i]; // front-most object first
       return h('button', {
         type: 'button', role: 'option', 'aria-selected': String(S.has(i)), draggable: 'true', class: `ob${S.has(i) ? ' on' : ''}${o.hidden ? ' dim' : ''}`, style: `top:${(a + r) * RH}px`, title: o.hidden ? 'Invisible on the page' : o.oc ? `Layer: ${names.get(o.oc) ?? ''}` : '',
-        onclick: (e: MouseEvent) => {
+        onclick: async (e: MouseEvent) => {
+          if (!(await ready())) return;
           let items = [i];
           if (e.ctrlKey || e.metaKey) items = S.has(i) ? [...S].filter((x) => x !== i) : [...S, i];
           else if (e.shiftKey && S.size) { const f = [...S][0], [p, q] = f < i ? [f, i] : [i, f]; items = Array.from({ length: q - p + 1 }, (_, x) => p + x); }
@@ -175,17 +178,18 @@ const drawObjects = (t: Tab) => {
           t.sel = { page, items, annots: [] }; emit('sel'); reveal(page, o.box);
         },
         ondblclick: () => o.kind === 'text' && cmd('editText'),
-        oncontextmenu: (e: MouseEvent) => { e.preventDefault(); if (!S.has(i)) { t.sel = { page, items: [i], annots: [] }; emit('sel'); } setTimeout(() => cmd('context', e)); },
+        oncontextmenu: async (e: MouseEvent) => { e.preventDefault(); if (!(await ready())) return; if (!S.has(i)) { t.sel = { page, items: [i], annots: [] }; emit('sel'); } setTimeout(() => cmd('context', e)); },
         ondragstart: (e: DragEvent) => { dragFrom = S.has(i) ? [...S] : [i]; e.dataTransfer!.setData('application/x-pdfed-object', '1'); e.dataTransfer!.effectAllowed = 'move'; },
         ondragover: (e: DragEvent) => { if (dragFrom.length) { e.preventDefault(); (e.currentTarget as Element).classList.add('drop'); } },
         ondragleave: (e: DragEvent) => (e.currentTarget as Element).classList.remove('drop'),
-        ondrop: (e: DragEvent) => {
+        ondrop: async (e: DragEvent) => {
           e.preventDefault(); e.stopPropagation();
           const from = dragFrom; dragFrom = [];
           if (!from.length || from.includes(i)) { drawPanel(); return; }
           // Dropping on a row places the object just in front of it.
           let k = i + 1;
           while (from.includes(k)) k++;
+          if (!(await ready())) return;
           void edit(() => api.arrange(t.info.id, page, from, { before: k }));
         },
         ondragend: () => { dragFrom = []; },
@@ -205,7 +209,7 @@ const drawLayers = (t: Tab) => {
   panel.replaceChildren(h('div', { class: 'ptool' }, h('button', { type: 'button', class: 'b', onclick: async () => { const n = await ask('New layer', `Layer ${ls.length + 1}`); if (n) void edit(() => api.addLayer(id, n), true); } }, 'New layer'), h('span', { class: 'grow' }),
     h('button', { type: 'button', class: 'b', disabled: !has || !ls.length, onclick: (e: MouseEvent) => showMenu([...ls.map((l) => ({ label: l.name, run: () => edit(() => api.moveToLayer(id, t.sel.page, t.sel.items, l.id)) })), '-' as const, { label: 'No layer', run: () => edit(() => api.moveToLayer(id, t.sel.page, t.sel.items, 0)) }], e.clientX, e.clientY) }, 'Move selection to…')),
   ...(ls.length ? ls.map((l) => h('div', { class: 'ly' }, btn(l.on ? 'eye' : 'eyeoff', `${l.on ? 'Hide' : 'Show'} ${l.name}`, () => void edit(() => api.toggleLayer(id, l.id, !l.on), true)),
-    h('button', { type: 'button', title: 'Select everything on this layer on the current page', onclick: async () => { const c = await getContent(t, t.page); if (c) { t.sel = { page: t.page, items: c.items.flatMap((o, i) => (o.oc === l.id ? [i] : [])), annots: [] }; emit('sel'); } } }, l.name),
+    h('button', { type: 'button', title: 'Select everything on this layer on the current page', onclick: async () => { await endText(); const c = await getContent(t, t.page); if (c) { t.sel = { page: t.page, items: c.items.flatMap((o, i) => (o.oc === l.id ? [i] : [])), annots: [] }; emit('sel'); } } }, l.name),
     h('button', { type: 'button', class: 'b', onclick: async () => { const n = await ask('Rename layer', l.name); if (n) void edit(() => api.renameLayer(id, l.id, n), true); } }, 'Rename'))) : [h('p', { class: 'empty' }, 'This PDF has no layers. Create one to group objects you want to show or hide together. To change what’s in front, use the Objects tab.')]));
   panel.onscroll = null;
 };
@@ -215,7 +219,7 @@ const drawComments = async (t: Tab) => {
   const all = await idleApi.comments(t.info.id).catch(() => []);
   if (tab !== 'comments' || app.cur !== t) return;
   panel.onscroll = null;
-  const rows = all.flatMap(({ page, annots }) => annots.map((a) => h('button', { type: 'button', class: `cm${t.sel.annots.includes(a.id) ? ' on' : ''}`, onclick: async () => { if (app.tool !== 'select') setTool('select'); goPage(page); await getContent(t, page); t.sel = { page, items: [], annots: [a.id] }; reveal(page, a.box); emit('sel'); } },
+  const rows = all.flatMap(({ page, annots }) => annots.map((a) => h('button', { type: 'button', class: `cm${t.sel.annots.includes(a.id) ? ' on' : ''}`, onclick: async () => { await endText(); if (app.tool !== 'select') setTool('select'); goPage(page); await getContent(t, page); t.sel = { page, items: [], annots: [a.id] }; reveal(page, a.box); emit('sel'); } },
     h('b', null, h('i', { style: `background:${hex(a.color)}` }), KIND[a.type]?.[0] ?? a.type), h('small', null, [`Page ${page + 1}`, a.author, when(a.date)].filter(Boolean).join(', ')), a.text ? h('p', null, a.text) : null)));
   panel.replaceChildren(...(rows.length ? rows : [h('p', { class: 'empty' }, 'No comments yet. Use the highlighter, sticky note or drawing tools to add some.')]));
 };
@@ -233,7 +237,8 @@ plist.append(h('div', { class: 'phead' }, h('span', null, 'Pages'), btn('plus', 
 type Thumb = { el: HTMLElement; cv: HTMLCanvasElement; num: HTMLElement; key: string; seen: boolean };
 const thumbs = new Map<number, Thumb>();
 let owner = -1, anchor = 0;
-export const pickedPages = (t: Tab): number[] => (t.psel.size ? [...t.psel].filter((i) => i < t.info.pages.length).sort((a, b) => a - b) : [t.page]);
+/** Pages picked in the list, or the current one if none are (or undo removed them). */
+export const pickedPages = (t: Tab): number[] => { const p = [...t.psel].filter((i) => i < t.info.pages.length).sort((a, b) => a - b); return p.length ? p : [t.page]; };
 const io = new IntersectionObserver((es) => { for (const e of es) { const x = thumbs.get(+(e.target as HTMLElement).dataset.id!); if (x) { x.seen = e.isIntersecting; if (x.seen) thumb(x); } } }, { root: list, rootMargin: '300px' });
 const thumb = (x: Thumb) => {
   const t = app.cur, i = +x.el.dataset.i!, p = t?.info.pages[i];

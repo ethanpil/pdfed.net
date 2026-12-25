@@ -35,14 +35,15 @@ export type ShapeSpec = AnnotStyle & { kind: 'rect' | 'ellipse' | 'line' | 'ink'
 /** Drawing operators for a shape, shared by comments and page content. */
 export const shapeOps = (s: ShapeSpec): string => {
   const { width: w, color, fill } = s;
-  const stroke = w > 0;
+  // Lines need a stroke to be seen, and so does a box without a fill; width 0 is a hairline.
+  const stroke = w > 0 || !fill || s.kind === 'line' || s.kind === 'ink';
   let o = '';
   if (stroke) o += `${p(...color)} RG ${num(w)} w `;
-  if (s.dash) o += `[${p(w * 3, w * 2)}] 0 d `;
+  if (s.dash && w > 0) o += `[${p(w * 3, w * 2)}] 0 d `;
   if (s.kind === 'rect' || s.kind === 'ellipse') {
     if (fill) o += `${p(...fill)} rg `;
     const [x0, y0, x1, y1] = s.geo, b: Box = [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
-    return o + (s.kind === 'rect' ? `${p(b[0], b[1], b[2] - b[0], b[3] - b[1])} re ` : ellipse(b)) + (fill ? (stroke ? 'B' : 'f') : stroke ? 'S' : 'n') + '\n';
+    return o + (s.kind === 'rect' ? `${p(b[0], b[1], b[2] - b[0], b[3] - b[1])} re ` : ellipse(b)) + (fill ? (stroke ? 'B' : 'f') : 'S') + '\n';
   }
   if (s.kind === 'ink') return o + '1 J 1 j ' + inkPath(s.geo) + 'S\n';
   let [x0, y0, x1, y1] = s.geo;

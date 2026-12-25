@@ -1,5 +1,6 @@
-import { dict, isDict, N, Name, PStr, Ref, strText, textStr, type Dict, type Doc, type Obj } from './cos';
+import { dict, isDict, latin1, N, Name, num, PStr, Ref, Stream, strText, textStr, type Dict, type Doc, type Obj } from './cos';
 import { importer, inherited } from './edit';
+import { boxMat, type Box, type Mat } from './geom';
 
 const INH = ['Resources', 'MediaBox', 'CropBox', 'Rotate'];
 
@@ -36,24 +37,65 @@ export const setPages = (doc: Doc, refs: Ref[]) => {
 
 export const rotationOf = (doc: Doc, p: Dict) => ((doc.num(inherited(doc, p, 'Rotate')) % 360) + 360) % 360;
 
+/** Appearances of a page's form fields, with the matrix that puts each one in place. */
+const fieldLooks = (doc: Doc, page: Dict): { ap: Ref; m: Mat }[] => doc.arr(page.get('Annots')).flatMap((a) => {
+  const d = doc.dict(a);
+  // 2 = hidden, 32 = shown only in print
+  if (!d || doc.name(d.get('Subtype')) !== 'Widget' || doc.num(d.get('F')) & 34) return [];
+  let ap: Obj | undefined = doc.dict(d.get('AP'))?.get('N');
+  const states = doc.get(ap);
+  if (isDict(states)) ap = states.get(doc.name(d.get('AS')) || 'Off');
+  const f = doc.get(ap), rc = doc.nums(d.get('Rect'));
+  if (!(ap instanceof Ref) || !(f instanceof Stream) || rc.length !== 4) return [];
+  const bb = doc.nums(f.dict.get('BBox')), mt = doc.nums(f.dict.get('Matrix'));
+  if (bb.length !== 4) return [];
+  const b = boxMat(bb as Box, (mt.length === 6 ? mt : [1, 0, 0, 1, 0, 0]) as unknown as Mat), x = Math.min(rc[0], rc[2]), y = Math.min(rc[1], rc[3]);
+  const sx = Math.abs(rc[2] - rc[0]) / (b[2] - b[0]), sy = Math.abs(rc[3] - rc[1]) / (b[3] - b[1]);
+  return Number.isFinite(sx) && Number.isFinite(sy) ? [{ ap, m: [sx, 0, 0, sy, x - b[0] * sx, y - b[1] * sy] as Mat }] : [];
+});
+
 export const importPages = (src: Doc, refs: Ref[], dst: Doc): Ref[] => {
   const take = importer(src, dst);
-  return refs.map((r) => {
+  const out = refs.map((r) => {
     const d = src.dict(r)!, c: Dict = new Map();
     for (const k of [...d.keys(), ...INH]) {
       if (/^(Parent|StructParents|B|Tabs)$/.test(k)) continue;
-      const v = k === 'Annots' ? src.arr(d.get(k)).filter((a) => src.name(src.dict(a)?.get('Subtype')) !== 'Widget' || src === dst) : inherited(src, d, k);
+      const v = k === 'Annots' ? src.arr(d.get(k)).filter((a) => src.name(src.dict(a)?.get('Subtype')) !== 'Widget') : inherited(src, d, k);
       if (v !== undefined) c.set(k, take(v));
     }
     c.set('Type', N('Page'));
     if (src === dst) {
       // Annotations belong to one page only, so a duplicate needs its own.
-      const an = dst.arr(c.get('Annots')).map((a) => dst.dict(a)).filter((a): a is Dict => !!a && !/^(Popup|Widget)$/.test(dst.name(a.get('Subtype'))));
+      const an = dst.arr(c.get('Annots')).map((a) => dst.dict(a)).filter((a): a is Dict => !!a && !/^Popup$/.test(dst.name(a.get('Subtype'))));
       if (an.length) c.set('Annots', an.map((a) => { const x: Dict = new Map(a); x.delete('Popup'); x.delete('P'); return dst.add(x); }));
       else c.delete('Annots');
     }
+    // A copied form field would clash with the original, so keep how it looks as page content.
+    const looks = fieldLooks(src, d);
+    if (looks.length) {
+      const res: Dict = new Map(dst.dict(c.get('Resources')) ?? []), xo: Dict = new Map(dst.dict(res.get('XObject')) ?? []), old = dst.get(c.get('Contents'));
+      let ops = '\nQ\n', i = 1;
+      for (const { ap, m } of looks) {
+        while (xo.has('PEw' + i)) i++;
+        xo.set('PEw' + i, take(ap));
+        ops += `q\n${m.map(num).join(' ')} cm\n/PEw${i} Do\nQ\n`;
+      }
+      res.set('XObject', xo); c.set('Resources', res);
+      const part = (s: string) => dst.add(new Stream(new Map(), latin1(s)));
+      c.set('Contents', [part('q\n'), ...(Array.isArray(old) ? old : old ? [c.get('Contents')!] : []), part(ops)]);
+    }
     return dst.add(c);
   });
+  if (src !== dst) {
+    // Layers count only once the catalog lists them; otherwise hidden ones would show.
+    const end = dst.size, used = layers(src).map((l) => ({ r: take(new Ref(l.id)) as Ref, on: l.on })).filter((l) => l.r.num < end);
+    if (used.length) {
+      setLayers(dst, (all, on) => { for (const l of used) { all.push(l.r); on.set(l.r.num, l.on); } });
+      const d = dst.dict(dst.dict(dst.dict(dst.root)!.get('OCProperties'))!.get('D'))!, ord = dst.arr(d.get('Order')), has = new Set(ord.map((x) => (x instanceof Ref ? x.num : -1)));
+      d.set('Order', [...ord, ...used.map((l) => l.r).filter((r) => !has.has(r.num))]);
+    }
+  }
+  return out;
 };
 
 export const newPage = (doc: Doc, w: number, h: number) => doc.add(dict({ Type: N('Page'), MediaBox: [0, 0, w, h], Resources: new Map() }));

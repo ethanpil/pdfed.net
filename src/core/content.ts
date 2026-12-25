@@ -129,8 +129,8 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
     const lo = font.desc * fs, hi = font.asc * fs;
     const first = glyphs.length ? glyphs[0].x : 0;
     const gap = fs && tz ? `[${num(+((-x * 1000) / (fs * tz)).toFixed(3))}]TJ` : '';
-    if (st.tr === 7) clipText = true;
-    else if (glyphs.length) push({
+    if (st.tr >= 4) clipText = true;
+    if (st.tr !== 7 && glyphs.length) push({
       type: 'text', s, e: lx.p, snap: snap(), box: bboxOf([[first, lo], [x, lo], [first, hi], [x, hi]].map(([a, b]) => apply(trm, a, b))),
       run: { font, glyphs, adv: x, trm, body: `[${parts.map((p) => ser(p)).join('')}]TJ` }, tm, gap, pre: before,
     });
@@ -210,9 +210,9 @@ export const parseContent = (doc: Doc, data: Uint8Array, res: Dict | null, pageB
       case 'ET': {
         tlm = null;
         if (!clipText) break;
-        // Text drawn in mode 7 becomes the clip for whatever follows.
-        const b = btState;
-        lv.log.push({ k: 'clip', s: btAt, e: lx.p, t: `${num(b.tc)} Tc ${num(b.tw)} Tw ${num(b.tz * 100)} Tz ${num(b.tl)} TL ${num(b.ts)} Ts ${b.tr} Tr ${b.font ? `/${b.font} ${num(b.fs)} Tf ` : ''}${toLatin1(data.subarray(btAt, lx.p))}` });
+        // Text drawn in modes 4 to 7 becomes the clip for whatever follows. Mode 7 replays it without painting it again.
+        const b = btState, src = toLatin1(data.subarray(btAt, lx.p)).replace(/\b[4-6](\s+Tr)\b/g, '7$1');
+        lv.log.push({ k: 'clip', s: btAt, e: lx.p, t: `${num(b.tc)} Tc ${num(b.tw)} Tw ${num(b.tz * 100)} Tz ${num(b.tl)} TL ${num(b.ts)} Ts ${b.tr >= 4 ? 7 : b.tr} Tr ${b.font ? `/${b.font} ${num(b.fs)} Tf ` : ''}${src}` });
         if (!lv.depth) clean = false;
         break;
       }

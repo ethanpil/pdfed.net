@@ -93,7 +93,7 @@ const overOps = (o: Over, pe: PageEdit | null, special: PObj) => {
   if (o.alpha !== undefined && pe) s += `/${pe.alpha(o.alpha)} gs\n`;
   return s;
 };
-const paintOp = (op: string, o: Over) => {
+export const paintOp = (op: string, o: Over) => {
   const eo = op.endsWith('*'), close = op === 's' || op[0] === 'b';
   let fill = /^[fFBb]/.test(op), stroke = /^[SsBb]/.test(op);
   if (o.fill !== undefined) fill = !!o.fill;
@@ -155,7 +155,8 @@ export const rewrite = (c: Content, items: Item[], emit: ((it: Item) => string) 
     let host = -1, prevEnd = -2;
     for (const it of sorted) {
       const o = c.objs[it.objs[0]];
-      if (it.objs[0] !== prevEnd + 1 || host < 0) host = o.i;
+      // Objects on different layers can't share a detour, or they'd all land on the first one's layer.
+      if (it.objs[0] !== prevEnd + 1 || host < 0 || o.oc !== c.objs[host].oc) host = o.i;
       prevEnd = it.objs[it.objs.length - 1];
       const hu = owner[host]?.u, h = at.get(host) ?? { t: '', n: 0 };
       h.t += hu && (hu.kind !== 'q' || !c.objs[host].oc) ? wrapOc(emit(it), o.oc) : emit(it);

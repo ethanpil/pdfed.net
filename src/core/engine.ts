@@ -4,7 +4,7 @@ import type { WrappedPdfiumModule } from '@embedpdf/pdfium';
 import { dict, Doc, latin1, N, PStr, Ref, Stream, strText, textStr, type Dict, type Obj } from './cos';
 import { addAnnot, listAnnots, removeAnnots, shapeOps, updateAnnot, type AnnotInfo, type AnnotSpec, type AnnotStyle, type ShapeSpec } from './annots';
 import { isClipped, parseContent, type Content, type RGB } from './content';
-import { cleaned, emitItem, emitObj, importer, inherited, inlineContent, itemBox, itemsOf, pageBoxOf, pageData, PageEdit, rewrite, type Item, type Over, type Place } from './edit';
+import { cleaned, emitItem, emitObj, importer, inherited, inlineContent, itemBox, itemsOf, pageBoxOf, pageData, PageEdit, paintOp, rewrite, type Item, type Over, type Place } from './edit';
 import { FAMILIES, faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
 import { fromView, graphemes, IDENT, quads, toView, union, type Box, type Mat } from './geom';
 import { addLayer, importPages, layers, newPage, pageRefs, rotationOf, setLayers, setPages, type LayerInfo } from './pages';
@@ -35,9 +35,12 @@ export type ImageData2 = { w: number; h: number; jpeg?: Uint8Array; gray?: boole
 type Parsed = { rev: number; c: Content; items: Item[]; res: Dict | null };
 class DocState {
   pages: Ref[] = [];
-  rev = new Map<number, number>();
+  /** Revisions come from one counter, so an object number reused after an undo never looks unchanged. */
+  rev = new Map<number, number>(); tick = 0;
   embeds = new Map<string, Embedded>();
   ptr = 0; cap = 0; pd = 0;
+  /** PDFium's form module, which draws the fields of a fillable form. */
+  form = 0; formInfo = 0;
   open = new Map<number, number>();
   parsed = new Map<number, Parsed>();
   single = false;
@@ -45,7 +48,7 @@ class DocState {
   signed = false; wasEncrypted = false;
   constructor(readonly id: number, public doc: Doc) { this.pages = pageRefs(doc); }
 }
-type Session = { ds: DocState; page: number; item: Item | null; b: Block; limit: number; pending: number | null; dirty: boolean; hist: Snap[]; hi: number; mini: DocState; scale: number };
+type Session = { ds: DocState; page: number; ref: Ref; item: Item | null; b: Block; limit: number; pending: number | null; dirty: boolean; hist: Snap[]; hi: number; mini: DocState; scale: number };
 type Snap = { chars: Ch[]; width: number; align: Align; leading: number };
 
 const MINI = '%PDF-1.7\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<<>>>>\nendobj\n';
@@ -136,11 +139,13 @@ export class Engine {
   }
   private dispose(s: DocState) { this.closePd(s); this.free(s.ptr); s.ptr = 0; s.cap = 0; }
   private closePd(s: DocState) {
-    for (const h of s.open.values()) this.p.FPDF_ClosePage(h);
+    for (const h of s.open.values()) this.shut(s, h);
     s.open.clear();
+    if (s.form) { this.p.PDFiumExt_ExitFormFillEnvironment(s.form); this.p.PDFiumExt_CloseFormFillInfo(s.formInfo); s.form = s.formInfo = 0; }
     if (s.pd) this.p.FPDF_CloseDocument(s.pd);
     s.pd = 0;
   }
+  private shut(s: DocState, h: number) { if (s.form) this.p.FORM_OnBeforeClosePage(h, s.form); this.p.FPDF_ClosePage(h); }
   /** Bring PDFium's view of the file up to date; only new bytes are copied. */
   private sync(s: DocState) {
     const d = s.doc;
@@ -157,6 +162,12 @@ export class Engine {
     d.dirtyFrom = Infinity;
     s.pd = this.p.FPDF_LoadMemDocument(s.ptr, d.len, '');
     if (!s.pd) { d.dirtyFrom = 0; throw new Error('This PDF couldn’t be displayed.'); }
+    if (d.dict(d.dict(d.root)?.get('AcroForm'))) {
+      s.formInfo = this.p.PDFiumExt_OpenFormFillInfo();
+      s.form = this.p.PDFiumExt_InitFormFillEnvironment(s.pd, s.formInfo);
+      if (s.form) this.p.FPDF_SetFormFieldHighlightAlpha(s.form, 0);
+      else { this.p.PDFiumExt_CloseFormFillInfo(s.formInfo); s.formInfo = 0; }
+    }
   }
   info(s: DocState | number): DocInfo {
     if (typeof s === 'number') s = this.ds(s);
@@ -174,10 +185,11 @@ export class Engine {
     const { p } = this;
     let h = s.open.get(page);
     if (!h) {
-      if (s.open.size >= 6) { const [k, v] = s.open.entries().next().value!; p.FPDF_ClosePage(v); s.open.delete(k); }
+      if (s.open.size >= 6) { const [k, v] = s.open.entries().next().value!; this.shut(s, v); s.open.delete(k); }
       h = p.FPDF_LoadPage(s.pd, page);
       if (!h) throw new Error(`Page ${page + 1} couldn’t be displayed.`);
       s.open.set(page, h);
+      if (s.form) p.FORM_OnAfterLoadPage(h, s.form);
     }
     const w = Math.max(1, Math.round(r.w)), hh = Math.max(1, Math.round(r.h)), n = w * hh * 4, ptr = this.malloc(n);
     const bmp = p.FPDFBitmap_CreateEx(w, hh, 4, ptr, w * 4);
@@ -185,6 +197,7 @@ export class Engine {
       p.FPDFBitmap_FillRect(bmp, 0, 0, w, hh, clear ? 0 : 0xffffffff);
       const pw = Math.round(p.FPDF_GetPageWidthF(h) * r.scale), ph = Math.round(p.FPDF_GetPageHeightF(h) * r.scale);
       p.FPDF_RenderPageBitmap(bmp, h, -Math.round(r.x), -Math.round(r.y), pw, ph, 0, 0x10 | (annots ? 1 : 0));
+      if (annots && s.form) p.FPDF_FFLDraw(s.form, bmp, h, -Math.round(r.x), -Math.round(r.y), pw, ph, 0, 0x10);
       return { data: new Uint8ClampedArray(this.heap.slice(ptr, ptr + n).buffer), w, h: hh };
     } finally { p.FPDFBitmap_Destroy(bmp); this.free(ptr); }
   }
@@ -240,16 +253,24 @@ export class Engine {
     const fonts = fd ? [...fd.keys()].filter((k) => q.c.fonts.has(k)).map((k) => ({ res: k, name: q.c.fonts.get(k)!.name })) : [];
     return { rev, items, annots, fonts };
   }
-  setSingleLines(id: number, v: boolean) { const s = this.ds(id); s.single = v; s.parsed.clear(); for (const r of s.pages) s.rev.set(r.num, (s.rev.get(r.num) ?? 0) + 1); return this.info(s); }
+  setSingleLines(id: number, v: boolean) { const s = this.ds(id); s.single = v; s.parsed.clear(); this.bump(s, null); return this.info(s); }
 
   // ---- transactions
-  private bump(s: DocState, ids: number[] | null) { for (const n of ids ?? s.pages.map((r) => r.num)) s.rev.set(n, (s.rev.get(n) ?? 0) + 1); }
+  private bump(s: DocState, ids: number[] | null) { for (const n of ids ?? s.pages.map((r) => r.num)) s.rev.set(n, ++s.tick); }
+  /** Re-read the page list after a change; pages that weren't there before count as changed. */
+  private refresh(s: DocState, touched: number[] | null) {
+    const old = new Set(s.pages.map((r) => r.num));
+    s.pages = pageRefs(s.doc);
+    this.bump(s, touched && [...touched, ...s.pages.map((r) => r.num).filter((n) => !old.has(n))]);
+  }
   private tx(s: DocState, touched: number[] | null, f: () => void): EditResult {
-    try { f(); } catch (e) { s.doc.rollback(); throw e; }
+    // Undo frees object numbers for reuse, so forget fonts that no longer exist before allocating any.
+    const fonts = [...s.embeds];
+    for (const [k, e] of fonts) if (!s.doc.has(e.font.num)) s.embeds.delete(k);
+    try { f(); } catch (e) { s.doc.rollback(); s.embeds.clear(); for (const [k, v] of fonts) s.embeds.set(k, v); throw e; }
     s.doc.commit({ touched });
     if (s.savedVi >= s.doc.vi) s.savedVi = -1;
-    s.pages = pageRefs(s.doc);
-    this.bump(s, touched);
+    this.refresh(s, touched);
     return { info: this.info(s) };
   }
   undo(id: number): EditResult { return this.step(id, 'undo'); }
@@ -258,8 +279,7 @@ export class Engine {
     const s = this.ds(id);
     if (k === 'undo' ? !s.doc.canUndo : !s.doc.canRedo) return { info: this.info(s) };
     const t = s.doc[k]() as { touched: number[] | null } | null;
-    s.pages = pageRefs(s.doc);
-    this.bump(s, t?.touched ?? null);
+    this.refresh(s, t?.touched ?? null);
     return { info: this.info(s) };
   }
   private toItems(s: DocState, page: number, objs: number[]) {
@@ -287,7 +307,11 @@ export class Engine {
     return this.editPage(id, page, (_, q) => rewrite(q.c, items.map((i) => q.items[i]), (it) => emitItem(q.c, it, T), 'same'));
   }
   restyle(id: number, page: number, items: number[], over: Over) {
-    return this.editPage(id, page, (pe, q) => rewrite(q.c, items.map((i) => q.items[i]), (it) => emitItem(q.c, it, IDENT, over, pe), 'same'));
+    return this.editPage(id, page, (pe, q) => {
+      const its = items.map((i) => q.items[i]);
+      if (its.some((it) => it.objs.some((i) => q.c.objs[i].type === 'path' && !it.block && paintOp(q.c.objs[i].paint!, over) === 'n'))) throw new Error('A shape needs a fill or a line. To remove it, delete it instead.');
+      return rewrite(q.c, its, (it) => emitItem(q.c, it, IDENT, over, pe), 'same');
+    });
   }
   remove(id: number, page: number, items: number[], annots: number[] = []) {
     const s = this.ds(id);
@@ -332,7 +356,7 @@ export class Engine {
       const name = pe.add('XObject', 'PEi', ref);
       if (replace !== undefined) {
         const it = q.items[replace];
-        return rewrite(q.c, [it], () => emitItem(q.c, it, IDENT).replace(/(\/\S+ Do|BI\s[\s\S]*EI)\s*\nQ\n$/, `/${name} Do\nQ\n`), 'same');
+        return rewrite(q.c, [it], () => emitItem(q.c, it, IDENT).replace(/(\/\S+\s+Do|BI\s[\s\S]*EI)\s*\nQ\n$/, `/${name} Do\nQ\n`), 'same');
       }
       return this.append(q, `q\n${m.map((v) => +v.toFixed(4)).join(' ')} cm\n/${name} Do\nQ\n`, 1);
     });
@@ -378,7 +402,7 @@ export class Engine {
       if (!probe.objs.length) throw new Error('This group is empty.');
       const bal = probe.badQ.length ? (() => { const d = latin1(body); for (const p of probe.badQ) d[p] = 32; return d; })() : latin1(body);
       const txt = Array.from({ length: Math.ceil(bal.length / 8192) }, (_, i) => String.fromCharCode(...bal.subarray(i * 8192, (i + 1) * 8192))).join('');
-      return rewrite(q.c, [it], () => emitItem(q.c, it, IDENT).replace(/\/\S+ Do\s*\nQ\n$/, () => `${head}${txt}\n${'Q '.repeat(probe.open)}\nQ\n`), 'same', () => probe.objs.length);
+      return rewrite(q.c, [it], () => emitItem(q.c, it, IDENT).replace(/\/\S+\s+Do\s*\nQ\n$/, () => `${head}${txt}\n${'Q '.repeat(probe.open)}\nQ\n`), 'same', () => probe.objs.length);
     });
   }
 
@@ -415,6 +439,7 @@ export class Engine {
       if (an.length) d.set('Annots', an.map(take));
       const cat = s.doc.dict(s.doc.root)!, nc: Dict = new Map([['Type', N('Catalog')], ['Pages', new Ref(2)]] as [string, Obj][]);
       if (cat.has('OCProperties')) nc.set('OCProperties', take(s.doc.get(cat.get('OCProperties'))));
+      if (cat.has('AcroForm')) nc.set('AcroForm', take(s.doc.get(cat.get('AcroForm'))));
       m.doc.put(m.doc.root, nc);
     }
     m.doc.put(pg, d);
@@ -451,7 +476,7 @@ export class Engine {
     mini.doc.commit();
     const limit = this.limitOf(s, page, b.m);
     if (item === null) layout(b, limit);
-    this.session = { ds: s, page, item: it, b, limit, pending: null, dirty: false, hist: [], hi: 0, mini, scale };
+    this.session = { ds: s, page, ref: s.pages[page], item: it, b, limit, pending: null, dirty: false, hist: [], hi: 0, mini, scale };
     this.snapshot();
     return this.textState(0);
   }
@@ -553,11 +578,11 @@ export class Engine {
     if (p.under !== undefined) n.under = p.under;
     if (p.rgb) { n.rgb = p.rgb; const c = p.rgb.map((v) => +v.toFixed(4)).join(' '); n.state = s.state.replace(/^[\d.]+ [\d.]+ [\d.]+ (rg|RG)\n/gm, '') + `${c} rg\n${s.tr === 1 || s.tr === 2 ? c + ' RG\n' : ''}`; }
     if (p.family?.startsWith('doc:')) {
-      const res = p.family.slice(4), f = this.parse(x.ds, x.page).c.fonts.get(res);
+      const res = p.family.slice(4), at = x.ds.pages.findIndex((r) => r.num === x.ref.num), q = at < 0 ? null : this.parse(x.ds, at), f = q?.c.fonts.get(res);
       if (f) {
         n.res = res; n.font = f; n.face = '';
         const pe = new PageEdit(x.mini.doc, x.mini.pages[0], x.mini.embeds), fd: Dict = new Map(x.mini.doc.dict(pe.res.get('Font')) ?? []);
-        if (!fd.has(res)) { const src = x.ds.doc.dict(this.parse(x.ds, x.page).res?.get('Font'))?.get(res); fd.set(res, importer(x.ds.doc, x.mini.doc)(src ?? null)); }
+        if (!fd.has(res)) { const src = x.ds.doc.dict(q!.res?.get('Font'))?.get(res); fd.set(res, importer(x.ds.doc, x.mini.doc)(src ?? null)); }
         pe.res.set('Font', fd);
         x.mini.doc.commit();
       }
@@ -574,12 +599,18 @@ export class Engine {
     if (!x) return null;
     const { b, ds } = x, empty = !b.chars.some((c) => c.u.trim());
     this.textCancel();
-    if (!x.dirty || (empty && !x.item)) return null;
-    return this.editPage(ds.id, x.page, (pe, q) => {
+    // Pages may have been added, moved or deleted while the text was open.
+    const page = ds.pages.findIndex((r) => r.num === x.ref.num);
+    if (page < 0 || !x.dirty || (empty && !x.item)) return null;
+    return this.editPage(ds.id, page, (pe, q) => {
       const ops = empty ? '' : writeBlock(b, (f, g) => pe.face(f, (k) => this.faces.get(k), g));
       const n = (ops.match(/\]TJ\n/g) ?? []).length + (ops.match(/ l f\n/g) ?? []).length;
       if (!x.item) return this.append(q, ops, n);
-      return rewrite(q.c, [q.items.find((i) => i.objs[0] === x.item!.objs[0]) ?? x.item], empty ? null : () => ops, 'same', () => n);
+      // Objects may have been added or removed below the text while it was open.
+      const was = x.item, same = (i: Item) => !!i.block && plain(i.block) === plain(was.block!) && i.block.m.every((v, k) => Math.abs(v - was.block!.m[k]) < 0.01);
+      const now = q.items.find((i) => i.objs[0] === was.objs[0] && same(i)) ?? q.items.find(same);
+      if (!now) throw new Error('This text was changed or removed while it was being edited, so the edit wasn’t applied.');
+      return rewrite(q.c, [now], empty ? null : () => ops, 'same', () => n);
     });
   }
   /** Format whole blocks without opening an editor. */
@@ -748,5 +779,7 @@ export class Engine {
     if (!only) return doc.save(new Set(refs.map((r) => r.num)), rep);
     try { setPages(doc, refs); return doc.save(new Set(refs.map((r) => r.num)), rep); } finally { doc.rollback(); }
   }
-  markSaved(id: number) { const s = this.ds(id); s.savedVi = s.doc.vi; return this.info(s); }
+  version(id: number) { return this.ds(id).doc.vi; }
+  /** `vi` is the version that was written, which may no longer be the current one. */
+  markSaved(id: number, vi: number) { const s = this.ds(id); s.savedVi = vi; return this.info(s); }
 }
