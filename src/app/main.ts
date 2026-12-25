@@ -16,10 +16,11 @@ import { pageKeys, pickedPages, toolKeys } from './panels';
 import { markPicked, pickAll, picked, pickedWords, unpickText } from './pick';
 import { checkMarks, redactSpec } from './redact';
 import { api, idleApi, PasswordError } from './rpc';
+import { startPhone } from './compact';
 import { drawStats, stats } from './stats';
 import { clearGuides, hasGuides, locked, lockGuides, rulers, setRulers } from './rulers';
 import './touch';
-import { applyT, beginText, confirmCrop, crop, cropSelected, endCrop, endText, fit, goPage, insert, overlay, pageSize, pickedText, pickWord, reveal, rotateBy, selBox, selectAllText, selectAt, setFinds, setTool, setZoom, showSel, showTab, spot, startCrop, text, textSpot, toText } from './view';
+import { applyT, beginText, confirmCrop, crop, cropSelected, endCrop, endText, finishText, fit, goPage, insert, overlay, pageSize, pickedText, pickWord, reveal, rotateBy, selBox, selectAllText, selectAt, setFinds, setTool, setZoom, showSel, showTab, spot, startCrop, text, textSpot, toText } from './view';
 
 const mac = /Mac|iP/.test(navigator.platform), C = mac ? '⌘' : 'Ctrl+', S = mac ? '⇧' : 'Shift+', A = mac ? '⌥' : 'Alt+';
 const id = () => app.cur!.info.id;
@@ -306,7 +307,7 @@ register({
   copyText,
   hide: () => setShown(false), show: () => setShown(true), showAll,
   duplicate: () => { const t = app.cur; showSel(); if (t?.sel.items.length) void edit(async (d) => { await api.copy(d.info.id, t.sel.page, t.sel.items); return api.paste(d.info.id, t.sel.page); }); },
-  replaceImage: async () => { const t = app.cur; if (!t?.sel.items.length) return; const [f] = await pickFiles(IMG); if (f) try { const im = await readImage(f); void edit(async () => { const { page, items: [i] } = t.sel; return i === undefined ? null : api.addImage(t.info.id, page, im, [1, 0, 0, 1, 0, 0], i); }, false, t); } catch (e) { toast((e as Error).message, 'error'); } },
+  cropImage: () => void cropSelected(), replaceImage: async () => { const t = app.cur; if (!t?.sel.items.length) return; const [f] = await pickFiles(IMG); if (f) try { const im = await readImage(f); void edit(async () => { const { page, items: [i] } = t.sel; return i === undefined ? null : api.addImage(t.info.id, page, im, [1, 0, 0, 1, 0, 0], i); }, false, t); } catch (e) { toast((e as Error).message, 'error'); } },
   exportImage: () => void exportImage(),
   resetCrop: () => void edit(async (d) => ((await ready(d)) ? api.cropItem(d.info.id, d.sel.page, d.sel.items[0], null) : null)),
   group: () => void edit(async (d) => (d.sel.items.length > 1 ? api.group(d.info.id, d.sel.page, d.sel.items) : null)),
@@ -459,7 +460,7 @@ const objectMenu = (): MenuItem[] => { const t = app.cur, off = !t?.sel.items.le
   { label: 'Rotate right 90°', run: () => rot(1), off: any }, { label: 'Rotate left 90°', run: () => rot(-1), off: any }, '-',
   allOff() ? { label: 'Show', run: () => setShown(true) } : { label: 'Hide', key: `${C}3`, run: () => setShown(false), off }, { label: 'Show all on this page', key: `${C}${A}3`, run: showAll, off: !t }, '-',
   { label: 'Cut', key: `${C}X`, run: () => clip(true), off: off && !text }, { label: 'Copy', key: `${C}C`, run: () => clip(false), off: off && !text && !picked }, { label: 'Paste', key: `${C}V`, run: pasteAny, off: !t }, { label: 'Duplicate', key: `${C}D`, run: () => cmd('duplicate'), off }, { label: 'Delete', key: 'Del', run: erase, off: any && !text && !organizing() }]; };
-const editMenu = (): MenuItem[] => { const none = !pickedText(); return [{ label: 'Cut', key: `${C}X`, run: () => clip(true), off: none }, { label: 'Copy', key: `${C}C`, run: () => clip(false), off: none }, { label: 'Paste', key: `${C}V`, run: pasteAny }, '-', { label: 'Select all', key: `${C}A`, run: selectAllText }, { label: 'Finish editing', key: 'Esc', run: () => void endText() }]; };
+const editMenu = (): MenuItem[] => { const none = !pickedText(); return [{ label: 'Cut', key: `${C}X`, run: () => clip(true), off: none }, { label: 'Copy', key: `${C}C`, run: () => clip(false), off: none }, { label: 'Paste', key: `${C}V`, run: pasteAny }, '-', { label: 'Select all', key: `${C}A`, run: selectAllText }, { label: 'Finish editing', key: 'Esc', run: () => void finishText() }]; };
 const textMenu = (): MenuItem[] => [{ label: 'Copy', key: `${C}C`, run: copyText, off: !picked }, '-', { label: 'Highlight', run: () => markPicked('highlight'), off: !picked }, { label: 'Underline', run: () => markPicked('underline'), off: !picked }, { label: 'Strike out', run: () => markPicked('strike'), off: !picked }, '-', { label: 'Select all text', key: `${C}A`, run: pickAll }];
 const keysDialog = () => dialog('Keyboard shortcuts', [h('div', { class: 'keys' }, ...([['Select', 'V'], ['Text', 'T'], ['Select text to copy', 'X'], ['Hand (or hold Space)', 'H'], ['Rectangle', 'R'], ['Ellipse', 'O'], ['Line', 'L'], ['Arrow', 'A'], ['Pen', 'P'], ['Highlight', 'K'], ['Underline', 'U'], ['Strikethrough', 'S'], ['Sticky note', 'N'], ['Text box comment', 'B'], ['Callout', 'Q'], ['Stamp', 'D'], ['Signature', 'G'], ['Mark for redaction', 'M'], ['Add image', 'I'], ['Crop', 'C'], ['Undo', `${C}Z`], ['Redo', `${C}${S}Z`], ['Save', `${C}S`], ['Find', `${C}F`], ['Bring forward', `${C}]`], ['Send backward', `${C}[`], ['Group', `${C}G`], ['Split group', `${C}${S}G`], ['Hide', `${C}3`], ['Show all on this page', `${C}${A}3`], ['Nudge', 'Arrow keys'], ['Nudge 10 points', 'Shift+arrows'], ['Duplicate while moving', 'Alt+drag'], ['Move in a straight line', 'Shift+drag'], ['Turn off snapping', `${C}drag`], ['Zoom', `${C}scroll`]] as const).map(([a, b]) => h('div', null, a, h('kbd', null, b))))], 'Close', { wide: true, only: true });
 /** The less common fonts are only fetched when they are used, which takes a connection. */
@@ -573,7 +574,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (typing || !t || e.altKey) return;
-  if (text && !tg.closest('button')) { if (e.key === 'Escape') void endText(); else toText(); return; }
+  if (text && !tg.closest('button')) { if (e.key === 'Escape') void finishText(); else toText(); return; }
   if (!(tg.closest('button') && /^(Enter| |Tab|Escape)$/.test(e.key)) && toBox()) return;
   if (e.key === 'Escape') { if (picked) unpickText(); else if (crop) { endCrop(); setTool('select'); } else if (app.tool !== 'select') setTool('select'); else void Promise.resolve(busy()).then(() => { t.sel = noSel(t.page); emit('sel'); }); return; }
   if (e.key === 'Enter' && crop && !tg.closest('button')) return run(confirmCrop);
@@ -625,6 +626,7 @@ $('#scroll').addEventListener('contextmenu', (e) => { if (!app.cur) return; e.pr
 window.addEventListener('beforeunload', (e) => { if (app.tabs.some((t) => t.info.dirty) || text || boxOpen() || typing()) { e.preventDefault(); e.returnValue = true; } });
 (window as unknown as { launchQueue?: { setConsumer: (f: (p: { files: FileSystemFileHandle[] }) => void) => void } }).launchQueue?.setConsumer(async (p) => { for (const f of p.files) await openFile(await f.getFile(), f); });
 
+startPhone({ menus: MENUS, objectMenu, clip: (away) => void clip(away), paste: () => void pasteAny(), copyText: () => void copyText(), open: () => void open(), save: () => void save(), show, close: (t) => void closeTab(t), undo: () => void history('undo'), redo: () => void history('redo'), find: () => find() });
 startFiles(async (info, name) => addTab(newTab(info, name)));
 toolbar(store('toolbar') === '0');
 theme(store('theme') ?? 'dark');

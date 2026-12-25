@@ -5,9 +5,9 @@ import type { RGB } from '../core/content';
 import { FAMILY_LIST, familyOf } from '../core/families';
 import { apply, toView, fromView, IDENT, turn, within, type Mat } from '../core/geom';
 import { app, busy, cached, edit, emit, getContent, on, pageNo, settled, store, whenFonts, type Tab, type Tool } from './app';
-import { $, btn, dialog, field, h, hex, icon, redraw, showMenu, unhex } from './dom';
+import { $, btn, dialog, field, forFingers, h, hex, icon, redraw, showMenu, unhex } from './dom';
 import { cmd, pageMenu } from './commands';
-import { applyT, cropSelected, endText, formatText, goPage, onNote, pageSize, paint, reveal, selBox, selFrame, setTool, text, textSend, textStyleNow, toolPanels, toText } from './view';
+import { applyT, cropSelected, endText, fingers, formatText, goPage, onNote, pageSize, paint, reveal, selBox, selFrame, setTool, text, textSend, textStyleNow, toolPanels, toText } from './view';
 import { markPicked, pickAll, picked } from './pick';
 import { api, idleApi } from './rpc';
 
@@ -132,7 +132,9 @@ const itemProps = (t: Tab, c: PageContent): Node[] => {
         const ta = h('textarea', { id: 'note', placeholder: 'Write a comment', 'aria-label': 'Comment text', value: a.text });
         ta.addEventListener('keydown', (e) => { if (!e.ctrlKey && !e.metaKey) e.stopPropagation(); });
         ta.addEventListener('change', () => void edit(() => api.updateAnnots(t.info.id, page, [a.id], { text: ta.value }), true));
-        out.push(h4(a.author ? `Comment by ${a.author}` : 'Comment'), ta);
+        const said = [h4(a.author ? `Comment by ${a.author}` : 'Comment'), ta];
+        // What a comment says comes first where there is little room.
+        if (document.body.classList.contains('phone')) out.splice(1, 0, ...said); else out.push(...said);
       }
       out.push(row(h('span', { class: 'grow' }), btn('trash', 'Delete', () => cmd('delete'))));
     }
@@ -190,6 +192,7 @@ const drawProps = () => {
       if (e) out.push(h('p', { class: 'hint' }, e));
     }
   }
+  for (const x of out ?? []) if (x instanceof HTMLElement && x.classList.contains('hint')) x.textContent = forFingers(x.textContent!);
   redraw(props, ...(out ?? []));
 };
 on(['sel', 'tool', 'text', 'content', 'page', 'doc', 'tabs'], drawProps);
@@ -198,13 +201,16 @@ onNote((id) => { const t = app.cur, c = t && cached(t, t.sel.page); if (c && !t!
 // ---- lower dock: objects, layers, comments
 let tab: 'objects' | 'layers' | 'comments' = 'objects';
 const drawTabs = () => $('#dtabs').replaceChildren(...(['objects', 'layers', 'comments'] as const).map((n) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(tab === n), class: tab === n ? 'on' : '', onclick: () => { tab = n; drawTabs(); drawPanel(); } }, n[0].toUpperCase() + n.slice(1))));
-const RH = 26;
+/** How high a row is. Fingers need more. */
+let RH = 26;
+export const panelTab = (n: typeof tab) => { tab = n; drawTabs(); drawPanel(); };
 const label = (o: ItemInfo) => o.kind === 'text' ? (o.chars?.join('').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Text') : ({ path: 'Shape', image: 'Image', form: 'Group', shading: 'Gradient' } as Record<string, string>)[o.kind];
 let dragFrom: number[] = [];
 const drawObjects = (t: Tab) => {
   const page = t.sel.items.length ? t.sel.page : t.page, c = cached(t, page);
   if (!c) { void getContent(t, page); if (!panel.querySelector('.vlist')) panel.replaceChildren(h('p', { class: 'empty' }, 'Reading page…')); return; }
-  if (!c.items.length) { panel.replaceChildren(h('p', { class: 'empty' }, c.error ?? 'Nothing on this page yet. Add text, images or shapes with the tools on the left.')); return; }
+  if (!c.items.length) { panel.replaceChildren(h('p', { class: 'empty' }, c.error ?? forFingers('Nothing on this page yet. Add text, images or shapes with the tools on the left.'))); return; }
+  RH = fingers() ? 44 : 26;
   const n = c.items.length, list = h('div', { class: 'vlist', style: `height:${n * RH}px`, role: 'listbox', 'aria-label': 'Objects, front to back', 'aria-multiselectable': 'true' });
   const S = new Set(t.sel.page === page ? t.sel.items : []);
   const names = new Map(t.info.layers.map((l) => [l.id, l.name]));

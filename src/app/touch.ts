@@ -156,11 +156,11 @@ if (vv) {
     const up = keysUp();
     root.style.setProperty('--vh', up ? `${vv.height}px` : ''); root.style.setProperty('--vt', up ? `${vv.offsetTop}px` : '');
     if (up === was) return;
-    was = up;
+    was = up; document.body.classList.toggle('kbd', up);
     // Once everything has moved to its new place.
-    requestAnimationFrame(() => { if (!up) return; if (text) keepCaret(); else { const f = document.activeElement as HTMLElement | null; if (f && scroll.contains(f) && f !== scroll) f.scrollIntoView({ block: 'nearest' }); } });
+    requestAnimationFrame(() => { if (!up) return; if (text) keepCaret(); else { const f = document.activeElement as HTMLElement | null; if (f && f !== scroll && f.closest('#scroll,.dock,dialog')) f.scrollIntoView({ block: 'nearest' }); } });
   };
   vv.addEventListener('resize', fitIn); vv.addEventListener('scroll', fitIn);
 }
 // Safari on phones zooms in on fields with small letters. This stops that, but not zooming by hand.
-if (/iP(hone|ad|od)/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) document.querySelector('meta[name=viewport]')?.setAttribute('content', 'width=device-width,initial-scale=1,maximum-scale=1');
+if (/iP(hone|ad|od)/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) document.querySelector('meta[name=viewport]')?.setAttribute('content', 'width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover');

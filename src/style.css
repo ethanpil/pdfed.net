@@ -268,3 +268,87 @@ input.ff::selection,textarea.ff::selection{background:#2f8cff55}
 .stp{background:#fff;border:2px solid;border-radius:6px;font-weight:700;font-size:11px;padding:6px 4px;min-height:30px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .stp.on{outline:2px solid var(--sel);outline-offset:1px}
 .own{display:flex;gap:4px;margin-bottom:6px}.own .stp{flex:1;min-width:0}
+
+/* ---- phones */
+.ptop,.pfoot,.ppill,.shead,.veil{display:none}
+.phone .top,.phone .actions,.phone .tools,.phone .tabs,.phone .status,.phone .ruler{display:none}
+.phone.rulers .scroll{inset:0}
+.phone main{flex-direction:column;position:relative}
+.phone .ptop{display:flex;align-items:center;flex:none;height:calc(48px + env(safe-area-inset-top));padding:env(safe-area-inset-top) max(2px,env(safe-area-inset-right)) 0 max(2px,env(safe-area-inset-left));background:var(--chrome);border-bottom:1px solid var(--line)}
+.phone .ptop .ib{width:46px;height:46px}
+.phone .ptop .ic{width:22px;height:22px}
+.pname{flex:1;min-width:0;display:flex;align-items:center;justify-content:flex-start;gap:4px;height:46px;padding:0 6px;font-size:15px;font-weight:600}
+.pname span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pname small{flex:none;min-width:20px;padding:1px 5px;border:1.5px solid currentColor;border-radius:5px;font-size:11px;text-align:center}
+.phone .pname .ic{width:16px;height:16px;color:var(--dim)}
+.phone .pfoot{display:block;flex:none;background:var(--chrome);border-top:1px solid var(--line);padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.phone .pfoot:empty{display:none}
+.pbar,.prow,.ptrow{display:flex;min-width:0}
+.ptrow .prow{flex:1}
+.pout.side{display:none}
+.pbar{height:58px}
+.k-tools>.pb{flex:1;padding:0 2px}
+.pbar .prow{flex:1}
+.prow{overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}
+.pout{flex:none;display:flex;border-right:1px solid var(--soft)}
+.pb{flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-width:62px;height:58px;padding:0 6px;font-size:11px;white-space:nowrap;border-radius:0}
+.pb .ic{width:22px;height:22px}
+.pb.on{color:var(--acc);box-shadow:inset 0 2px var(--acc)}
+.pb .pg1{height:22px;line-height:22px;font-size:17px;font-style:normal}
+.pb input[type=color]{width:26px;height:22px;min-height:0;border-radius:4px}
+.ptray{border-bottom:1px solid var(--line)}
+.ptray p{margin:0;padding:8px 14px 0;color:var(--dim);font-size:13px;text-align:center}
+.phone .ppill:not([hidden]){display:block;position:absolute;left:50%;bottom:10px;transform:translateX(-50%);z-index:7;height:32px;padding:0 14px;border-radius:16px;background:#111c;color:#fff;font-size:13px;font-variant-numeric:tabular-nums}
+.ppill::before{content:"";position:absolute;inset:-7px}
+.phone .dock{display:none;width:auto;border:0}
+.phone.sheet .dock{display:flex;flex:none;height:46%;border-top:1px solid var(--soft);border-radius:14px 14px 0 0;overflow:hidden;box-shadow:0 -6px 20px #0004}
+.phone.sh-full .dock{position:absolute;inset:0;height:100%;z-index:9;border-radius:0}
+.phone.kbd.sheet .pfoot{display:none}
+.phone.kbd.sheet .dock{height:72%}
+.phone .shead{display:flex;align-items:center;flex:none;height:46px;padding:4px 2px 0 16px;position:relative;touch-action:none;cursor:grab;font-size:15px}
+.shead b{flex:1}
+.shead i{position:absolute;left:50%;top:6px;width:36px;height:4px;margin-left:-18px;border-radius:2px;background:var(--soft)}
+.phone .shead .ib{width:44px;height:42px}
+.phone.sh-props #props{flex:1;max-height:none;border:0;padding:4px 16px 20px}
+.phone #props h3,.phone.sh-props .dtabs,.phone.sh-props #panel,.phone.sh-panel #props{display:none}
+.phone .veil{display:block;position:fixed;inset:0;z-index:59;background:#0008;touch-action:none}
+.phone .veil.gone{background:none}
+.menu.low{left:0!important;right:0;top:auto!important;bottom:calc(100% - var(--vh) - var(--vt,0px));max-height:calc(var(--vh)*.82);border-radius:14px 14px 0 0;border-width:1px 0 0;padding:6px 6px calc(10px + env(safe-area-inset-bottom));overscroll-behavior:contain}
+.menu.low button{align-items:center;justify-content:flex-start;gap:14px;min-height:46px;padding:4px 14px 4px 16px;font-size:16px;text-align:left}
+.menu.low button span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.menu.low button .ic{color:var(--dim)}
+.menu.low button:focus:not(:focus-visible){background:none;color:inherit}
+.menu.low kbd{display:none}
+.menu.low .on::before{left:auto;right:16px}
+.mt{margin:0;padding:10px 16px 8px;color:var(--dim);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.phone #toast{bottom:calc(76px + env(safe-area-inset-bottom))}
+.touch .zone>span{display:none}
+@media (max-height:480px){
+.phone .ptop{height:42px;padding-top:0}.phone .ptop .ib,.pname{height:42px}
+.phone .ptray p,.phone .ptray+.pbar{display:none}
+.phone .ptray{border:0}.pout.side{display:flex}
+.pbar,.pb{height:50px}.pb{gap:2px}
+.phone main{display:grid;grid-template:minmax(0,1fr) auto/minmax(0,1fr) auto}
+.phone .pfoot{grid-column:1/-1;grid-row:2}
+.phone.sheet .dock,.phone.kbd.sheet .dock{height:auto!important;width:min(46vw,380px);border-radius:0;border-left:1px solid var(--soft);border-top:0;box-shadow:none}
+.phone.sh-full .dock{position:static}
+.shead i{display:none}
+.phone .shead{cursor:default}
+}
+/* Room for fingers. */
+.touch .dock .ib,.touch .bar .ib{width:42px;height:40px}
+.touch .dock .b,.touch .bar .b,.touch dialog .b,.touch .otool .b,.touch .wel .b{min-height:42px;padding:6px 14px;font-size:14px}
+.touch .dock input:not([type=checkbox],[type=range]),.touch .dock select,.touch .bar input,.touch dialog input:not([type=checkbox],[type=radio],[type=range]),.touch dialog select{min-height:42px;font-size:16px}
+.touch .dock textarea,.touch dialog textarea{font-size:16px}
+.touch input[type=color]{width:52px}
+.touch :is(.dock,dialog,.bar) :is(input[type=checkbox],input[type=radio]){width:22px;min-height:22px;height:22px}
+.touch .dock .seg button{height:42px;min-width:44px}
+.touch .dock,.touch dialog{font-size:14px}
+.touch #props h3{font-size:16px}.touch #props h4{font-size:13px}
+.touch .row{gap:10px;margin-bottom:10px}
+.touch .dtabs{height:44px}
+.touch .ob{height:44px;gap:10px}
+.touch .vlist .ob{left:46px}
+.touch .ey{left:0;width:46px;height:44px!important}
+.touch .ob .ic,.touch .ey .ic{width:20px;height:20px}
+.touch .ly>button:nth-child(2){height:42px}

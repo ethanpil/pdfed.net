@@ -10,7 +10,7 @@ import { btn, dateText, h, hex, pickFiles, s, toast, unhex } from './dom';
 import { IMG, readImage } from './images';
 import { boxControls, color, h4, number, opacity, row } from './panels';
 import { api } from './rpc';
-import { fingers, drag, handleTo, enders, extras, k, live, overlay, pageAt, pageLayers, pageSize, ptIn, setDraft, setTool, toolDown, toolPanels, viewToPage, type PageEl } from './view';
+import { closeUp, stepBack, fingers, drag, handleTo, enders, extras, k, live, overlay, pageAt, pageLayers, pageSize, ptIn, setDraft, setTool, toolDown, toolPanels, viewToPage, type PageEl } from './view';
 
 type Pt = [number, number];
 /** The box being typed in: a new one, or the comment `id`. */
@@ -49,8 +49,10 @@ const start = (t: Tab, pid: number, id: number | null, free: Free, was: string, 
   ta.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; } if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); finish(); setTool('select'); } else if (e.key === 'Tab') { e.preventDefault(); ta.setRangeText('    ', ta.selectionStart, ta.selectionEnd, 'end'); ta.dispatchEvent(new Event('input')); } else if ((e.ctrlKey || e.metaKey) && /^[sp]$/i.test(e.key)) return; e.stopPropagation(); });
   for (const n of ['pointerdown', 'dblclick', 'contextmenu', 'copy', 'cut', 'paste']) ta.addEventListener(n, (e) => e.stopPropagation());
   open = { t, pid, id, free, was: tidy(was), ta, look };
-  place(); overlay();
+  place(); overlay(); emit('tool');
   ta.focus({ preventScroll: true });
+  closeUp(free.size * k() * 1.2, () => { const r = ta.getBoundingClientRect(); return [r.left, r.top]; });
+  place();
 };
 /** Puts what was typed on the page. */
 const finish = () => {
@@ -61,7 +63,7 @@ const finish = () => {
   // Such as when its font can't be fetched. What was typed mustn't be lost.
   const again = (r: unknown) => { if (r || !text || open || app.cur !== t || pageNo(t, pid) < 0) return; if (id === null) setTool(o.free.tip ? 'callout' : 'freetext'); start(t, pid, id, o.free, o.was, o.look); open!.ta.value = o.ta.value; place(); };
   const high = o.ta.offsetHeight / k();
-  o.ta.remove(); overlay();
+  o.ta.remove(); overlay(); stepBack(); emit('tool');
   if (id === null) {
     if (!text) return;
     // What would hang off the end of the page is moved up onto it.
@@ -80,7 +82,7 @@ export const boxOpen = () => !!open && tidy(open.ta.value) !== open.was;
 export const boxDraft = (t: Tab) => (open?.t === t && boxOpen() && tidy(open.ta.value) ? { pid: open.pid, id: open.id, spec: { type: 'FreeText' as const, geo: [], ...open.look, free: open.free, text: tidy(open.ta.value), author: app.author } } : undefined);
 enders.push(finish);
 document.addEventListener('pointerdown', (e) => {
-  if (!open || (e.target as Element).closest('.boxed,#props,dialog,.menu')) return;
+  if (!open || (e.target as Element).closest('.boxed,#props,.shead,.pfoot,dialog,.menu,.veil')) return;
   finish();
   if (/^(freetext|callout)$/.test(app.tool)) setTool('select');
 }, true);

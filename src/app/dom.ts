@@ -23,6 +23,7 @@ export const s = <K extends keyof SVGElementTagNameMap>(t: K, p: Props | null = 
 export const $ = <T extends HTMLElement>(q: string) => document.querySelector<T>(q)!;
 
 const I: Record<string, string> = {
+  menu: 'M3 5.500h14M3 10h14M3 14.500h14', more: 'M4 9.300a.7.7 0 1 0 0 1.400.7.7 0 0 0 0-1.400zM10 9.300a.7.7 0 1 0 0 1.400.7.7 0 0 0 0-1.400zM16 9.300a.7.7 0 1 0 0 1.400.7.7 0 0 0 0-1.400z', sliders: 'M3 6h7M14 6h3M12 4v4M3 14h3M10 14h7M8 12v4', check: 'M4 10.500l4 4 8-9', left1: 'M12 5l-5 5 5 5', right1: 'M8 5l5 5-5 5',
   github: 'M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z',
   select: 'M5 2.5v13l3.4-3.2 2.3 5 2-.9-2.3-4.9h4.6z', text: 'M4 6V4h12v2M10 4v12M7.5 16h5', hand: 'M7 10V4.8a1.2 1.2 0 0 1 2.4 0V9m0-5.4a1.2 1.2 0 0 1 2.4 0V9m0-4a1.2 1.2 0 0 1 2.4 0v5.5c0 4-1.6 6.5-5 6.5-2.8 0-3.8-1.400-5.200-4L3 10.800c-.5-1.100 1-2 1.900-1L7 12',
   rect: 'M3.500 5h13v10h-13z', ellipse: 'M10 4.500c4 0 7 2.400 7 5.500s-3 5.500-7 5.500-7-2.400-7-5.500 3-5.500 7-5.500z', line: 'M4 16 16 4', arrow: 'M4 16 15.500 4.500M9 4.500h6.500V11', ink: 'M3 14c2-6 4-8 5-7s-3 7-1 8 4-7 6-6-1 5 0 6 2 0 4-2',
@@ -41,9 +42,11 @@ export const icon = (n: string) => s('svg', { viewBox: n === 'github' ? '0 0 16 
 export const btn = (ic: string, label: string, on: (e: MouseEvent) => void, p: Props = {}) => h('button', { type: 'button', class: 'ib', title: label, 'aria-label': label, onclick: on, ...p }, icon(ic));
 
 let toastTimer = 0;
+/** There is nothing to click with a finger. */
+export const forFingers = (s: string) => (document.body.classList.contains('touch') ? s.replace(/Press Esc or click/g, 'Tap').replace(/Double-click/g, 'Double-tap').replace(/double-click/g, 'double-tap').replace(/\bClick\b/g, 'Tap').replace(/\bclick\b/g, 'tap').replace('triple-click', 'triple-tap').replace(' on the left', ' below').replace(/, and press Tab for the next one/, '') : s);
 export const toast = (msg: string, kind: 'info' | 'error' = 'info') => {
   const t = $('#toast');
-  t.textContent = msg; t.className = `show ${kind}`;
+  t.textContent = forFingers(msg); t.className = `show ${kind}`;
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => (t.className = ''), Math.max(3200, msg.length * 55));
 };
@@ -68,13 +71,25 @@ export const redraw = (el: HTMLElement, ...kids: (Node | string)[]) => {
   if (n instanceof HTMLInputElement) n.select();
 };
 export const field = (label: string, el: HTMLElement) => h('label', { class: 'field' }, h('span', null, label), el);
-export type MenuItem = { label: string; key?: string; run?: () => unknown; off?: boolean; on?: boolean } | '-';
+export type MenuItem = { label: string; key?: string; run?: () => unknown; off?: boolean; on?: boolean; ic?: string; /** Leads to another menu. */ more?: boolean } | '-';
 let menuEl: HTMLElement | null = null, writing: HTMLElement | null = null;
-export const closeMenu = () => { menuEl?.remove(); menuEl = null; document.querySelectorAll('.menubar .open').forEach((b) => b.classList.remove('open')); writing?.focus({ preventScroll: true }); writing = null; };
+export const closeMenu = () => {
+  menuEl?.remove(); menuEl = null;
+  // What the finger does until it lets go isn't meant for what is behind.
+  const v = veil; veil = null;
+  if (v) { v.classList.add('gone'); setTimeout(() => v.remove(), 350); }
+  document.querySelectorAll('.menubar .open').forEach((b) => b.classList.remove('open')); writing?.focus({ preventScroll: true }); writing = null; };
 export const menuOpen = () => !!menuEl;
-export const showMenu = (items: MenuItem[], x: number, y: number, side?: (d: number) => void) => {
+let veil: HTMLElement | null = null;
+/** On phones it comes up from below, with a title and room for fingers. */
+export const showMenu = (items: MenuItem[], x: number, y: number, side?: (d: number) => void, title = '') => {
   closeMenu();
-  const m = (menuEl = h('div', { class: 'menu', role: 'menu' }, ...items.map((i) => i === '-' ? h('hr') : h('button', { type: 'button', role: 'menuitem', disabled: !!i.off, class: i.on ? 'on' : '', onclick: () => { closeMenu(); void i.run?.(); } }, h('span', null, i.label), i.key ? h('kbd', null, i.key) : null))));
+  const low = document.body.classList.contains('phone');
+  if (low) {
+    const v = (veil = h('div', { class: 'veil' }));
+    document.body.append(v);
+  }
+  const m = (menuEl = h('div', { class: low ? 'menu low' : 'menu', role: 'menu', 'aria-label': title || undefined }, title && low ? h('p', { class: 'mt' }, title) : '', ...items.map((i) => i === '-' ? h('hr') : h('button', { type: 'button', role: 'menuitem', disabled: !!i.off, class: i.on ? 'on' : '', onclick: () => { closeMenu(); void i.run?.(); } }, i.ic && low ? icon(i.ic) : null, h('span', null, i.label), i.more ? icon('right1') : i.key ? h('kbd', null, i.key) : null))));
   document.body.append(m);
   if (document.activeElement instanceof HTMLTextAreaElement) writing = document.activeElement; // goes on when the menu closes
   const r = m.getBoundingClientRect();

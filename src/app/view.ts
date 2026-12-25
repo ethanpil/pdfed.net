@@ -5,7 +5,9 @@ import { app, busy, cached, edit, emit, getContent, noSel, on, pageNo, settle, s
 import { $, btn, h, hex, s, toast } from './dom';
 import { api, renderApi } from './rpc';
 
-const PT = 96 / 72, GAP = 18, MAXPX = 14e6;
+const PT = 96 / 72, MAXPX = 14e6;
+/** The room around pages. */
+const gap = () => (document.body.classList.contains('phone') ? 8 : 18);
 const scroll = $('#scroll'), content = $('#content'), float = $('#float');
 const dpr = () => Math.min(3, devicePixelRatio || 1);
 
@@ -36,15 +38,15 @@ export const paint = (c: HTMLCanvasElement, b: Bitmap) => {
 // ---- layout and rendering
 export const relayout = () => {
   const t = app.cur;
-  tops = []; heights = []; widths = []; total = GAP; wide = 0;
+  tops = []; heights = []; widths = []; total = gap(); wide = 0;
   if (!t) { for (const e of live.values()) e.div.remove(); live.clear(); return; }
   const z = k();
   t.info.pages.forEach((_, i) => {
     const [w, q] = pageSize(t, i);
     tops.push(total); widths.push(Math.round(w * z)); heights.push(Math.round(q * z));
-    total += heights[i] + GAP; wide = Math.max(wide, widths[i]);
+    total += heights[i] + gap(); wide = Math.max(wide, widths[i]);
   });
-  content.style.width = Math.max(scroll.clientWidth, wide + GAP * 2) + 'px';
+  content.style.width = Math.max(scroll.clientWidth, wide + gap() * 2) + 'px';
   content.style.height = Math.max(scroll.clientHeight, total) + 'px';
   update();
 };
@@ -63,7 +65,7 @@ const current = (t: Tab) => {
 const unpick = (t: Tab) => { if (t.psel.size === 1 && !t.psel.has(t.page)) { t.psel = new Set(); emit('page'); } };
 /** Makes page `i` the current one where it is. */
 const touch = (i: number) => { const t = app.cur!; t.aim = { page: i, top: scroll.scrollTop }; if (t.page !== i) { t.page = i; emit('page'); } unpick(t); };
-const left = (i: number) => Math.round((Math.max(scroll.clientWidth, wide + GAP * 2) - widths[i]) / 2);
+const left = (i: number) => Math.round((Math.max(scroll.clientWidth, wide + gap() * 2) - widths[i]) / 2);
 const makePage = (i: number, id: number): PageEl => {
   const base = h('canvas', { class: 'base' }), detail = h('canvas'), lift = h('div', { class: 'lift' }), g = s('g'), ov = s('svg', { class: 'ov' }, g);
   const div = h('div', { class: 'page' }, base, detail, lift, ov);
@@ -144,7 +146,7 @@ new ResizeObserver(() => relayout()).observe(scroll);
 export const goPage = (i: number, keepPicked = false) => {
   const t = app.cur;
   if (!t || tops[i] === undefined) return;
-  scroll.scrollTop = tops[i] - GAP / 2;
+  scroll.scrollTop = tops[i] - gap() / 2;
   t.aim = { page: i, top: scroll.scrollTop };
   update();
   if (!keepPicked) unpick(t);
@@ -168,11 +170,13 @@ export const setZoom = (z: number, cx?: number, cy?: number) => {
   update(); emit('zoom');
   if (text) void textSend({ t: 'none' });
 };
+/** The zoom at which a page fills this many pixels across. */
+export const wholeWidth = (t: Tab, page: number, n: number) => (n - gap() * 2) / (pageSize(t, page)[0] * PT);
 export const fit = (how: 'width' | 'page') => {
   const t = app.cur;
   if (!t) return;
-  const [w, q] = pageSize(t, t.page), a = (scroll.clientWidth - GAP * 2) / (w * PT), p = t.page;
-  setZoom(how === 'width' ? a : Math.min(a, (scroll.clientHeight - GAP) / (q * PT)));
+  const q = pageSize(t, t.page)[1], a = wholeWidth(t, t.page, scroll.clientWidth), p = t.page;
+  setZoom(how === 'width' ? a : Math.min(a, (scroll.clientHeight - gap()) / (q * PT)));
   goPage(p, true);
 };
 scroll.addEventListener('wheel', (e) => {
@@ -793,7 +797,9 @@ const enter = async (x: TextSess, str: string): Promise<void> => {
 /** The words picked in the text being edited. */
 export const pickedText = () => (text ? text.st.chars.slice(Math.min(text.a, text.b), Math.max(text.a, text.b)).join('') : '');
 /** Hands the keyboard back to the text being edited, if there is any. */
-export const toText = () => text?.ta.focus({ preventScroll: true });
+export const toText = () => { if (!keyboard.away) text?.ta.focus({ preventScroll: true }); };
+/** Whether something else is in the place of the keyboard on the screen. */
+export const keyboard = { away: false };
 // Buttons and empty spots around the page don't take it away in the first place.
 window.addEventListener('mousedown', (e) => { if (text && !(e.target as Element).closest?.('#scroll,input,select,textarea,label,dialog,[draggable]')) e.preventDefault(); }, true);
 export const formatText = (patch: Partial<TextStyle>) => { const x = text; if (x) { void textSend({ t: 'fmt', a: Math.min(x.a, x.b), b: Math.max(x.a, x.b), patch }); toText(); } };
@@ -888,7 +894,7 @@ const makeTa = () => {
     if (nav[e.key]) { let d = nav[e.key]; if (ctl && (d === 'home' || d === 'u')) d = 'top'; else if (ctl && (d === 'end' || d === 'd')) d = 'bot'; else if (mac && e.metaKey && (d === 'l' || d === 'r')) d = d === 'l' ? 'home' : 'end'; move(d, sh, word); }
     else if (e.key === 'Backspace') del(-1, word);
     else if (e.key === 'Delete') del(1, word);
-    else if (e.key === 'Escape') void endText();
+    else if (e.key === 'Escape') void finishText();
     else if (e.key === 'Tab') void insert('    ');
     else if (ctl && !e.altKey && e.key.toLowerCase() === 'a') selectAllText();
     else if (ctl && e.key.toLowerCase() === 'z') void textSend({ t: sh ? 'redo' : 'undo' });
@@ -905,6 +911,27 @@ const makeTa = () => {
   ta.addEventListener('paste', (e) => { e.preventDefault(); e.stopPropagation(); const v = e.clipboardData!.getData('text/plain'); if (v) void insert(v); });
   return ta;
 };
+/** The zoom from before words were brought closer, and after. */
+let nearer: { t: Tab; from: number; to: number; left: number; top: number; at: () => [number, number] } | null = null;
+/** Words too small to read are no good to type in. `high` is how high a line is on the screen, and `at` where it is, in the window. */
+export const closeUp = (high: number, at: () => [number, number]) => {
+  const t = app.cur, to = t ? Math.min(6, (t.zoom * 19) / Math.max(1, high)) : 0;
+  if (!t || !document.body.classList.contains('phone') || high > 15) return;
+  nearer = { ...(nearer?.t === t && nearer.to === t.zoom ? nearer : { t, from: t.zoom, left: scroll.scrollLeft, top: scroll.scrollTop }), to, at };
+  setZoom(to, ...at());
+};
+/** Back to how it was before, unless the zoom was changed since. */
+export const stepBack = () => {
+  const n = nearer; nearer = null;
+  if (!n || app.cur !== n.t || n.t.zoom !== n.to) return;
+  const was = n.at();
+  setZoom(n.from, ...was);
+  const [, y] = n.at(), r = scroll.getBoundingClientRect(), dy = scroll.scrollTop - n.top;
+  // Unless that would put what was typed out of sight.
+  if (y + dy > r.top && y + dy < r.bottom - 20) { scroll.scrollLeft = n.left; scroll.scrollTop = n.top; }
+};
+/** Puts what was typed on the page and is done with it. */
+export const finishText = () => endText().then(stepBack);
 export const beginText = async (on: number, item: number | null, at1: Pt | null, fresh?: { m: Mat; width: number }) => {
   const t = app.cur!, { id, rev } = t.info.pages[on];
   holdKeys();
@@ -929,6 +956,8 @@ export const beginText = async (on: number, item: number | null, at1: Pt | null,
     t.sel = noSel(page); hover = null;
     showText(st); emit('sel');
     ta.focus({ preventScroll: true });
+    const l = caretLine(st, c);
+    if (l) closeUp(Math.hypot(l[1][0] - l[0][0], l[1][1] - l[0][1]) * k(), () => { const r = el.div.getBoundingClientRect(), i = Math.max(0, pageNo(t, id)), p = t.info.pages[i], [x, y] = viewPt(p.box, p.rot, ...l[0]); return [r.left + x * k(), r.top + y * k()]; });
     keepCaret();
   } catch (e) { toast((e as Error).message, 'error'); } finally { starting = false; letKeys(); }
 };
@@ -1025,7 +1054,7 @@ const textDown = async (ev: PointerEvent) => {
   if (!c || app.cur !== t || gone(e)) { letKeys(); return; }
   const i = hitText(c, p);
   if (i >= 0) { void beginText(e.i, i, p); return; }
-  if (was && app.tool !== 'text') { letKeys(); return; }
+  if (was && app.tool !== 'text') { letKeys(); stepBack(); return; }
   let q = p;
   const place = () => {
     marquee = null; overlay();
@@ -1063,8 +1092,8 @@ const pan = (ev: PointerEvent) => {
   scroll.classList.add('grab');
   drag(ev, null, (m) => { scroll.scrollLeft = x - (m.clientX - ev.clientX); scroll.scrollTop = y - (m.clientY - ev.clientY); }, () => scroll.classList.remove('grab'));
 };
-export let noteAdded: (id: number) => void = () => {};
-export const onNote = (f: (id: number) => void) => { noteAdded = f; };
+const noted: ((id: number) => void)[] = [], noteAdded = (id: number) => noted.forEach((f) => f(id));
+export const onNote = (f: (id: number) => void) => { noted.push(f); };
 /** Whether the button went down twice in quick succession at the same spot. */
 export let twice = false;
 /** How often in a row the button went down at the same spot. The browser only counts that for clicks. */

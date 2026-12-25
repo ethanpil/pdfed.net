@@ -30,6 +30,8 @@ const picked = (): string | null => {
 };
 export const stats = h('div', { class: 'stats' });
 const item = (cls: string, label: string, v: string, tip: string) => h('span', { class: cls, title: tip }, label ? h('b', null, label) : null, v);
+/** The same in a few words, for a menu. */
+export const statsText = (): string => { const t = app.cur, m = used(); if (!t) return ''; const i = Math.min(t.page, t.info.pages.length - 1), [w, q] = pageSize(t, i).map((v) => v * t.info.pages[i].unit); return [t.size ? weigh(t.size) : 'Not saved yet', `${len(w)} × ${len(q)} ${INCH ? 'in' : 'mm'}`, ...(m ? [`${weigh(m.all)} memory`] : []), ...(t.info.dirty && t.size ? ['unsaved'] : [])].join(' · '); };
 export const drawStats = () => {
   const t = app.cur;
   if (!t) { stats.replaceChildren(); return; }
