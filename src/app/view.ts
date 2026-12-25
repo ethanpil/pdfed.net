@@ -191,7 +191,7 @@ let guides: { page: number; l: [number, number, number, number][] } | null = nul
 export let draft: { page: number; el: SVGElement[] } | null = null;
 let ghost: { page: number; T: Mat } | null = null;
 export let crop: { page: number; id: number; rev: number; item: number | null; box: Box; full: Box; /** Axes the boxes are measured along. */ F: Mat } | null = null;
-export let finds: { page: number; quads: number[][] }[] = [];
+export let finds: { page: number; quads: number[][][] }[] = [];
 let findCur = '';
 export const setDraft = (d: typeof draft) => { draft = d; overlay(); };
 export const setFinds = (f: typeof finds, cur: string) => { finds = f; findCur = cur; overlay(); };
@@ -264,7 +264,7 @@ export const overlay = () => {
     const out: SVGElement[] = [], c = cached(t, e.i);
     for (const f of pageLayers) f(t, e);
     e.div.style.zIndex = (crop ? crop.page : t.sel.page) === e.i ? '1' : ''; // handles can reach over the next page
-    for (const f of finds) if (f.page === e.i) f.quads.forEach((q, j) => out.push(qpoly(q, `find${findCur === `${e.i}:${j}` ? ' cur' : ''}`)));
+    for (const f of finds) if (f.page === e.i) f.quads.forEach((m, j) => { for (const q of m) out.push(qpoly(q, `find${findCur === `${e.i}:${j}` ? ' cur' : ''}`)); });
     if (text && text.el === e) out.push(...textOverlay());
     else if (crop?.page === e.i) {
       const b = crop.box, f = crop.full, { F } = crop, ring = (x: Box) => `M${boxPts(x, F).map((q) => q.join(' ')).join('L')}Z`;

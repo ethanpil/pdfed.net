@@ -58,6 +58,8 @@ class DocState {
   signed = false; wasEncrypted = false;
   constructor(readonly id: number, public doc: Doc) { this.pages = pageRefs(doc); }
 }
+/** What to look for: with the same capitals, or only as a whole word. */
+export type Query = { text: string; exact?: boolean; whole?: boolean };
 type Change = (pe: PageEdit, q: Parsed) => { data: Uint8Array; sel: number[]; said?: Set<number>; left?: Set<number> };
 type Session = { ds: DocState; page: number; ref: Ref; item: Item | null; b: Block; limit: number; pending: number | null; dirty: boolean; hist: Snap[]; hi: number; mini: DocState; scale: number };
 type Snap = { chars: Ch[]; m: Mat; width: number; align: Align; leading: number; leads: Block['leads']; limit: number };
@@ -707,7 +709,7 @@ export class Engine {
       const before = this.parse(this.ds(id), page).items.length, x = this.textCommit();
       if (x) { r = x; const d = this.parse(this.ds(id), page).items.length - before; if (d) { const was = sel[i]; sel = sel.map((v) => (v > was ? v + d : v)); } sel[i] = x.sel?.items[0] ?? sel[i]; }
     }
-    doc.join(from);
+    this.join(doc, from);
     return { ...r, info: this.info(id), sel: { page, items: sel } };
   }
 
@@ -1037,23 +1039,64 @@ export class Engine {
   markText(id: number, a: Pos, b: Pos, spec: Omit<AnnotSpec, 'geo'>): EditResult {
     const s = this.ds(id), i = this.indexOf(id, a.pid), j = this.indexOf(id, b.pid), on = s.pages.slice(i, j + 1);
     const marks = on.map((r) => { const { blocks } = this.read(id, r.num); return { r, geo: blocks.flatMap((x, n) => (r.num === a.pid && n < a.b) || (r.num === b.pid && n > b.b) ? [] : quads(x, r.num === a.pid && n === a.b ? a.c : 0, r.num === b.pid && n === b.b ? b.c : Infinity)) }; }).filter((m) => m.geo.length);
+    return this.markAll(id, marks.map((m) => ({ pid: m.r.num, geo: m.geo })), spec);
+  }
+  /** Adds a mark to each of these places in one step. */
+  markAll(id: number, at: { pid: number; geo: number[][] }[], spec: Omit<AnnotSpec, 'geo'>): EditResult {
+    const s = this.ds(id), marks = at.flatMap(({ pid, geo }) => { const r = s.pages.find((x) => x.num === pid); return r ? [{ r, geo }] : []; });
     if (!marks.length) return { info: this.info(s) };
     return this.tx(s, marks.map((m) => m.r.num), () => { for (const { r, geo } of marks) { const pe = new PageEdit(s.doc, r, s.embeds); addAnnot(s.doc, pe.page, r, { ...spec, geo }); } });
   }
 
   // ---- search, metadata and saving
-  find(id: number, page: number, query: string): number[][] {
-    const s = this.ds(id), q = this.parse(s, page), needle = query.toLowerCase(), away = this.away(s, q), out: number[][] = [];
-    for (const it of q.items) {
+  /** Where a query is in each text object of a page: from which character to which, and how much of those two isn't part of it. */
+  private hits(s: DocState, q: Parsed, { text: want, exact, whole }: Query): { item: number; at: { a: number; b: number; pre: string; post: string }[] }[] {
+    const low = (t: string) => (exact ? t : t.toLowerCase()), needle = low(want), away = this.away(s, q), letter = /[\p{L}\p{N}_]/u;
+    return !needle ? [] : q.items.flatMap((it, item) => {
       const b = it.block;
-      if (!b?.chars.length || away(q.c.objs[it.objs[0]])) continue;
+      if (!b?.chars.length || away(q.c.objs[it.objs[0]])) return [];
       let text = '';
-      const at: number[] = [];
-      b.chars.forEach((c, i) => { const u = (c.u === '\n' ? ' ' : c.u).toLowerCase(); for (let k = 0; k < u.length; k++) at.push(i); text += u; });
-      for (let i = text.indexOf(needle); i >= 0 && needle; i = text.indexOf(needle, i + needle.length)) out.push(...quads(b, at[i], at[i + needle.length - 1] + 1));
-    }
-    return out;
+      const at: number[] = [], start: number[] = [], out: { a: number; b: number; pre: string; post: string }[] = [];
+      b.chars.forEach((c, i) => { const u = low(c.u === '\n' ? ' ' : c.u); start.push(text.length); for (let k = 0; k < u.length; k++) at.push(i); text += u; });
+      for (let i = text.indexOf(needle); i >= 0;) {
+        const e = i + needle.length;
+        if (whole && ((letter.test(needle[0]) && letter.test(text[i - 1] ?? '')) || (letter.test(needle[needle.length - 1]) && letter.test(text[e] ?? '')))) { i = text.indexOf(needle, i + 1); continue; }
+        // One glyph can stand for several letters, such as fi.
+        const a = at[i], z = at[e - 1];
+        out.push({ a, b: z + 1, pre: b.chars[a].u.slice(0, i - start[a]), post: b.chars[z].u.slice(e - start[z]) });
+        i = text.indexOf(needle, e);
+      }
+      return out.length ? [{ item, at: out }] : [];
+    });
   }
+  /** The outlines of each match on a page. One that goes over the end of a line has several. */
+  find(id: number, page: number, query: Query): number[][][] {
+    const s = this.ds(id), q = this.parse(s, page);
+    return this.hits(s, q, query).flatMap((h) => h.at.map((m) => quads(q.items[h.item].block!, m.a, m.b)));
+  }
+  /** Replaces the matches on a page, or only the one with the number `nth`. `missed` are those that couldn't be. */
+  async replace(id: number, pid: number, query: Query, to: string, nth = -1): Promise<EditResult & { done: number; missed: number }> {
+    const s = this.ds(id), page = this.indexOf(id, pid), from = s.doc.vi, all = this.hits(s, this.parse(s, page), query);
+    let done = 0, missed = 0, n = all.reduce((v, h) => v + h.at.length, 0);
+    // From the end, so that the objects and matches that are left keep their numbers.
+    for (const h of all.reverse()) {
+      n -= h.at.length;
+      const at = h.at.filter((_, i) => nth < 0 || n + i === nth);
+      if (!at.length) continue;
+      try {
+        await this.textBegin(id, page, h.item, 0.01);
+        for (const m of at.reverse()) await this.textOp({ t: 'ins', at: m.a, del: m.b - m.a, text: m.pre + to + m.post });
+        this.textCommit(); done += at.length;
+      } catch { this.textCancel(); missed += at.length; }
+    }
+    this.join(s.doc, from);
+    return { info: this.info(s), done, missed };
+  }
+  private join(doc: Doc, vi: number) {
+    doc.join(vi, (tags) => { const l = (tags as ({ touched: number[] | null } | null)[]).map((t) => t?.touched ?? null); return { touched: l.some((x) => !x) ? null : [...new Set(l.flat())] }; });
+  }
+  /** Makes a single undo step of all that came after a version. */
+  joinFrom(id: number, vi: number): EditResult { const s = this.ds(id); this.join(s.doc, vi); return { info: this.info(s) }; }
   meta(id: number): Record<string, string> {
     const { doc } = this.ds(id), d = doc.dict(doc.info), r: Record<string, string> = {};
     for (const k of ['Title', 'Author', 'Subject', 'Keywords', 'Creator', 'Producer']) { const v = doc.get(d?.get(k)); r[k] = v instanceof PStr ? strText(v) : ''; }

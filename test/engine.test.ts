@@ -880,7 +880,7 @@ test('single objects can be hidden and shown, also after saving', async () => {
   expect(state(id)).toEqual([['path', true, true, true], ['text', false, true, true], ['path', false, false, false]]);
   // Our own layer isn't one of the document's.
   expect(e.info(id).layers.map((l) => l.name)).toEqual(['Boxes']);
-  expect(e.find(id, 0, 'words')).toEqual([]);
+  expect(e.find(id, 0, { text: 'words' })).toEqual([]);
   const only = e.open(pdf({ ...layered, content: '0 0 1 rg 300 300 50 50 re f' })).id;
   expect(diff(e.render(id, 0, REG).data, e.render(only, 0, REG).data)).toBe(0);
   const j = e.open(e.save(id)).id, d = e.duplicatePages(j, [0]).info.id;
@@ -1083,7 +1083,7 @@ test('redaction reaches into groups, turned pages of text and our own text', asy
   expect(inside(out)).not.toMatch(/HIDDEN|48494444/);
   const { id } = e.create(612, 792);
   await addText(e, id, 0, 'Keep this. Remove that. Keep the rest.');
-  const all = e.find(id, 0, 'Remove that')[0];
+  const all = e.find(id, 0, { text: 'Remove that' })[0][0];
   mark(e, id, [all[4], all[5], all[2], all[3]]);
   await e.redact(id);
   const j = e.open(e.save(id)).id;
@@ -1166,4 +1166,23 @@ test('a recovery copy has the text still being typed and leaves everything as it
   expect(read(e.draft(id)!)).toContain('Hello there!');
   const n = e.open(e.draft(id)!).id;
   expect(e.markSaved(n, -1).dirty).toBe(true);
+});
+
+test('replaces matches on a page, with their look kept, as one step', async () => {
+  const font = '/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>/B<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold>>>>';
+  const e = await makeEngine(), { id, pages } = e.open(pdf({ content: 'BT /F 20 Tf 100 700 Td (Cat and cat, ) Tj /B 20 Tf (concatenate) Tj ET BT /F 20 Tf 100 500 Td (A cat) Tj ET', res: font })), pid = pages[0].id;
+  const read = () => e.content(id, 0).items.map((i) => i.chars!.join(''));
+  expect([{ text: 'cat' }, { text: 'cat', exact: true }, { text: 'cat', whole: true }, { text: 'cat', exact: true, whole: true }].map((q) => e.find(id, 0, q).length)).toEqual([4, 3, 3, 2]);
+  const v = e.version(id), r = await e.replace(id, pid, { text: 'cat' }, 'horse');
+  expect([r.done, r.missed, e.version(id)]).toEqual([4, 0, v + 1]);
+  expect(read()).toEqual(['horse and horse, conhorseenate', 'A horse']);
+  expect(e.content(id, 0).items[0].style!.bold).toBe(false);
+  e.undo(id);
+  expect(read()).toEqual(['Cat and cat, concatenate', 'A cat']);
+  await e.replace(id, pid, { text: 'cat' }, 'dog', 1);
+  expect(read()).toEqual(['Cat and dog, concatenate', 'A cat']);
+  // With nothing to put in, the match goes, and so does an object that has nothing left.
+  await e.replace(id, pid, { text: 'A cat' }, '');
+  expect(read()).toEqual(['Cat and dog, concatenate']);
+  expect((await e.replace(id, pid, { text: 'zebra' }, 'x')).info.canRedo).toBe(false);
 });

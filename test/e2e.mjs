@@ -16,6 +16,7 @@ const start = async (init, own = false) => {
 const srv = serve(), base = `http://localhost:${srv.address().port}/pdfed.net/`;
 const ctx = await (own ? await pw[kind].launch() : browser).newContext({ viewport: { width: 1360, height: 860 }, deviceScaleFactor: 1, acceptDownloads: true });
 const page = await ctx.newPage(), errs = [];
+ctx.setDefaultTimeout(10000);
 page.on('pageerror', (e) => errs.push('pageerror ' + e.message));
 page.on('console', (m) => m.type() === 'error' && errs.push('console ' + m.text()));
 page.on('request', (r) => { if (!r.url().startsWith(base) && !/^(blob|data):/.test(r.url())) errs.push('outside request ' + r.url()); });
@@ -77,7 +78,7 @@ ok('double-click opens the text editor', (await heading()) === 'Editing text', a
 await page.keyboard.press('Control+Home');
 await page.keyboard.type('Typed right here: é ok. ', { delay: 5 }); await idle(400); await snap('3-typing');
 await page.keyboard.press('Escape'); await idle(600);
-await page.keyboard.press('Control+f'); await page.locator('.bar input').fill('Typed right here'); await idle(900);
+await page.keyboard.press('Control+f'); await page.locator('.bar input[type=search]').fill('Typed right here'); await idle(900);
 ok('typed text is found on the page', /1 of 1/.test(await page.locator('.bar span').innerText()), await page.locator('.bar span').innerText());
 await snap('4-found'); await page.locator('.bar [aria-label="Close find"]').click();
 
@@ -200,7 +201,7 @@ const file = path.resolve('test/out/e2e-saved.pdf'); fs.mkdirSync('test/out', { 
 ok('saved file is a compact PDF', fs.readFileSync(file).subarray(0, 5).toString() === '%PDF-' && fs.statSync(file).size < 400000, fs.statSync(file).size);
 const ch2 = page.waitForEvent('filechooser'); await page.getByRole('button', { name: 'Open', exact: true }).click(); await (await ch2).setFiles(file); await idle(1500); await snap('10-reopened');
 ok('reopens in a second tab', (await page.locator('.tab').count()) === 2);
-await page.keyboard.press('Control+f'); await page.locator('.bar input').fill('brand new line'); await idle(900);
+await page.keyboard.press('Control+f'); await page.locator('.bar input[type=search]').fill('brand new line'); await idle(900);
 ok('new text survived saving', /1 of 1/.test(await page.locator('.bar span').innerText()));
 
 // Offline
@@ -229,7 +230,7 @@ ok('so do the pages themselves', big.length > 0 && big.every((c, i) => c === col
 
 // Marks on found words
 await open(words('First apple', 700), words('Second apple', 500), words('Third apple', 300));
-await page.keyboard.press('Control+f'); await page.locator('.bar input').fill('apple'); await idle(900);
+await page.keyboard.press('Control+f'); await page.locator('.bar input[type=search]').fill('apple'); await idle(900);
 const marks = () => page.evaluate(() => [...document.querySelectorAll('.page')].sort((a, b) => a.offsetTop - b.offsetTop).flatMap((p) => [...p.querySelectorAll('polygon.find')].map((x) => Math.round(x.getAttribute('points').split(' ')[3].split(',')[1]))).join());
 const m0 = await marks(); await del((await thumbEls())[0]); await idle(1200);
 ok('marks on found words go along with their pages', m0 === '694,494' && (await marks()) === '494,294', `${m0} -> ${await marks()}`);
@@ -556,6 +557,25 @@ await pass(p3, 'wrong'); ok('it takes the right password', (await p3.locator('di
 ok('and opens once, with the changes', (await p3.locator('.tab').count()) === 1 && (await p3.locator('.pg').count()) === 2, [await p3.locator('.tab').count(), await p3.locator('.pg').count()]);
 clean('keeping', errs);
 };
-const parts = { keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY?.split(',');
+const replacing = async () => {
+const { page, errs, idle, open, listed, undo, snap } = await start();
+const field = (n) => page.locator('.bar').getByLabel(n, { exact: true }), count = () => page.locator('.bar span').innerText(), press = async (n) => { await page.locator('.bar').getByRole('button', { name: n, exact: true }).click(); await idle(900); };
+const texts = async () => { const out = []; for (let i = 0; i < (await page.locator('.pg').count()); i++) { await page.locator('.pg').nth(i).click(); await idle(450); out.push((await listed()).join('+')); } return out.join(' / '); };
+await open(words('One red fox', 700) + ' ' + words('Red wine', 500), words('No match', 600), words('A red Red', 600));
+await page.locator('#stage').click({ position: { x: 20, y: 300 } }); await page.keyboard.press('Control+h'); await field('Find text').fill('red'); await idle(900);
+ok('find shows how many there are', (await count()) === '1 of 4', await count()); await snap('27-replace');
+await field('Replace with').fill('reddish');
+await press('Replace'); await press('Next match'); await press('Replace');
+ok('replacing goes on behind what was put in', (await count()) === '4 of 4', await count());
+await press('Match capitals'); await press('Whole words only'); ok('the options narrow it down', (await count()).endsWith('of 0') || (await count()) === 'No matches' || (await count()).startsWith('1 of'), await count());
+await press('Match capitals'); await press('Whole words only');
+await field('Find text').fill('red'); await field('Replace with').fill('blue'); await press('Replace all'); await idle(900);
+const now = await texts(); ok('replace all changes every page', !/red/i.test(now) && now.split('blue').length === 5, now);
+await undo(); await idle(500); const back = await texts(); ok('and is undone in one step', back.split(/red/i).length >= 5, back);
+await field('Find text').fill('wine'); await idle(700); await press('Mark all matches for redaction');
+ok('matches can be marked for redaction', await page.getByText('Remove 1 marked area').first().waitFor({ timeout: 3000 }).then(() => true, () => false));
+clean('replacing', errs);
+};
+const parts = { replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY?.split(',');
 await Promise.all(Object.entries(parts).filter(([n]) => !only || only.includes(n)).map(async ([n, f]) => { const t = Date.now(); await f().catch((e) => ok('ran to the end', false, e.stack)); if (process.env.TIMES) console.log(`ok ${n} took ${Math.round((Date.now() - t) / 1000)}s`); }));
 await browser.close(); console.log(bad ? `${bad} failed` : 'all passed'); process.exit(bad ? 1 : 0);

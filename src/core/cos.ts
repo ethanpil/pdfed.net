@@ -559,11 +559,11 @@ export class Doc {
   undo() { const v = this.versions[this.vi]; this.apply(v.prev); this.vi--; this.restore(); return v.tag; }
   redo() { const v = this.versions[++this.vi]; this.apply(v.next); this.restore(); return v.tag; }
 
-  /** Make a single undo step of all that came after version `vi`. */
-  join(vi: number) {
+  /** Make a single undo step of all that came after version `vi`. `tag` makes one tag of theirs. */
+  join(vi: number, tag: (tags: unknown[]) => unknown) {
     const all = this.versions.slice(vi + 1, this.vi + 1), last = all[all.length - 1];
     if (all.length < 2) return;
-    this.versions.splice(vi + 1, all.length, { ...last, next: all.flatMap((v) => v.next), prev: all.reverse().flatMap((v) => v.prev) });
+    this.versions.splice(vi + 1, all.length, { ...last, tag: tag(all.map((v) => v.tag)), next: all.flatMap((v) => v.next), prev: all.reverse().flatMap((v) => v.prev) });
     this.vi = vi + 1;
   }
 

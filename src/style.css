@@ -159,6 +159,14 @@ dialog footer{display:flex;gap:8px;margin-top:16px}.grow{flex:1}
 #float{position:absolute;top:10px;right:22px;z-index:8;display:flex;flex-direction:column;gap:8px;align-items:flex-end;pointer-events:none}
 .bar{pointer-events:auto;display:flex;align-items:center;gap:6px;background:var(--panel);border:1px solid var(--soft);border-radius:8px;box-shadow:var(--shadow);padding:6px 8px}
 .bar input{width:180px}
+.bar.find{flex-direction:column;align-items:stretch}
+.bar.find>div{display:flex;align-items:center;gap:6px}
+.bar.find>[hidden]{display:none}
+.bar.find .more{padding-left:32px}
+.bar.find span{min-width:62px;white-space:nowrap}
+.bar .tx{font-size:12px;font-weight:600}
+.bar .tx[aria-pressed=true]{background:var(--acc);color:var(--accfg)}
+.bar .up .ic{transform:rotate(180deg)}
 #toast{position:fixed;left:50%;bottom:44px;transform:translate(-50%,12px);background:#111;color:#fff;padding:9px 16px;border-radius:8px;opacity:0;pointer-events:none;transition:.18s;max-width:min(560px,90vw);z-index:80;font-size:13px;box-shadow:var(--shadow)}
 #toast.show{opacity:1;transform:translate(-50%,0)}#toast.error{background:#a3261f}
 #drop{position:fixed;inset:0;background:#000a;display:none;place-items:center;z-index:90;font-size:22px;color:#fff;pointer-events:none}

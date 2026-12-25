@@ -10,13 +10,13 @@ import { readImage } from './images';
 import { keeping, letGo, recentDialog, recoverDialog, remember, setKeeping, startKeep, wasSaved } from './keep';
 import { pickedPages, toolKeys } from './panels';
 import { markPicked, pickAll, picked, pickedWords, unpickText } from './pick';
-import { checkMarks } from './redact';
+import { checkMarks, redactSpec } from './redact';
 import { api, idleApi, PasswordError } from './rpc';
 import { applyT, beginText, confirmCrop, crop, cropSelected, endCrop, endText, fit, goPage, insert, overlay, pageSize, pickedText, reveal, rotateBy, selBox, selectAt, setFinds, setTool, setZoom, showSel, showTab, spot, startCrop, text, textSpot, toText } from './view';
 
 const mac = /Mac|iP/.test(navigator.platform), C = mac ? '⌘' : 'Ctrl+', S = mac ? '⇧' : 'Shift+', A = mac ? '⌥' : 'Alt+';
 const id = () => app.cur!.info.id;
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : w.endsWith('ch') ? 'es' : 's'}`;
 
 // ---- opening and saving
 const withPassword = async <T>(name: string, f: (pw: string) => Promise<T>): Promise<T | null> => {
@@ -309,23 +309,30 @@ register({
   context: (e) => { if (app.cur) showMenu(objectMenu(), e!.clientX, e!.clientY); },
 });
 
-// ---- find
-let findBar: { inp: HTMLInputElement; close: () => void; again: () => void } | null = null;
-const find = () => {
+// ---- find and replace
+let findBar: { inp: HTMLInputElement; close: () => void; again: () => void; swap: () => void } | null = null;
+const find = (swap = false) => {
   if (!app.cur) return;
-  if (findBar) { findBar.inp.select(); findBar.inp.focus(); return; }
-  const count = h('span', null, ''), inp = h('input', { type: 'search', placeholder: 'Find text', 'aria-label': 'Find text' });
-  let hits: { page: number; quads: number[][] }[] = [], flat: [number, number][] = [], cur = -1, run = 0, asked = '';
+  if (findBar) { if (swap) findBar.swap(); findBar.inp.select(); findBar.inp.focus(); return; }
+  const count = h('span', { role: 'status' }, ''), inp = h('input', { type: 'search', placeholder: 'Find text', 'aria-label': 'Find text' }), to = h('input', { type: 'text', placeholder: 'Replace with', 'aria-label': 'Replace with' });
+  let hits: { page: number; quads: number[][][] }[] = [], flat: [number, number][] = [], cur = -1, run = 0, asked = '', exact = false, whole = false, doing = false;
+  /** Where to go on after replacing a match: its page and number. */
+  let next: { pid: number; n: number } | null = null;
   /** What `asked` was found in, by page id. Good for as long as the page doesn't change. */
-  const seen = new Map<number, { rev: number; quads: number[][] }>();
-  const jump = (d: number, stay = false) => { if (!flat.length) return; cur = (cur + d + flat.length) % flat.length; const [p, i] = flat[cur], q = hits.find((x) => x.page === p)!.quads[i]; count.textContent = `${cur + 1} of ${flat.length}`; setFinds(hits, `${p}:${i}`); if (!stay) reveal(p, [Math.min(q[0], q[4]), Math.min(q[1], q[5]), Math.max(q[2], q[6]), Math.max(q[1], q[5])]); };
+  const seen = new Map<number, { rev: number; quads: number[][][] }>();
+  const query = () => ({ text: inp.value.trim(), exact, whole });
+  /** Numbered from the start of the document, wherever the search began. */
+  const tell = () => { const [p, i] = flat[cur]; count.textContent = `${hits.reduce((n, x) => n + (x.page < p ? x.quads.length : 0), i + 1)} of ${flat.length}`; };
+  const jump = (d: number, stay = false) => { if (!flat.length) return; cur = (cur + d + flat.length) % flat.length; const [p, i] = flat[cur], q = hits.find((x) => x.page === p)!.quads[i][0]; tell(); setFinds(hits, `${p}:${i}`); if (!stay && q) reveal(p, [Math.min(q[0], q[4]), Math.min(q[1], q[5]), Math.max(q[2], q[6]), Math.max(q[1], q[5])]); };
   /** `stay` searches again after an edit, without moving to a match. */
   const go = async (stay = false) => {
-    const q = inp.value.trim(), t = app.cur, me = ++run, at = t?.page ?? 0;
+    const q = query(), key = JSON.stringify(q), t = app.cur, me = ++run, goal = stay ? next : null, from = goal && t ? pageNo(t, goal.pid) : -1, at = from < 0 ? t?.page ?? 0 : from;
     hits = []; flat = []; cur = -1;
-    if (q !== asked) { seen.clear(); asked = q; }
-    if (!stay) { setFinds([], ''); count.textContent = ''; }
-    if (!q || !t) return;
+    if (key !== asked) { seen.clear(); asked = key; }
+    if (!stay) { next = null; setFinds([], ''); count.textContent = ''; }
+    if (!q.text || !t) { setFinds([], ''); count.textContent = ''; return; }
+    /** Which match to show first. */
+    let start = from < 0 ? 0 : goal!.n;
     for (let k = 0; k < t.info.pages.length; k++) {
       const p = (at + k) % t.info.pages.length, { id: pid, rev } = t.info.pages[p];
       if (seen.get(pid)?.rev !== rev) {
@@ -334,16 +341,71 @@ const find = () => {
         seen.set(pid, { rev, quads });
       }
       const { quads } = seen.get(pid)!;
-      if (quads.length) { const first = !flat.length; hits.push({ page: p, quads }); flat.push(...quads.map((_, i): [number, number] => [p, i])); if (first) jump(1, stay); else { count.textContent = `${cur + 1} of ${flat.length}`; overlay(); } }
+      if (k === 0) start = Math.min(start, quads.length);
+      if (quads.length) { hits.push({ page: p, quads }); flat.push(...quads.map((_, i): [number, number] => [p, i])); if (cur < 0 && flat.length > start) { cur = start; jump(0, stay && from < 0); } else { if (cur >= 0) tell(); overlay(); } }
     }
+    if (cur < 0 && flat.length) { cur = 0; jump(0, stay && from < 0); }
+    next = null;
     if (!flat.length) { setFinds([], ''); count.textContent = 'No matches'; }
   };
-  let tm = 0;
-  inp.addEventListener('input', () => { clearTimeout(tm); tm = window.setTimeout(go, 220); });
+  let tm = 0, search: Promise<void> = Promise.resolve();
+  const start = (stay = false) => { clearTimeout(tm); tm = 0; search = go(stay); };
+  const later = () => { clearTimeout(tm); tm = window.setTimeout(start, 220); };
+  /** Until every page has been searched. */
+  const all = async () => { if (tm) start(); for (let s; s !== search;) { s = search; await s; } };
+  inp.addEventListener('input', later);
   const close = () => { run++; clearTimeout(tm); el.remove(); findBar = null; setFinds([], ''); toText(); };
-  inp.addEventListener('keydown', (e) => { if (!e.ctrlKey && !e.metaKey) e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); jump(e.shiftKey ? -1 : 1); } else if (e.key === 'Escape') close(); });
-  const el = h('div', { class: 'bar', role: 'search' }, inp, count, btn('up', 'Previous match', () => jump(-1)), btn('down', 'Next match', () => jump(1)), btn('close', 'Close find', close));
-  findBar = { inp, close, again: () => void go(true) };
+  const work = (f: () => Promise<void>) => async () => { if (doing || !query().text) return; doing = true; try { await f(); } finally { doing = false; } };
+  const missedMsg = (n: number) => (n ? ` ${plural(n, 'match')} couldn’t be changed.` : '');
+  const one = work(async () => {
+    if (tm) start();
+    await endText(); await busy();
+    // The first match shows up before all pages are searched.
+    while (cur < 0) { const s = search; await s; if (s === search) break; }
+    const t = app.cur, hit = flat[cur];
+    if (!t || !hit) return;
+    const { id: pid } = t.info.pages[hit[0]], q = query(), low = (s: string) => (q.exact ? s : s.toLowerCase());
+    // What is put in can hold the word itself, which shouldn't be replaced again.
+    const own = q.whole ? 0 : low(to.value).split(low(q.text)).length - 1;
+    next = { pid, n: hit[1] + (q.whole && low(to.value) === low(q.text) ? 1 : own) };
+    const r = await edit(() => api.replace(t.info.id, pid, q, to.value, hit[1])) as (EditResult & { missed: number }) | null;
+    if (r?.missed) { next = null; toast('This match couldn’t be changed.', 'error'); }
+  });
+  const every = work(async () => {
+    if (tm) start();
+    await endText();
+    const t = app.cur, q = query(), put = to.value;
+    if (!t) return;
+    let done = 0, missed = 0;
+    await edit(async () => {
+      const { id } = t.info, vi = await api.version(id);
+      try {
+        for (const [i, p] of t.info.pages.entries()) {
+          const r = await api.replace(id, p.id, q, put);
+          done += r.done; missed += r.missed;
+          if (i % 10 === 9) toast(`Replacing… page ${i + 1} of ${t.info.pages.length}`);
+        }
+      } finally { if (app.tabs.includes(t)) settle(t, await api.joinFrom(id, vi)); }
+      return null;
+    });
+    toast(done || missed ? `Replaced ${plural(done, 'match')}.${missedMsg(missed)}` : 'No matches', missed ? 'error' : 'info');
+  });
+  const mark = work(async () => {
+    await endText(); await busy(); await all();
+    const t = app.cur, at = t ? hits.flatMap((x) => x.quads.filter((g) => g.length).map((geo) => ({ pid: t.info.pages[x.page].id, geo }))) : [];
+    if (!t || !at.length) { toast('No matches'); return; }
+    if (await edit(() => api.markAll(t.info.id, at, redactSpec()), true)) { setTool('redact'); toast(`Marked ${plural(at.length, 'match')}. Nothing is removed until you apply it.`); }
+  });
+  const keys = (go: (e: KeyboardEvent) => void) => (e: KeyboardEvent) => { if (!e.ctrlKey && !e.metaKey) e.stopPropagation(); if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); go(e); } else if (e.key === 'Escape') close(); };
+  inp.addEventListener('keydown', keys((e) => jump(e.shiftKey ? -1 : 1)));
+  to.addEventListener('keydown', keys(() => void one()));
+  const flip = (label: string, name: string, f: (v: boolean) => void) => { const b = h('button', { type: 'button', class: 'ib tx', title: name, 'aria-label': name, 'aria-pressed': 'false', onclick: () => { const v = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', String(v)); f(v); start(); } }, label); return b; };
+  const more = h('div', { class: 'more' }, to, h('button', { type: 'button', class: 'b', onclick: one }, 'Replace'), h('button', { type: 'button', class: 'b', onclick: every }, 'Replace all'), btn('redact', 'Mark all matches for redaction', mark));
+  const open = btn('down', 'Show replace options', () => show(!!more.hidden), { 'aria-expanded': 'false' });
+  const show = (v: boolean) => { more.hidden = !v; open.setAttribute('aria-expanded', String(v)); open.classList.toggle('up', v); };
+  const el = h('div', { class: 'bar find', role: 'search' }, h('div', null, open, inp, flip('Aa', 'Match capitals', (v) => { exact = v; }), flip('W', 'Whole words only', (v) => { whole = v; }), count, btn('up', 'Previous match', () => jump(-1)), btn('down', 'Next match', () => jump(1)), btn('close', 'Close find', close)), more);
+  show(swap);
+  findBar = { inp, close, again: () => start(true), swap: () => show(true) };
   $('#float').append(el); inp.focus();
 };
 on(['tabs'], () => findBar?.close());
@@ -372,7 +434,7 @@ const toolbar = (hide: boolean) => { $('#actions').hidden = hide; store('toolbar
 const theme = (v?: string) => { const l = v ? v === 'light' : !document.documentElement.classList.contains('light'); document.documentElement.classList.toggle('light', l); store('theme', l ? 'light' : 'dark'); drawActions(); };
 const MENUS: Record<string, () => MenuItem[]> = {
   File: () => { const off = !app.cur; return [{ label: 'New…', run: newDoc }, { label: 'Open…', key: `${C}O`, run: open }, { label: 'Open recent…', run: recentDialog }, { label: 'Recover unsaved work…', run: recoverDialog }, '-', { label: 'Save', key: `${C}S`, run: () => save(), off }, { label: 'Save as…', key: `${C}${S}S`, run: () => save(true), off }, { label: 'Export page as image', run: exportPng, off }, { label: 'Print…', key: `${C}P`, run: print, off }, '-', { label: 'Document properties…', run: properties, off }, { label: 'Remember files in this browser', on: keeping(), run: () => setKeeping(!keeping()) }, { label: 'Close', run: () => closeTab(app.cur!), off }]; },
-  Edit: () => { const t = app.cur, off = !t; return [{ label: 'Undo', key: `${C}Z`, run: () => history('undo'), off: !t?.info.canUndo && !text }, { label: 'Redo', key: `${C}${S}Z`, run: () => history('redo'), off: !t?.info.canRedo && !text }, '-', ...objectMenu().slice(-5), '-', { label: 'Select all', key: `${C}A`, run: selectAll, off }, { label: 'Find…', key: `${C}F`, run: find, off }, '-', { label: 'Comment author name…', run: async () => { const r = await dialog('Comment author name', [h('p', null, 'Shown on comments you add. It’s stored only in this browser and in PDFs you save.'), field('Name', h('input', { name: 'n', value: app.author }))], 'Save'); if (r) { app.author = r.data.n.trim(); store('author', app.author); } } }]; },
+  Edit: () => { const t = app.cur, off = !t; return [{ label: 'Undo', key: `${C}Z`, run: () => history('undo'), off: !t?.info.canUndo && !text }, { label: 'Redo', key: `${C}${S}Z`, run: () => history('redo'), off: !t?.info.canRedo && !text }, '-', ...objectMenu().slice(-5), '-', { label: 'Select all', key: `${C}A`, run: selectAll, off }, { label: 'Find…', key: `${C}F`, run: () => find(), off }, { label: 'Find and replace…', key: mac ? '⌥⌘F' : 'Ctrl+H', run: () => find(true), off }, '-', { label: 'Comment author name…', run: async () => { const r = await dialog('Comment author name', [h('p', null, 'Shown on comments you add. It’s stored only in this browser and in PDFs you save.'), field('Name', h('input', { name: 'n', value: app.author }))], 'Save'); if (r) { app.author = r.data.n.trim(); store('author', app.author); } } }]; },
   Object: () => [{ label: 'Add image…', key: 'I', run: () => cmd('addImage'), off: !app.cur }, '-', ...objectMenu().slice(0, -6)],
   Page: () => [...insertItems().map((x) => (x === '-' ? x : { ...x, label: `Insert ${x.label.toLowerCase().replace('pdf', 'PDF')}` })), { label: 'Add page numbers…', run: numbers, off: !app.cur }, '-', ...pageItems()],
   Tools: () => { const off = !app.cur?.info.form; return [{ label: 'Sign…', key: 'G', run: () => setTool('sign'), off: !app.cur }, { label: 'Mark for redaction', key: 'M', run: () => setTool('redact'), off: !app.cur }, { label: 'Apply redactions…', run: () => cmd('redact'), off: !app.cur?.info.marks }, '-', { label: 'Fill in form', run: () => cmd('fillForm'), off }, { label: 'Clear form…', run: () => cmd('clearForm'), off }, { label: 'Make form permanent…', run: () => cmd('flattenForm'), off }, { label: 'Highlight form fields', on: store('fields') !== '0', run: () => markFields(store('fields') === '0') }]; },
@@ -397,7 +459,7 @@ const drawActions = () => {
     btn('zoomout', `Zoom out (${C}−)`, () => setZoom(app.cur!.zoom / 1.25), off),
     h('button', { type: 'button', class: 'tx pc', title: 'Zoom level', 'aria-label': 'Zoom level', 'aria-haspopup': 'menu', disabled: !t, onclick: (e: MouseEvent) => { const r = (e.currentTarget as Element).getBoundingClientRect(); showMenu(zoomItems(), r.left, r.bottom + 2); } }, t ? `${Math.round(t.zoom * 100)}%` : '100%'),
     btn('zoomin', `Zoom in (${C}+)`, () => setZoom(app.cur!.zoom * 1.25), off), btn('fitw', `Fit width (${C}2)`, () => fit('width'), off), btn('fitp', `Fit page (${C}0)`, () => fit('page'), off), h('hr'),
-    btn('search', `Find (${C}F)`, find, off), h('span', { class: 'grow' }), btn('sun', 'Switch light or dark theme', () => theme()));
+    btn('search', `Find (${C}F)`, () => find(), off), h('span', { class: 'grow' }), btn('sun', 'Switch light or dark theme', () => theme()));
   bar.scrollLeft = x;
 };
 const drawChrome = () => {
@@ -440,12 +502,14 @@ window.addEventListener('keydown', (e) => {
   if (tg.closest?.('dialog') || menuOpen()) return;
   const run = (f: () => unknown) => { e.preventDefault(); void f(); };
   if (ctl && e.altKey && e.code === 'Digit3' && t && !typing) return run(showAll);
+  if (e.metaKey && e.altKey && e.code === 'KeyF' && t) return run(() => find(true));
   if (ctl && !e.altKey) {
     if (key === 'o') return run(open);
     if (!t) return;
     if (key === 's') return run(() => save(e.shiftKey));
     if (key === 'p') return run(print);
-    if (key === 'f') return run(find);
+    if (key === 'f') return run(() => find());
+    if (key === 'h' && !mac) return run(() => find(true));
     if (key === '=' || key === '+') return run(() => setZoom(t.zoom * 1.25));
     if (key === '-') return run(() => setZoom(t.zoom / 1.25));
     if (key === '0') return run(() => fit('page'));
