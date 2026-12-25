@@ -16,6 +16,7 @@ import { pageKeys, pickedPages, toolKeys } from './panels';
 import { markPicked, pickAll, picked, pickedWords, unpickText } from './pick';
 import { checkMarks, redactSpec } from './redact';
 import { api, idleApi, PasswordError } from './rpc';
+import { drawStats, stats } from './stats';
 import { clearGuides, hasGuides, locked, lockGuides, rulers, setRulers } from './rulers';
 import './touch';
 import { applyT, beginText, confirmCrop, crop, cropSelected, endCrop, endText, fit, goPage, insert, overlay, pageSize, pickedText, reveal, rotateBy, selBox, selectAt, setFinds, setTool, setZoom, showSel, showTab, spot, startCrop, text, textSpot, toText } from './view';
@@ -40,7 +41,7 @@ const withPassword = async <T>(name: string, f: (pw: string) => Promise<T>): Pro
     }
   }
 };
-const newTab = (info: DocInfo, name: string, handle?: FileSystemFileHandle, pw?: string): Tab => ({ info, name, handle, pw, zoom: 1, sx: 0, sy: 0, page: 0, content: new Map(), sel: noSel(), psel: new Set() });
+const newTab = (info: DocInfo, name: string, handle?: FileSystemFileHandle, pw?: string, size?: number): Tab => ({ info, name, handle, pw, size, zoom: 1, sx: 0, sy: 0, page: 0, content: new Map(), sel: noSel(), psel: new Set() });
 const show = (t: Tab | null) => { endCrop(); app.cur = t; showTab(); emit('tabs', 'doc', 'sel', 'page', 'zoom', 'tool'); };
 const addTab = async (t: Tab) => {
   if (app.singleLines) t.info = await api.setSingleLines(t.info.id, true);
@@ -60,7 +61,7 @@ export const openFile = async (f: File, handle?: FileSystemFileHandle, recent = 
     let used = '';
     const info = await withPassword(f.name, async (pw) => { const r = await api.open(new Uint8Array(await f.arrayBuffer()), pw); used = pw; return r; });
     if (!info) { toast('Not opened.'); return false; }
-    await addTab(newTab(info, f.name, handle, used));
+    await addTab(newTab(info, f.name, handle, used, f.size));
     if (recent) void remember(f.name, async () => new Uint8Array(await f.arrayBuffer()), f.size, handle);
     toast(info.signed ? 'This PDF is digitally signed. Saving changes will invalidate the signature.' : info.wasEncrypted ? 'Unlocked. The copy you save won’t be password protected.' : info.form ? 'This PDF is a form. Click a field to fill it in.' : `Opened ${f.name}`);
     return true;
@@ -93,6 +94,7 @@ const save = async (as = false) => {
       try { const o = await hd.createWritable(); await o.write(blob); await o.close(); t.handle = hd; t.name = hd.name; } catch (e) { if ((e as Error).name === 'NotAllowedError') { toast('Not saved. Your browser needs permission to write to this file.', 'error'); return; } throw e; }
     } else download(blob, t.name);
     t.info = await api.markSaved(t.info.id, vi);
+    t.size = blob.size;
     wasSaved(t, blob);
     emit('tabs', 'doc'); toast(hd ? `Saved ${t.name}` : `Downloaded ${t.name}`);
   } catch (e) { toast(`Couldn’t save: ${(e as Error).message}`, 'error'); }
@@ -498,8 +500,9 @@ const drawStatus = () => {
   if (!t) { st.replaceChildren(h('span', { class: 'grow' }, 'Your files stay on this computer.')); return; }
   const n = t.info.pages.length, pg = h('input', { value: String(t.page + 1), 'aria-label': 'Page number', inputmode: 'numeric', onchange: () => goPage(Math.max(0, Math.min(n - 1, (parseInt(pg.value, 10) || 1) - 1))) }), z = h('input', { class: 'z', value: Math.round(t.zoom * 100) + '%', 'aria-label': 'Zoom', onchange: () => setZoom((parseFloat(z.value) || 100) / 100) });
   for (const i of [pg, z]) i.addEventListener('keydown', (e) => { if (!e.ctrlKey && !e.metaKey) e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); i.blur(); toText(); } });
-  redraw(st, btn('up', 'Previous page', () => goPage(Math.max(0, t.page - 1))), btn('down', 'Next page', () => goPage(Math.min(n - 1, t.page + 1))), h('span', null, 'Page'), pg, h('span', null, `of ${n}`), h('span', { class: 'grow' }, HINT[app.tool]),
-    h('input', { type: 'range', min: '-3', max: '4', step: '0.05', value: String(Math.log2(t.zoom)), 'aria-label': 'Zoom slider', oninput: (e: Event) => setZoom(2 ** +(e.target as HTMLInputElement).value), onchange: toText }), z);
+  drawStats();
+  redraw(st, h('div', { class: 'side' }, btn('up', 'Previous page', () => goPage(Math.max(0, t.page - 1))), btn('down', 'Next page', () => goPage(Math.min(n - 1, t.page + 1))), h('span', null, 'Page'), pg, h('span', null, `of ${n}`), h('span', { class: 'hint', title: HINT[app.tool] }, HINT[app.tool])), stats, h('div', { class: 'side end' },
+    h('input', { type: 'range', min: '-3', max: '4', step: '0.05', value: String(Math.log2(t.zoom)), 'aria-label': 'Zoom slider', oninput: (e: Event) => setZoom(2 ** +(e.target as HTMLInputElement).value), onchange: toText }), z));
 };
 const HINT: Record<Tool, string> = { freetext: 'Click or drag where the text box should go, then type.', callout: 'Press on what you want to point at, drag to where the text should be, then type.', stamp: 'Pick a stamp on the right, then click where it should go.', redact: 'Drag across what should be removed. Nothing is removed until you apply it.', sign: 'Pick a signature on the right, then click where it should go.', read: 'Drag across text to select it, then copy or mark it.', select: 'Click to select. Drag to move. Double-click text to edit it, or an image to crop it.', text: 'Click text to edit it, or click an empty spot to add text.', hand: 'Drag to move around the page.', rect: 'Drag to draw a box. Hold Shift for a square.', ellipse: 'Drag to draw. Hold Shift for a circle.', line: 'Drag to draw. Hold Shift for straight angles.', arrow: 'Drag from the tail to the tip.', ink: 'Drag to draw freehand.', highlight: 'Drag across text to highlight it.', underline: 'Drag across text to underline it.', strike: 'Drag across text to strike it out.', note: 'Click where the note should go.', crop: 'Drag the handles, then choose Crop.' };
 on(['page', 'zoom', 'tabs', 'tool', 'doc'], drawStatus);
@@ -510,7 +513,7 @@ $('#welcome').append(h('div', { class: 'wel' }, h('h1', null, 'Edit any PDF, rig
     await endText();
     const { id } = await api.open(b);
     // Counts as changed until it is saved.
-    const t = newTab(await api.markSaved(id, -1), d.name, d.handle, pw);
+    const t = newTab(await api.markSaved(id, -1), d.name, d.handle, pw, d.size);
     await addTab(t);
     toast(`Recovered ${d.name}. Save it to keep the changes.`);
     return t;

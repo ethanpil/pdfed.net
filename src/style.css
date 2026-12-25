@@ -143,6 +143,21 @@ textarea{resize:vertical;min-height:62px;line-height:1.45}
 .cm.on{background:var(--sel);background:color-mix(in srgb,var(--sel) 35%,transparent)}
 .empty{padding:16px 14px;color:var(--dim);line-height:1.55}
 .status{display:flex;align-items:center;height:28px;background:var(--chrome);border-top:1px solid var(--line);padding:0 8px;gap:4px;color:var(--dim)}
+.status{container-type:inline-size}
+.status .side{display:flex;align-items:center;gap:4px;flex:1 1 0;min-width:max-content}
+.status .side:has(.hint){min-width:0}
+.status .side.end{justify-content:flex-end}
+.status .side>*{flex:none}
+.status .side .hint{margin:0;flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 12px}
+.stats{display:flex;gap:14px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.stats b{font-weight:600;text-transform:uppercase;font-size:10px;letter-spacing:.04em;margin-right:4px}
+.stats .s4{color:var(--fg)}
+.stats .new{color:var(--warn,#e8a33d)}
+@container (max-width:900px){.status .hint{visibility:hidden}}
+@container (max-width:760px){.stats .s4{display:none}}
+@container (max-width:660px){.stats .s3{display:none}}
+@container (max-width:580px){.stats .s2{display:none}}
+@container (max-width:500px){.stats{display:none}}
 .status .grow{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 12px}
 .status input{width:46px;min-height:20px;padding:0 5px;text-align:center}
 .status input[type=range]{width:110px}

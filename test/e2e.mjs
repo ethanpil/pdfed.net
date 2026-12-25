@@ -668,6 +668,16 @@ ok('a stamp goes where it is put', (await comments()).some((c) => c.startsWith('
 await page.keyboard.press('d'); await page.getByLabel('Words on the stamp').fill('TOP SECRET'); await page.getByRole('button', { name: 'Add', exact: true }).click(); await page.reload(); await idle(800); ok('own stamps are remembered', (await page.evaluate(() => localStorage.getItem('stamps'))).includes('TOP SECRET'));
 clean('noting', errs);
 };
+const status = async () => {
+const { page, errs, idle, open, spot, dragBy } = await start();
+const bar = () => page.locator('.stats').innerText();
+await open(words('Hello', 700)); await idle(600);
+ok('the status bar tells the size of the file, the memory and the page', /FILE:\s*1 KB[\s\S]*MEM:\s*\d+ MB[\s\S]*PAGE:\s*(8.5 × 11 in|216 × 279 mm)/i.test(await bar()) && !/Unsaved/.test(await bar()), await bar());
+await page.keyboard.press('r'); await dragBy(await spot(200, 300), await spot(300, 350)); await idle(500);
+ok('and what is selected, and that it is not saved', /Shape 1\d\d × 5\d pt/.test(await bar()) && /Unsaved/.test(await bar()), await bar());
+await Promise.all([page.waitForEvent('download'), page.keyboard.press('Control+s')]); await idle(900); ok('until it is', !/Unsaved/.test(await bar()), await bar());
+clean('status', errs);
+};
 const touching = async () => {
 const { page, errs, snap, idle, spot } = await start(null, false, { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
 const cdp = await page.context().newCDPSession(page), T = (type, ...pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
@@ -696,7 +706,7 @@ await swipe([200, 300], [200, 700]); await page.keyboard.press('r'); await swipe
 await page.keyboard.press('q'); await swipe([100, 500], [180, 420]); await page.keyboard.type('Look'); await page.keyboard.press('Escape'); await idle(700); const tipAt = () => page.locator('circle.hd[data-tip]').evaluate((e) => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }), t1 = await tipAt(); await T('touchStart', [t1[0] - 14, t1[1] + 8]); await T('touchMove', [t1[0] - 13, t1[1] + 8]); await T('touchEnd'); await idle(700); const t2 = await tipAt(); ok('touching near the tip of a callout leaves it there', Math.hypot(t2[0] - t1[0], t2[1] - t1[1]) < 2, [t1, t2].join());
 clean('touching', errs);
 };
-const parts = { touching, noting, filing, stamping, placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);
+const parts = { status, touching, noting, filing, stamping, placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);
 if (odd.length) { console.log(`There is no part called ${odd}`); process.exit(1); }
 await Promise.all(Object.entries(parts).filter(([n]) => only.includes(n)).map(async ([n, f]) => { const t = Date.now(); await f().catch((e) => ok('ran to the end', false, e.stack)); if (process.env.TIMES) console.log(`ok ${n} took ${Math.round((Date.now() - t) / 1000)}s`); }));
 await browser.close(); console.log(`${good} checks passed, ${bad} failed`); process.exit(bad ? 1 : 0);
