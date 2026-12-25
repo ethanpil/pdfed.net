@@ -9,8 +9,8 @@ const ready = (async () => {
   if (!r.ok) throw new Error('The PDF engine couldn’t be loaded. Check your connection and reload.');
   const p = await init({ wasmBinary: await r.arrayBuffer() });
   return new Engine(p, async (key) => {
-    const f = await fetch(new URL(`fonts/${key}.ttf`, base));
-    if (!f.ok) throw new Error('A font couldn’t be loaded.');
+    const f = await fetch(new URL(`fonts/${key}.ttf`, base)).catch(() => null);
+    if (!f?.ok) throw new Error('This font isn’t on your device yet. Connect to the internet once to get it.');
     return new Uint8Array(await f.arrayBuffer());
   });
 })();

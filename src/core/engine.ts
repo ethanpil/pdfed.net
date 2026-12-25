@@ -6,7 +6,8 @@ import { addAnnot, listAnnots, removeAnnots, shapeOps, updateAnnot, type AnnotIn
 import { isClipped, layersAt, parseContent, type Content, type PObj, type RGB } from './content';
 import { angleOf, cleaned, emitItem, emitObj, frameOf, importer, inherited, inlineContent, itemBox, itemsOf, pageBoxOf, pageData, PageEdit, paintOp, rewrite, type Item, type Over } from './edit';
 import { choices, clearFields, drawMissing, faceOf, fillField, formFaces, hasForm, listFields, type Field } from './forms';
-import { FAMILIES, faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
+import { familyOf } from './families';
+import { faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
 import { apply, bboxOf, fromView, graphemes, IDENT, intersect, mul, quads, toView, union, type Box, type Mat } from './geom';
 import { addLayer, dropWording, fieldLooks, hider, importPages, isHider, layerOf, layers, newPage, pageRefs, rotationOf, setLayers, setPages, switchedOff, trimPages, type LayerInfo } from './pages';
 import { placed, wording, type Pos, type ReadBlock, type ReadPage } from './read';
@@ -231,7 +232,7 @@ export class Engine {
     const fam = st.face ? (st.face.startsWith('user:') ? st.face : st.face.split('-')[0]) : '';
     return {
       family: fam || (st.res ? `doc:${st.res}` : 'arimo'), bold: st.face ? /-bold/.test(st.face) : st.font?.bold ?? false, italic: st.face ? /italic$/.test(st.face) : st.font?.italic ?? false,
-      under: st.under, size: st.size, rgb: st.rgb, label: fam ? this.userFonts.get(fam) ?? FAMILIES[fam] ?? fam : st.font?.name ?? '',
+      under: st.under, size: st.size, rgb: st.rgb, label: fam ? this.userFonts.get(fam) ?? familyOf(fam)?.label ?? fam : st.font?.name ?? '',
     };
   }
   /** The layer that an image or group has of its own, besides those set on the page. */

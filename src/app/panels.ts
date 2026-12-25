@@ -1,6 +1,7 @@
 import type { AnnotInfo } from '../core/annots';
 import type { Align, EditResult, ItemInfo, PageContent, TextOp, TextStyle } from '../core/engine';
 import type { RGB } from '../core/content';
+import { FAMILY_LIST } from '../core/families';
 import { apply, toView, fromView, IDENT, turn, within, type Mat } from '../core/geom';
 import { app, busy, cached, edit, emit, getContent, on, pageNo, settled, store, type Tab, type Tool } from './app';
 import { $, btn, dialog, field, h, hex, icon, redraw, showMenu, unhex } from './dom';
@@ -10,7 +11,6 @@ import { markPicked, pickAll, picked } from './pick';
 import { api, idleApi } from './rpc';
 
 const props = $('#props'), panel = $('#panel'), plist = $('#pages');
-const FAMS: [string, string][] = [['arimo', 'Arimo (Arial)'], ['tinos', 'Tinos (Times New Roman)'], ['cousine', 'Cousine (Courier New)'], ['humanist', 'Humanist (Calibri)'], ['roboto', 'Roboto'], ['opensans', 'Open Sans']];
 const r2 = (v: number) => Math.round(v * 100) / 100;
 
 // ---- form controls
@@ -35,7 +35,7 @@ const textControls = (st: TextStyle, align: Align, leading: number, fonts: PageC
   const sel = h('select', { 'aria-label': 'Font', onchange: () => { if (sel.value === '+') { void cmd('loadFont'); sel.value = st.family; } else fmt({ family: sel.value }); } });
   const opt = (v: string, l: string) => h('option', { value: v, selected: v === st.family }, l);
   if (fonts.length) sel.append(h('optgroup', { label: 'In this document' }, ...fonts.map((f) => opt(`doc:${f.res}`, f.name))));
-  sel.append(h('optgroup', { label: 'Fonts' }, ...FAMS.map(([v, l]) => opt(v, l)), ...app.fonts.map((f) => opt(f.key, f.label))), h('option', { value: '+' }, 'Load a font file…'));
+  sel.append(app.fonts.length ? h('optgroup', { label: 'Your fonts' }, ...app.fonts.map((f) => opt(f.key, f.label))) : '', ...[...new Set(FAMILY_LIST.map((f) => f.group))].map((g) => h('optgroup', { label: g }, ...FAMILY_LIST.filter((f) => f.group === g).map((f) => opt(f.key, f.label)))), h('option', { value: '+' }, 'Load a font file…'));
   sel.value = st.family;
   const tog = (l: string, k: 'bold' | 'italic' | 'under', name: string, css: string) => h('button', { type: 'button', class: st[k] ? 'ib on' : 'ib', title: name, 'aria-label': name, 'aria-pressed': String(st[k]), style: css, onmousedown: (e: Event) => e.preventDefault(), onclick: () => fmt({ [k]: !st[k] }) }, l);
   return [

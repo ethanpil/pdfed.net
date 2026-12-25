@@ -1,4 +1,5 @@
 import { dict, hexStr, isDict, latin1, Lexer, EOF, N, Name, Op, PStr, Ref, Stream, toLatin1, type Dict, type Doc, type Obj } from './cos';
+import { faceKey, familyOf, likeName } from './families';
 import glyphs from './glyphlist.json';
 import std from './std14.json';
 
@@ -262,20 +263,8 @@ export const std14Name = (n: string): string => {
 };
 
 // ---- Bundled and user fonts -----------------------------------------------
-export const FAMILIES: Record<string, string> = {
-  arimo: 'Arimo (Arial)', tinos: 'Tinos (Times New Roman)', cousine: 'Cousine (Courier New)',
-  humanist: 'Humanist (Calibri)', roboto: 'Roboto', opensans: 'Open Sans',
-};
-export const familyFor = (f: PdfFont): string => {
-  const n = f.name;
-  if (/calibri|carlito|humanist/i.test(n)) return 'humanist';
-  if (/roboto/i.test(n)) return 'roboto';
-  if (/open ?sans|segoe|noto ?sans|verdana|tahoma/i.test(n)) return 'opensans';
-  return f.mono ? 'cousine' : f.serif ? 'tinos' : 'arimo';
-};
-export const faceKey = (family: string, bold: boolean, italic: boolean) =>
-  family.startsWith('user:') ? family : `${family}-${bold ? (italic ? 'bolditalic' : 'bold') : italic ? 'italic' : 'regular'}`;
-
+export { faceKey };
+export const familyFor = (f: PdfFont): string => likeName(f.name) ?? (f.mono ? 'cousine' : f.serif ? 'tinos' : 'arimo');
 export class TTF {
   private dv: DataView;
   private tab = new Map<string, [number, number]>();
@@ -430,7 +419,7 @@ const fontObjects = (e: Embedded, sub: boolean): [Ref, Obj][] => {
   const t = e.ttf;
   let name = t.psName;
   if (sub) name = Array.from({ length: 6 }, (_, i) => String.fromCharCode(65 + ((e.font.num * 7 + i * 11 + e.used.size * (i + 3)) % 26))).join('') + '+' + name;
-  const serif = /tinos/.test(e.key), mono = /cousine/.test(e.key);
+  const { group } = familyOf(e.key) ?? {}, serif = group === 'Serif', mono = group === 'Fixed width';
   const gids = sub ? [...e.used].sort((a, b) => a - b) : Array.from({ length: t.numGlyphs }, (_, i) => i);
   const file = sub ? t.subset(e.used) : t.b;
   return [

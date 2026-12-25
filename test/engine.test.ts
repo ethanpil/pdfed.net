@@ -5,6 +5,7 @@ import type { ShapeSpec } from '../src/core/annots';
 import { Doc, Name, PStr, Ref, Stream, toLatin1, type Obj } from '../src/core/cos';
 import type { Engine, ItemInfo } from '../src/core/engine';
 import { decodeStream } from '../src/core/filters';
+import { allFaces, FAMILY_LIST, faceKey, likeName } from '../src/core/families';
 import { TTF } from '../src/core/fonts';
 import { apply, inv, turn, within } from '../src/core/geom';
 import { diff, makeEngine } from './node-engine';
@@ -1006,4 +1007,28 @@ test('what a field shows keeps its frame and follows its turn', async () => {
   // Words go up the page, so the ink is near the lower end.
   const { data } = e.render(id, 0, REG), dark = (y0: number, y1: number) => { let n = 0; for (let y = y0; y < y1; y++) for (let x = 104; x < 117; x++) if (data[((791 - y) * 612 + x) * 4 + 1] < 128) n++; return n; };
   expect(dark(102, 150)).toBeGreaterThan(20); expect(dark(200, 290)).toBe(0);
+});
+
+test('every bundled font has the styles it says and can be written with', async () => {
+  const e = await makeEngine(), { id } = e.create(612, 792);
+  expect(FAMILY_LIST.length).toBeGreaterThanOrEqual(30);
+  for (const k of allFaces()) {
+    const t = new TTF(new Uint8Array(readFileSync(`public/fonts/${k}.ttf`)));
+    expect([k, 'Aé€“fi'.split('').every((c) => t.gid(c.codePointAt(0)!) > 0)]).toEqual([k, true]);
+    expect([k, t.bold]).toEqual([k, /bold/.test(k)]);
+  }
+  for (const f of FAMILY_LIST) {
+    await e.textBegin(id, 0, null, 1, { m: [1, 0, 0, 1, 72, 760 - 20 * FAMILY_LIST.indexOf(f)], width: 0, style: { family: f.key, bold: false, italic: false, under: false, size: 14, rgb: [0, 0, 0], label: '' } });
+    await e.textOp({ t: 'ins', at: 0, del: 0, text: `Words in ${f.key}` });
+    e.textCommit();
+  }
+  const bytes = e.save(id), j = e.open(bytes).id;
+  expect(words(e, j, 0).sort()).toEqual(FAMILY_LIST.map((f) => `Words in ${f.key}`).sort());
+  expect(diff(e.render(id, 0, REG).data, e.render(j, 0, REG).data)).toBe(0);
+  expect(bytes.length).toBeLessThan(900000);
+}, 30000);
+test('fonts in a PDF are matched by name', () => {
+  const like = { 'ABCDEF+Calibri-Bold': 'humanist', 'Georgia-Italic': 'gelasio', ArialNarrow: 'narrow', 'RobotoMono-Regular': 'robotomono', 'Roboto-Bold': 'roboto', RobotoCondensed: 'robotocondensed', ComicSansMS: 'comic', GaramondPremrPro: 'garamond', SegoeUI: 'opensans', Helvetica: undefined };
+  for (const [n, f] of Object.entries(like)) expect([n, likeName(n)]).toEqual([n, f]);
+  expect([faceKey('anton', true, true), faceKey('oswald', true, true), faceKey('lato', true, true)]).toEqual(['anton-regular', 'oswald-bold', 'lato-bolditalic']);
 });

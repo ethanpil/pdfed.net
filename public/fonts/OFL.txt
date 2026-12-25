@@ -1,4 +1,5 @@
-Bundled fonts (public/fonts) are subsets of the fonts below, all under the SIL Open Font License 1.1.
+Bundled fonts (public/fonts) are the fonts below, all under the SIL Open Font License 1.1. Most are subsets; those with a Reserved Font Name are unchanged.
+Roboto Slab is under the Apache License 2.0, see APACHE.txt.
 'PDFed Humanist' is a renamed, modified version of Carlito, as its Reserved Font Name requires.
 
 Copyright 2026 The Arimo Project Authors (https://github.com/googlefonts/arimo)
@@ -7,6 +8,33 @@ Copyright 2026 The Cousine Project Authors (https://github.com/googlefonts/cousi
 Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic)
 Copyright 2020 The Open Sans Project Authors (https://github.com/googlefonts/opensans)
 Copyright 2013 The Carlito Project Authors (https://github.com/googlefonts/carlito), with Reserved Font Name "Carlito"
+Copyright 2020 The Anton Project Authors (https://github.com/googlefonts/AntonFont.git)
+Copyright 2019 The Archivo Narrow Project Authors (https://github.com/Omnibus-Type/ArchivoNarrow)
+Copyright 2012 The Caladea Project Authors (https://github.com/huertatipografica/Caladea)
+Copyright 2014 The Caveat Project Authors (https://github.com/googlefonts/caveat)
+Copyright 2014 The Comic Neue Project Authors (https://github.com/crozynski/comicneue)
+Copyright 2016 The Dancing Script Project Authors (https://github.com/googlefonts/DancingScript), with Reserved Font Name 'Dancing Script'.
+Copyright 2017 The EB Garamond Project Authors (https://github.com/octaviopardo/EBGaramond12)
+Copyright 2022 The Gelasio Project Authors (https://github.com/SorkinType/Gelasio)
+Copyright 2015 The Great Vibes Pro Project Authors (https://github.com/googlefonts/great-vibes)
+Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
+Copyright (c) 2010-2014 by tyPoland Lukasz Dziedzic (team@latofonts.com) with Reserved Font Name "Lato"
+Copyright 2012 The Libre Baskerville Project Authors (https://github.com/impallari/Libre-Baskerville) with Reserved Font Name Libre Baskerville.
+Copyright 2011 The Lora Project Authors (https://github.com/cyrealtype/Lora-Cyrillic), with Reserved Font Name "Lora".
+Copyright 2024 The Montserrat.Git Project Authors (https://github.com/JulietaUla/Montserrat.git)
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)
+Copyright 2014 The Nunito Project Authors (https://github.com/googlefonts/nunito)
+Copyright 2016 The Oswald Project Authors (https://github.com/googlefonts/OswaldFont)
+Copyright 2018 The Pacifico Project Authors (https://github.com/googlefonts/Pacifico)
+Copyright 2017 The Playfair Display Project Authors (https://github.com/clauseggers/Playfair-Display), with Reserved Font Name "Playfair Display"
+Copyright 2020 The Poppins Project Authors (https://github.com/itfoundry/Poppins)
+Copyright (c) 2010, ParaType Ltd. (http://www.paratype.com/public), with Reserved Font Names "PT Sans" and "ParaType".
+Copyright (c) 2010, ParaType Ltd. (http://www.paratype.com/public), with Reserved Font Names "PT Sans", "PT Serif" and "ParaType".
+Copyright 2010 The Raleway Project Authors (impallari@gmail.com), with Reserved Font Name "Raleway".
+Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic)
+Copyright 2015 The Roboto Mono Project Authors (https://github.com/googlefonts/robotomono)
+Copyright (c) 2012, Brian J. Bonislawsky DBA Astigmatic (AOETI) (astigma@astigmatic.com), with Reserved Font Names 'Sacramento'
+Copyright 2010-2020 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'. All Rights Reserved. Source is a trademark of Adobe in the United States and/or other countries.
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
