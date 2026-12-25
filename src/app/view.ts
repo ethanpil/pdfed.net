@@ -916,7 +916,7 @@ let nearer: { t: Tab; from: number; to: number; left: number; top: number; at: (
 /** Words too small to read are no good to type in. `high` is how high a line is on the screen, and `at` where it is, in the window. */
 export const closeUp = (high: number, at: () => [number, number]) => {
   const t = app.cur, to = t ? Math.min(6, (t.zoom * 19) / Math.max(1, high)) : 0;
-  if (!t || !document.body.classList.contains('phone')) return;
+  if (!t || !(fingers() || document.body.classList.contains('phone'))) return;
   // Going back is about what was typed last, even if it needed no closer look.
   if (nearer?.t === t && nearer.to === t.zoom) nearer.at = at;
   if (high > 15) return;

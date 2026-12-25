@@ -740,7 +740,29 @@ await page.locator('.ppill').tap(); await idle(900); ok('the page number opens a
 await menu('Page', 'Back'); ok('menus lead back', await page.getByRole('menuitem', { name: 'Print…' }).isVisible()); await page.touchscreen.tap(200, 60); await idle(500); ok('and close without touching the page', (await page.locator('.menu').count()) === 0 && (await page.locator('.bx').count()) === 0);
 await open(words('Second', 700)); await page.locator('.pname').tap(); await idle(400); ok('open files are listed', (await page.locator('.menu.low button').allInnerTexts()).join().includes('Sample.pdf')); await M('Sample.pdf'); ok('and can be switched', (await page.locator('.pname').innerText()).includes('Sample.pdf'));
 await page.setViewportSize({ width: 780, height: 390 }); await idle(1200); const pw = await wide(); ok('a phone on its side keeps the page as wide as the window', pw > 740 && (await see('.ptop')), pw); await snap('54-phone-side');
+await idle(300); await page.evaluate(() => { window.sent = null; navigator.share = async (x) => { const f = x.files[0]; window.sent = [f.name, f.type, (await f.text()).slice(0, 5)].join('|'); }; }); if (await page.evaluate(() => { try { return navigator.canShare({ files: [new File([''], 'a.pdf', { type: 'application/pdf' })] }); } catch { return false; } })) { await menu(); await M('Share…'); await idle(700); ok('a file can be handed to another app', (await page.evaluate(() => window.sent)) === 'Sample.pdf|application/pdf|%PDF-', await page.evaluate(() => window.sent)); }
 clean('phone', errs);
+};
+const tablet = async () => {
+const { page, errs, snap, idle, spot, open, listed } = await start(null, false, { viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true });
+const cdp = await page.context().newCDPSession(page), T = (type, ...pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
+const see = (s) => page.locator(s).isVisible(), B = async (n) => { await page.locator('.pfoot').getByRole('button', { name: n, exact: true }).tap(); await idle(500); }, has = (n) => page.locator('.pfoot').getByRole('button', { name: n, exact: true }).isVisible(), at = async (x, y) => { await page.touchscreen.tap(...(await spot(x, y))); await idle(800); };
+const mid = async (l) => { const r = await l.boundingBox(); return [r.x + r.width / 2, r.y + r.height / 2]; };
+const carry = async (a, b) => { await T('touchStart', a); await idle(550); for (let i = 1; i <= 8; i++) { await T('touchMove', [a[0] + (b[0] - a[0]) * i / 8, a[1] + (b[1] - a[1]) * i / 8]); await idle(20); } await idle(100); await T('touchEnd'); await idle(900); };
+const act = async (n) => { await page.locator('#actions').getByRole('button', { name: n }).tap(); await idle(400); };
+ok('a tablet keeps the desktop, with one panel', (await see('.menubar')) && (await see('#dock')) && !(await see('#pages')) && !(await see('.ptop')) && !(await see('.pfoot')));
+await act('Pages panel'); ok('pages take the place of the other', (await see('#pages')) && !(await see('#dock'))); await act('Pages panel'); ok('or neither shows', !(await see('#pages')) && !(await see('#dock')));
+await at(300, 200); ok('fingers get a bar for what is selected', (await has('Crop')) && (await has('Style'))); await snap('55-tablet'); await B('Style'); ok('which can bring the panel back', (await see('#dock')) && !(await has('Style')));
+await B('Select more'); await at(200, 400); ok('and select several', await has('Group')); await B('Deselect'); ok('then it is gone', !(await see('.pfoot')));
+const l0 = await listed(); await carry(await mid(page.locator('#panel .ob').nth(1)), await mid(page.locator('#panel .ob').nth(4))); const l1 = await listed(); ok('objects are put in order with a finger', l1.length === l0.length && l1[0] === l0[0] && l1[1] === l0[2] && l1.indexOf(l0[1]) === 3, l1.join(' | '));
+await open(words('One', 700), words('Two', 700), words('Three', 700), words('Four', 700)); await act('Pages panel'); const pg = page.locator('.pg');
+const texts = async () => { const l = []; for (let i = 0; i < 4; i++) { await pg.nth(i).tap(); await idle(700); l.push(await page.evaluate(() => document.querySelectorAll('#panel .ob').length && document.querySelector('#panel .ob').textContent)); } return l.join(); };
+await carry(await mid(pg.nth(0)), (await mid(pg.nth(2))).map((v, i) => v + (i ? 30 : 0))); ok('pages too', (await texts()) === 'Two,Three,One,Four', await texts());
+await T('touchStart', await mid(pg.nth(1))); await idle(600); await T('touchEnd'); await idle(400); ok('holding a page still brings up its menu', await page.getByRole('menuitem', { name: 'Duplicate page' }).isVisible()); await page.keyboard.press('Escape'); await idle(300);
+await page.locator('.menubar button').filter({ hasText: 'Page' }).tap(); await page.getByRole('menuitem', { name: 'Organize pages' }).tap(); await idle(700); await pg.nth(0).tap(); await pg.nth(3).tap(); await idle(300); const n = () => page.locator('.pg.sel').count(); ok('taps pick several pages', (await n()) === 2, await n());
+await pg.nth(0).tap(); await idle(300); ok('or let go of one', (await n()) === 1); await page.locator('.otool').getByRole('button', { name: 'Select all' }).tap(); await idle(300); ok('or all are picked', (await n()) === 4); await snap('56-tablet-pages');
+await page.setViewportSize({ width: 1180, height: 820 }); await idle(500); await page.locator('.otool').getByRole('button', { name: 'Done' }).tap(); await idle(700); ok('on its side there is room for both panels', (await see('#pages')) && (await see('#dock')));
+clean('tablet', errs);
 };
 const touching = async () => {
 const { page, errs, snap, idle, spot } = await start(null, false, { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
@@ -770,7 +792,7 @@ await swipe([200, 300], [200, 700]); await page.keyboard.press('r'); await swipe
 await page.keyboard.press('q'); await swipe([100, 500], [180, 420]); await page.keyboard.type('Look'); await page.keyboard.press('Escape'); await idle(700); const tipAt = () => page.locator('circle.hd[data-tip]').evaluate((e) => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }), t1 = await tipAt(); await T('touchStart', [t1[0] - 14, t1[1] + 8]); await T('touchMove', [t1[0] - 13, t1[1] + 8]); await T('touchEnd'); await idle(700); const t2 = await tipAt(); ok('touching near the tip of a callout leaves it there', Math.hypot(t2[0] - t1[0], t2[1] - t1[1]) < 2, [t1, t2].join());
 clean('touching', errs);
 };
-const parts = { phone, phoneTyping, exporting, status, touching, noting, filing, stamping, placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);
+const parts = { tablet, phone, phoneTyping, exporting, status, touching, noting, filing, stamping, placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);
 if (odd.length) { console.log(`There is no part called ${odd}`); process.exit(1); }
 await Promise.all(Object.entries(parts).filter(([n]) => only.includes(n)).map(async ([n, f]) => { const t = Date.now(); await f().catch((e) => ok('ran to the end', false, e.stack)); if (process.env.TIMES) console.log(`ok ${n} took ${Math.round((Date.now() - t) / 1000)}s`); }));
 await browser.close(); console.log(`${good} checks passed, ${bad} failed`); process.exit(bad ? 1 : 0);

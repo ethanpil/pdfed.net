@@ -31,10 +31,13 @@ const stop = (e: Event) => { if (e.cancelable) e.preventDefault(); };
 
 // This comes before anything else hears of the finger, as handles are larger for one.
 window.addEventListener('pointerdown', (e) => { if (e.isTrusted) { dead.delete(e.pointerId); by = e.pointerType; } }, true);
-const kind = (v: boolean) => { if (v === fingers()) return; document.body.classList.toggle('touch', v); overlay(); emit('content'); }; // rows in the lists have another height
+const kind = (v: boolean) => { if (!v) clearTimeout(turn); if (v === fingers()) return; document.body.classList.toggle('touch', v); overlay(); emit('content'); }; // rows in the lists have another height
 if (matchMedia('(pointer:coarse)').matches) document.body.classList.add('touch');
 window.addEventListener('pointermove', (e) => { if (e.pointerType !== 'touch' && !e.buttons) kind(false); }, true);
-window.addEventListener('pointerup', (e) => { if (e.pointerType === 'touch') setTimeout(() => kind(true)); }, true);
+// Not before the tap has done its work, as buttons move when they get larger.
+let turn = 0;
+window.addEventListener('pointerup', (e) => { if (e.pointerType === 'touch' && !fingers()) { clearTimeout(turn); turn = window.setTimeout(() => kind(true), 400); } }, true);
+window.addEventListener('click', () => { if (turn && !fingers()) { clearTimeout(turn); turn = window.setTimeout(() => kind(true)); } }, true);
 
 scroll.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'pen' && !control(e.target as Element)) pen = true;

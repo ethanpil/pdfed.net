@@ -51,6 +51,7 @@ main{flex:1;display:flex;min-height:0}
 .pg.before::before{top:-1px}.pg.after::after{bottom:-1px}
 .otool{display:none}
 .org main{position:relative}
+.phone .pages,.dock[hidden]{display:none}
 .org .pages{display:flex;position:absolute;inset:0;width:auto;z-index:6;border:0}
 .org .phead{display:none}
 .org .otool{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--line);align-items:center;overflow-x:auto;flex:none}
@@ -216,7 +217,7 @@ dialog footer{display:flex;gap:8px;margin-top:16px}.grow{flex:1}
 #float{position:absolute;top:10px;right:22px;z-index:8;display:flex;flex-direction:column;gap:8px;align-items:flex-end;pointer-events:none}
 .bar{pointer-events:auto;display:flex;align-items:center;gap:6px;background:var(--panel);border:1px solid var(--soft);border-radius:8px;box-shadow:var(--shadow);padding:6px 8px}
 .bar input{width:180px}
-.bar.find{flex-direction:column;align-items:stretch;max-width:calc(100vw - 20px)}
+.bar.find{flex-direction:column;align-items:stretch;max-width:100%}
 .bar.find>div{display:flex;align-items:center;gap:6px}
 .bar.find>[hidden]{display:none}
 .bar.find .more{padding-left:32px}
@@ -231,7 +232,7 @@ dialog footer{display:flex;gap:8px;margin-top:16px}.grow{flex:1}
 @media (max-height:780px){.tools{gap:0}.tools .ib{height:27px}.tools hr{margin:2px auto}}
 @media (max-height:680px){.tools{display:grid;grid-template-columns:32px 32px;width:76px;gap:1px 2px;align-content:start}.tools hr{grid-column:1/-1}}
 @media (max-width:1100px){.actions .tx span{display:none}.actions .tx:not(.pc){padding:0 7px}}
-@media (max-width:900px){.pages{display:none}.dock{width:224px}.title{display:none}}
+@media (max-width:900px){.dock{width:240px}.pages{width:150px}.title{display:none}}
 @media (max-width:640px){#float{right:10px}.bar.find>div{flex-wrap:wrap}.bar.find .more{padding-left:0}.bar.find input{flex:1 1 180px}.dock{display:none}.menubar .logo span{display:none}.menubar button{padding:4px 6px}}
 .ffs[hidden]{display:none}
 .ff{position:absolute;margin:0;padding:0 2px;min-height:0;min-width:0;border:0;border-radius:1px;background:#2f8cff1f;color:transparent;line-height:1.15;font-family:Arial,Helvetica,sans-serif;resize:none;overflow:hidden;appearance:none;-webkit-appearance:none;cursor:text;pointer-events:auto}
@@ -284,7 +285,7 @@ input.ff::selection,textarea.ff::selection{background:#2f8cff55}
 .phone .pfoot{display:block;flex:none;background:var(--chrome);border-top:1px solid var(--line);padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 .phone .pfoot:empty{display:none}
 /* The way back has to be in sight. */
-.phone .otool .pri{position:sticky;right:0;flex:none}
+.otool .pri{position:sticky;right:0;flex:none}
 .pbar,.prow,.ptrow{display:flex;min-width:0}
 .ptrow .prow{flex:1}
 .pout.side{display:none}
@@ -354,3 +355,39 @@ input.ff::selection,textarea.ff::selection{background:#2f8cff55}
 .touch .ey{left:0;width:46px;height:44px!important}
 .touch .ob .ic,.touch .ey .ic{width:20px;height:20px}
 .touch .ly>button:nth-child(2){height:42px}
+
+.carried{opacity:.55;outline:2px solid var(--acc);outline-offset:-2px}
+.ghost{position:fixed!important;margin:0;z-index:70;pointer-events:none;opacity:.85;box-shadow:var(--shadow);background:var(--raise);transition:none}
+[draggable=true]{-webkit-touch-callout:none}
+/* ---- tablets, and fingers on larger screens */
+.touch .otool .b{white-space:nowrap;flex:none}
+.touch .dock .row{flex-wrap:wrap}
+.touch .ptool{flex-wrap:wrap}
+.touch .dock .ptool .ib{flex:1 1 34px;width:auto;padding:0}
+.touch .bar.find>div{flex-wrap:wrap}
+.touch .bar.find input{flex:1 1 calc(100% - 60px)}
+.touch dialog .seg button{height:40px;min-width:44px}
+.touch .phead .ib{width:38px;height:40px}
+.touch .phead{height:42px}
+.touch:not(.phone) .menubar{height:42px}
+.touch:not(.phone) .menubar button{height:40px;padding:0 12px;font-size:14px}
+.touch:not(.phone) .actions{height:48px}
+.touch:not(.phone) .actions .ib{width:42px;height:44px;flex:none}
+.touch:not(.phone) .actions .tx{height:44px;min-width:42px;justify-content:center}
+.touch:not(.phone) .actions .ic,.touch:not(.phone) .tools .ic{width:20px;height:20px}
+.touch:not(.phone) .tabs{height:40px}
+.touch:not(.phone) .tab .ib{width:38px;height:38px}
+.touch:not(.phone) .tools{display:flex;width:52px;padding:4px;gap:0}
+.touch:not(.phone) .tools .ib{width:43px;height:42px;flex:none}
+.touch:not(.phone) .status{height:38px}
+.touch:not(.phone) .status .ib{width:40px;height:36px}
+.touch:not(.phone) .status input:not([type=range]){height:30px;font-size:16px}
+.touch:not(.phone) .menu:not(.low) button{min-height:42px;font-size:15px;padding:4px 16px;align-items:center}
+.touch:not(.phone) .menu:not(.low){max-height:calc(var(--vh) - 16px);overflow-y:auto}
+.touch:not(.phone) .pfoot:not(:empty){display:block;position:absolute;left:50%;bottom:14px;transform:translateX(-50%);z-index:7;max-width:calc(100% - 20px);background:var(--panel);border:1px solid var(--soft);border-radius:12px;box-shadow:var(--shadow);overflow:hidden}
+.touch:not(.phone) #toast{bottom:120px}
+@media (max-height:980px){
+.touch:not(.phone) .tools{display:grid;grid-template-columns:43px 43px;width:95px;align-content:start}
+}
+@media (max-width:900px){.touch .actions .opt{display:none}}
+.pad{height:clamp(90px,calc(var(--vh) - 330px),190px)}

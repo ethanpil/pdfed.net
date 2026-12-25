@@ -1,3 +1,4 @@
+import { carry } from './carry';
 import type { AnnotInfo } from '../core/annots';
 import type { Free } from '../core/freetext';
 import type { AlignTo, Align, EditResult, ItemInfo, PageContent, TextOp, TextStyle } from '../core/engine';
@@ -6,7 +7,7 @@ import { FAMILY_LIST, familyOf } from '../core/families';
 import { apply, toView, fromView, IDENT, turn, within, type Mat } from '../core/geom';
 import { app, busy, cached, edit, emit, getContent, on, pageNo, settled, store, whenFonts, type Tab, type Tool } from './app';
 import { $, btn, dialog, field, forFingers, h, hex, icon, redraw, showMenu, unhex } from './dom';
-import { cmd, pageMenu } from './commands';
+import { cmd, pageMenu, register } from './commands';
 import { applyT, cropSelected, endText, fingers, formatText, goPage, onNote, pageSize, paint, reveal, selBox, selFrame, setTool, text, textSend, textStyleNow, toolPanels, toText } from './view';
 import { markPicked, pickAll, picked } from './pick';
 import { api, idleApi } from './rpc';
@@ -232,7 +233,7 @@ const drawObjects = (t: Tab) => {
         onclick: async (e: MouseEvent) => {
           if (!(await ready())) return;
           let items = [i];
-          if (e.ctrlKey || e.metaKey) items = S.has(i) ? [...S].filter((x) => x !== i) : [...S, i];
+          if (e.ctrlKey || e.metaKey || app.more) items = S.has(i) ? [...S].filter((x) => x !== i) : [...S, i];
           else if (e.shiftKey && S.size) { const f = [...S][0], [p, q] = f < i ? [f, i] : [i, f]; items = Array.from({ length: q - p + 1 }, (_, x) => p + x); }
           if (app.tool !== 'select') setTool('select');
           t.sel = { page, items, annots: [] }; emit('sel'); reveal(page, o.box);
@@ -341,10 +342,12 @@ const drawThumbs = () => {
         const n = idx(), c = app.cur!;
         if (e.shiftKey) { c.psel = new Set(Array.from({ length: Math.abs(n - anchor) + 1 }, (_, k) => Math.min(n, anchor) + k)); }
         else if (e.ctrlKey || e.metaKey) { if (!c.psel.size) c.psel.add(c.page); if (c.psel.has(n)) c.psel.delete(n); else c.psel.add(n); anchor = n; }
+        // There is no key to hold for picking several with a finger, so each tap adds one or takes it out again.
+        else if (organizing() && fingers()) { if (c.psel.has(n)) c.psel.delete(n); else c.psel.add(n); anchor = n; if (c.psel.has(n)) goPage(n); }
         else { c.psel = new Set([n]); anchor = n; goPage(n); }
         marks();
       };
-      el.ondblclick = () => { if (organizing()) void cmd('organize'); };
+      el.ondblclick = () => { if (organizing()) { goPage(idx()); void cmd('organize'); } };
       el.oncontextmenu = (e) => { e.preventDefault(); const c = app.cur!; if (!c.psel.has(idx())) { c.psel = new Set([idx()]); marks(); } pageMenu(e, false); };
       el.ondragstart = (e) => { const c = app.cur!; dragPages = (c.psel.has(idx()) ? pickedPages(c) : [idx()]).map((n) => c.info.pages[n].id); e.dataTransfer!.setData('application/x-pdfed-page', '1'); e.dataTransfer!.effectAllowed = 'move'; };
       el.ondragover = (e) => { if (!dragPages.length) return; e.preventDefault(); const r = el.getBoundingClientRect(), after = organizing() ? e.clientX > r.left + r.width / 2 : e.clientY > r.top + r.height / 2; el.classList.toggle('after', after); el.classList.toggle('before', !after); };
@@ -384,6 +387,8 @@ export const pageKeys = (e: KeyboardEvent) => {
   if (e.key.startsWith('Arrow')) { const n = Math.max(0, Math.min(t.info.pages.length - 1, t.page + (/Up|Left/.test(e.key) ? -1 : 1) * (organizing() && /Up|Down/.test(e.key) ? perRow() : 1))); t.psel = new Set([n]); anchor = n; goPage(n); emit('page'); } else void cmd('pageDelete');
 };
 list.addEventListener('keydown', pageKeys);
+carry(list); carry(panel);
+register({ allPages: () => { const t = app.cur; if (!t) return; t.psel = t.psel.size === t.info.pages.length ? new Set() : new Set(t.info.pages.keys()); marks(); } });
 
 // ---- tools
 const TOOLS: ([Tool, string, string, string] | null)[] = [['select', 'select', 'Select', 'V'], ['text', 'text', 'Text', 'T'], ['read', 'read', 'Select text to copy or mark', 'X'], ['hand', 'hand', 'Hand', 'H'], null, ['rect', 'rect', 'Rectangle', 'R'], ['ellipse', 'ellipse', 'Ellipse', 'O'], ['line', 'line', 'Line', 'L'], ['arrow', 'arrow', 'Arrow', 'A'], ['ink', 'ink', 'Pen', 'P'], null, ['highlight', 'highlight', 'Highlight', 'K'], ['underline', 'underline', 'Underline', 'U'], ['strike', 'strike', 'Strikethrough', 'S'], ['note', 'note', 'Sticky note', 'N'], ['freetext', 'freetext', 'Text box comment', 'B'], ['callout', 'callout', 'Callout', 'Q'], ['stamp', 'stamp', 'Stamp', 'D'], null, ['redact', 'redact', 'Mark for redaction', 'M'], ['sign', 'sign', 'Signature', 'G']];

@@ -5,7 +5,7 @@ import { matches } from '../core/read';
 import type { Mat } from '../core/geom';
 import { app, busy, cached, edit, emit, getContent, noSel, on, pageNo, settle, settled, store, type Tab, type Tool } from './app';
 import { cmd, register } from './commands';
-import { $, btn, closeMenu, dialog, field, h, icon, menuOpen, pickFiles, redraw, showMenu, toast, type MenuItem } from './dom';
+import { $, btn, closeMenu, dialog, field, forFingers, h, icon, menuOpen, pickFiles, redraw, showMenu, toast, type MenuItem } from './dom';
 import { firstField, typing } from './fields';
 import './headers';
 import { boxOpen, toBox } from './notes';
@@ -16,7 +16,7 @@ import { pageKeys, pickedPages, toolKeys } from './panels';
 import { markPicked, pickAll, picked, pickedWords, unpickText } from './pick';
 import { checkMarks, redactSpec } from './redact';
 import { api, idleApi, PasswordError } from './rpc';
-import { startPhone } from './compact';
+import { phone, setSide, sideOpen, startPhone } from './compact';
 import { drawStats, stats } from './stats';
 import { clearGuides, hasGuides, locked, lockGuides, rulers, setRulers } from './rulers';
 import './touch';
@@ -99,6 +99,19 @@ const save = async (as = false) => {
     wasSaved(t, blob);
     emit('tabs', 'doc'); toast(hd ? `Saved ${t.name}` : `Downloaded ${t.name}`);
   } catch (e) { toast(`Couldn’t save: ${(e as Error).message}`, 'error'); }
+};
+/** Whether the system can hand files to other apps, as phones do. */
+const shares = (() => { try { return !!navigator.canShare?.({ files: [new File([''], 'a.pdf', { type: 'application/pdf' })] }); } catch { return false; } })();
+/** Hands the file as it is now to another app, chosen by the user in a dialog of the system. */
+const share = async () => {
+  const t = app.cur;
+  if (!t) return;
+  if (!(await done())) { if (app.cur === t) toast('What you typed last couldn’t be put on the page.', 'error'); return; }
+  if (!(await checkMarks()) || app.cur !== t) return;
+  try {
+    const bytes = await edit(async () => null, true).then(() => api.save(t.info.id));
+    await navigator.share({ files: [new File([bytes as BlobPart], t.name, { type: 'application/pdf' })] });
+  } catch (e) { const n = (e as Error).name; if (n !== 'AbortError') toast(n === 'NotAllowedError' ? 'That took too long for your browser. Please try again.' : `Couldn’t share: ${(e as Error).message}`, 'error'); }
 };
 /** Saves the selected image as a file of its own. */
 const exportImage = async () => {
@@ -476,12 +489,12 @@ if (store('fields') === '0') markFields(false);
 const toolbar = (hide: boolean) => { $('#actions').hidden = hide; store('toolbar', hide ? '0' : '1'); };
 const theme = (v?: string) => { const l = v ? v === 'light' : !document.documentElement.classList.contains('light'); document.documentElement.classList.toggle('light', l); store('theme', l ? 'light' : 'dark'); drawActions(); };
 const MENUS: Record<string, () => MenuItem[]> = {
-  File: () => { const off = !app.cur; return [{ label: 'New…', run: newDoc }, { label: 'Open…', key: `${C}O`, run: open }, { label: 'New from images…', run: () => fromImages() }, { label: 'Open recent…', run: recentDialog }, { label: 'Recover unsaved work…', run: recoverDialog }, '-', { label: 'Save', key: `${C}S`, run: () => save(), off }, { label: 'Save as…', key: `${C}${S}S`, run: () => save(true), off }, { label: 'Save a smaller copy…', run: () => cmd('smaller'), off }, { label: 'Export page as image', run: exportPng, off }, { label: 'Print…', key: `${C}P`, run: print, off }, '-', { label: 'Document properties…', run: properties, off }, { label: 'Remember files in this browser', on: keeping(), run: () => setKeeping(!keeping()) }, { label: 'Close', run: () => closeTab(app.cur!), off }]; },
+  File: () => { const off = !app.cur; return [{ label: 'New…', run: newDoc }, { label: 'Open…', key: `${C}O`, run: open }, { label: 'New from images…', run: () => fromImages() }, { label: 'Open recent…', run: recentDialog }, { label: 'Recover unsaved work…', run: recoverDialog }, '-', { label: 'Save', key: `${C}S`, run: () => save(), off }, { label: 'Save as…', key: `${C}${S}S`, run: () => save(true), off }, { label: 'Save a smaller copy…', run: () => cmd('smaller'), off }, { label: 'Export page as image', run: exportPng, off }, ...(shares ? [{ label: 'Share…', run: share, off: !app.cur }] : []), { label: 'Print…', key: `${C}P`, run: print, off }, '-', { label: 'Document properties…', run: properties, off }, { label: 'Remember files in this browser', on: keeping(), run: () => setKeeping(!keeping()) }, { label: 'Close', run: () => closeTab(app.cur!), off }]; },
   Edit: () => { const t = app.cur, off = !t; return [{ label: 'Undo', key: `${C}Z`, run: () => history('undo'), off: !t?.info.canUndo && !text }, { label: 'Redo', key: `${C}${S}Z`, run: () => history('redo'), off: !t?.info.canRedo && !text }, '-', ...objectMenu().slice(-5), '-', { label: 'Select all', key: `${C}A`, run: selectAll, off }, { label: 'Find…', key: `${C}F`, run: () => find(), off }, { label: 'Find and replace…', key: mac ? '⌥⌘F' : 'Ctrl+H', run: () => find(true), off }, '-', { label: 'Comment author name…', run: async () => { const r = await dialog('Comment author name', [h('p', null, 'Shown on comments you add. It’s stored only in this browser and in PDFs you save.'), field('Name', h('input', { name: 'n', value: app.author }))], 'Save'); if (r) { app.author = r.data.n.trim(); store('author', app.author); } } }]; },
   Object: () => [{ label: 'Add image…', key: 'I', run: () => cmd('addImage'), off: !app.cur }, '-', ...objectMenu().slice(0, -6)],
   Page: () => [{ label: 'Organize pages', run: () => organize(), off: !app.cur, on: organizing() }, ...([['Move pages…', 'movePagesTo'], ['Rotate pages…', 'rotatePages'], ['Extract pages…', 'extractPages'], ['Split into several files…', 'split']] as const).map(([label, c]) => ({ label, run: () => cmd(c), off: !app.cur })), '-', ...insertItems().map((x) => (x === '-' ? x : { ...x, label: `Insert ${x.label.toLowerCase().replace('pdf', 'PDF')}` })), '-', ...([['Page numbers…', 'pageNumbers'], ['Header and footer…', 'headers'], ['Bates numbers…', 'bates'], ['Remove headers and footers', 'noHeaders'], ['Watermark…', 'watermark'], ['Remove watermarks', 'noWatermark']] as const).map(([label, c]) => ({ label, run: () => cmd(c), off: !app.cur })), '-', ...pageItems()],
   Tools: () => { const off = !app.cur?.info.form; return [{ label: 'Sign…', key: 'G', run: () => setTool('sign'), off: !app.cur }, { label: 'Mark for redaction', key: 'M', run: () => setTool('redact'), off: !app.cur }, { label: 'Apply redactions…', run: () => cmd('redact'), off: !app.cur?.info.marks }, '-', { label: 'Fill in form', run: () => cmd('fillForm'), off }, { label: 'Clear form…', run: () => cmd('clearForm'), off }, { label: 'Make form permanent…', run: () => cmd('flattenForm'), off }, { label: 'Highlight form fields', on: !document.body.classList.contains('plain'), run: () => markFields(document.body.classList.contains('plain')) }]; },
-  View: () => { const off = !app.cur; return [{ label: 'Zoom in', key: `${C}+`, run: () => setZoom(app.cur!.zoom * 1.25), off }, { label: 'Zoom out', key: `${C}−`, run: () => setZoom(app.cur!.zoom / 1.25), off }, { label: 'Actual size', key: `${C}1`, run: () => setZoom(1), off }, { label: 'Fit page', key: `${C}0`, run: () => fit('page'), off }, { label: 'Fit width', key: `${C}2`, run: () => fit('width'), off }, '-', { label: 'Toolbar', run: () => toolbar(!$('#actions').hidden), on: !$('#actions').hidden }, { label: 'Pages panel', run: () => { const p = $('#pages'); p.hidden = !p.hidden; }, on: !$('#pages').hidden }, '-', { label: 'Rulers', on: rulers(), run: () => setRulers(!rulers()) }, { label: 'Lock guides', on: locked(), run: () => lockGuides(!locked()) }, { label: 'Clear guides', run: clearGuides, off: !hasGuides() }, '-', { label: 'Group text into paragraphs', on: !app.singleLines, run: async () => { await endText(); app.singleLines = !app.singleLines; for (const t of app.tabs) { t.info = await api.setSingleLines(t.info.id, app.singleLines); t.sel = noSel(t.page); } emit('doc', 'sel'); toast(app.singleLines ? 'Text is now edited one line at a time.' : 'Lines are now grouped into paragraphs.'); } }, { label: 'Light theme', on: document.documentElement.classList.contains('light'), run: () => theme() }]; },
+  View: () => { const off = !app.cur; return [{ label: 'Zoom in', key: `${C}+`, run: () => setZoom(app.cur!.zoom * 1.25), off }, { label: 'Zoom out', key: `${C}−`, run: () => setZoom(app.cur!.zoom / 1.25), off }, { label: 'Actual size', key: `${C}1`, run: () => setZoom(1), off }, { label: 'Fit page', key: `${C}0`, run: () => fit('page'), off }, { label: 'Fit width', key: `${C}2`, run: () => fit('width'), off }, '-', { label: 'Toolbar', run: () => toolbar(!$('#actions').hidden), on: !$('#actions').hidden }, ...(phone() ? [] : [{ label: 'Pages panel', run: () => setSide('pages'), on: sideOpen('pages') }, { label: 'Properties panel', run: () => setSide('dock'), on: sideOpen('dock') }]), '-', { label: 'Rulers', on: rulers(), run: () => setRulers(!rulers()) }, { label: 'Lock guides', on: locked(), run: () => lockGuides(!locked()) }, { label: 'Clear guides', run: clearGuides, off: !hasGuides() }, '-', { label: 'Group text into paragraphs', on: !app.singleLines, run: async () => { await endText(); app.singleLines = !app.singleLines; for (const t of app.tabs) { t.info = await api.setSingleLines(t.info.id, app.singleLines); t.sel = noSel(t.page); } emit('doc', 'sel'); toast(app.singleLines ? 'Text is now edited one line at a time.' : 'Lines are now grouped into paragraphs.'); } }, { label: 'Light theme', on: document.documentElement.classList.contains('light'), run: () => theme() }]; },
   Help: () => [{ label: 'Get all fonts for offline use', run: getFonts }, { label: 'Keyboard shortcuts', run: keysDialog }, { label: 'About PDFed', run: about }],
 };
 const bar = $('.menubar');
@@ -498,11 +511,11 @@ const drawActions = () => {
   redraw(bar,
     named('new', 'New', '', newDoc), named('open', 'Open', `${C}O`, open), named('save', 'Save', `${C}S`, () => save(), off), named('print', 'Print', `${C}P`, print, off), h('hr'),
     btn('rotl', `Undo (${C}Z)`, () => history('undo'), { disabled: !t?.info.canUndo && !text }), btn('rotr', `Redo (${C}${S}Z)`, () => history('redo'), { disabled: !t?.info.canRedo && !text }), h('hr'),
-    btn('cut', `Cut (${C}X)`, () => clip(true), none), btn('copy', `Copy (${C}C)`, () => clip(false), some), btn('paste', `Paste (${C}V)`, pasteAny, off), btn('trash', 'Delete (Del)', erase, { disabled: !text && !sel() && !organizing() }), h('hr'),
-    btn('zoomout', `Zoom out (${C}−)`, () => setZoom(app.cur!.zoom / 1.25), off),
+    btn('cut', `Cut (${C}X)`, () => clip(true), { ...none, class: 'ib opt' }), btn('copy', `Copy (${C}C)`, () => clip(false), { ...some, class: 'ib opt' }), btn('paste', `Paste (${C}V)`, pasteAny, off), btn('trash', 'Delete (Del)', erase, { disabled: !text && !sel() && !organizing() }), h('hr'),
+    btn('zoomout', `Zoom out (${C}−)`, () => setZoom(app.cur!.zoom / 1.25), { ...off, class: 'ib opt' }),
     h('button', { type: 'button', class: 'tx pc', title: 'Zoom level', 'aria-label': 'Zoom level', 'aria-haspopup': 'menu', disabled: !t, onclick: (e: MouseEvent) => { const r = (e.currentTarget as Element).getBoundingClientRect(); showMenu(zoomItems(), r.left, r.bottom + 2); } }, t ? `${Math.round(t.zoom * 100)}%` : '100%'),
-    btn('zoomin', `Zoom in (${C}+)`, () => setZoom(app.cur!.zoom * 1.25), off), btn('fitw', `Fit width (${C}2)`, () => fit('width'), off), btn('fitp', `Fit page (${C}0)`, () => fit('page'), off), h('hr'),
-    btn('search', `Find (${C}F)`, () => find(), off), h('span', { class: 'grow' }), btn('sun', 'Switch light or dark theme', () => theme()));
+    btn('zoomin', `Zoom in (${C}+)`, () => setZoom(app.cur!.zoom * 1.25), { ...off, class: 'ib opt' }), btn('fitw', `Fit width (${C}2)`, () => fit('width'), off), btn('fitp', `Fit page (${C}0)`, () => fit('page'), off), h('hr'),
+    btn('search', `Find (${C}F)`, () => find(), off), h('span', { class: 'grow' }), btn('sidel', 'Pages panel', () => setSide('pages'), { 'aria-pressed': String(sideOpen('pages')) }), btn('sider', 'Properties panel', () => setSide('dock'), { 'aria-pressed': String(sideOpen('dock')) }), btn('sun', 'Switch light or dark theme', () => theme()));
   bar.scrollLeft = x;
 };
 const drawChrome = () => {
@@ -514,7 +527,7 @@ const drawChrome = () => {
   $('#tabs').replaceChildren(...app.tabs.map((x) => h('div', { class: `tab${x === t ? ' on' : ''}` }, h('button', { type: 'button', role: 'tab', 'aria-selected': String(x === t), title: x.name, onclick: async () => { if (x !== app.cur) { await endText(); show(x); } } }, (x.info.dirty ? '• ' : '') + x.name), btn('close', `Close ${x.name}`, () => closeTab(x)))));
 };
 on(['doc', 'tabs'], drawChrome);
-on(['text', 'sel', 'zoom', 'page'], drawActions);
+on(['text', 'sel', 'zoom', 'page', 'tool'], drawActions);
 const drawStatus = () => {
   const t = app.cur, st = $('#status');
   if (st.contains(document.activeElement) && document.activeElement?.tagName === 'INPUT' && (document.activeElement as HTMLInputElement).type === 'range') { const z = st.querySelector('.z') as HTMLInputElement | null; if (z && t) z.value = Math.round(t.zoom * 100) + '%'; return; }
@@ -522,7 +535,7 @@ const drawStatus = () => {
   const n = t.info.pages.length, pg = h('input', { value: String(t.page + 1), 'aria-label': 'Page number', inputmode: 'numeric', onchange: () => goPage(Math.max(0, Math.min(n - 1, (parseInt(pg.value, 10) || 1) - 1))) }), z = h('input', { class: 'z', value: Math.round(t.zoom * 100) + '%', 'aria-label': 'Zoom', onchange: () => setZoom((parseFloat(z.value) || 100) / 100) });
   for (const i of [pg, z]) i.addEventListener('keydown', (e) => { if (!e.ctrlKey && !e.metaKey) e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); i.blur(); toText(); } });
   drawStats();
-  redraw(st, h('div', { class: 'side' }, btn('up', 'Previous page', () => goPage(Math.max(0, t.page - 1))), btn('down', 'Next page', () => goPage(Math.min(n - 1, t.page + 1))), h('span', null, 'Page'), pg, h('span', null, `of ${n}`), h('span', { class: 'hint', title: HINT[app.tool] }, HINT[app.tool])), stats, h('div', { class: 'side end' },
+  redraw(st, h('div', { class: 'side' }, btn('up', 'Previous page', () => goPage(Math.max(0, t.page - 1))), btn('down', 'Next page', () => goPage(Math.min(n - 1, t.page + 1))), h('span', null, 'Page'), pg, h('span', null, `of ${n}`), h('span', { class: 'hint', title: forFingers(HINT[app.tool]) }, forFingers(HINT[app.tool]))), stats, h('div', { class: 'side end' },
     h('input', { type: 'range', min: '-3', max: '4', step: '0.05', value: String(Math.log2(t.zoom)), 'aria-label': 'Zoom slider', oninput: (e: Event) => setZoom(2 ** +(e.target as HTMLInputElement).value), onchange: toText }), z));
 };
 const HINT: Record<Tool, string> = { freetext: 'Click or drag where the text box should go, then type.', callout: 'Press on what you want to point at, drag to where the text should be, then type.', stamp: 'Pick a stamp on the right, then click where it should go.', redact: 'Drag across what should be removed. Nothing is removed until you apply it.', sign: 'Pick a signature on the right, then click where it should go.', read: 'Drag across text to select it, then copy or mark it.', select: 'Click to select. Drag to move. Double-click text to edit it, or an image to crop it.', text: 'Click text to edit it, or click an empty spot to add text.', hand: 'Drag to move around the page.', rect: 'Drag to draw a box. Hold Shift for a square.', ellipse: 'Drag to draw. Hold Shift for a circle.', line: 'Drag to draw. Hold Shift for straight angles.', arrow: 'Drag from the tail to the tip.', ink: 'Drag to draw freehand.', highlight: 'Drag across text to highlight it.', underline: 'Drag across text to underline it.', strike: 'Drag across text to strike it out.', note: 'Click where the note should go.', crop: 'Drag the handles, then choose Crop.' };

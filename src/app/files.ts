@@ -9,7 +9,7 @@ import { pickedPages } from './panels';
 import { pageField, parseRange } from './ranges';
 import { checkMarks } from './redact';
 import { api } from './rpc';
-import { endText, goPage } from './view';
+import { fingers, endText, goPage } from './view';
 
 export const download = (b: Blob, name: string) => { const u = URL.createObjectURL(b), a = h('a', { href: u, download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); };
 const SIZES: Record<string, [string, number, number]> = { letter: ['Letter (8.5 × 11 in)', 612, 792], a4: ['A4 (210 × 297 mm)', 595.28, 841.89], legal: ['Legal (8.5 × 14 in)', 612, 1008], a3: ['A3 (297 × 420 mm)', 841.89, 1190.55], a5: ['A5 (148 × 210 mm)', 419.53, 595.28], tabloid: ['Tabloid (11 × 17 in)', 792, 1224] };
@@ -171,7 +171,7 @@ const imagePages = async () => {
 export const organizing = () => document.body.classList.contains('org');
 export const organize = async (on = !organizing()) => {
   if (on === organizing()) return;
-  if (on) { await endText(); if (!app.cur) return; app.cur.sel = noSel(app.cur.page); emit('sel'); }
+  if (on) { await endText(); if (!app.cur) return; app.cur.sel = noSel(app.cur.page); emit('sel'); /* Taps add to what is picked, and one page may just have been looked at. */ if (fingers() && app.cur.psel.size < 2) app.cur.psel.clear(); }
   document.body.classList.toggle('org', on);
   emit('page');
   document.querySelector<HTMLElement>(on ? '.plist' : '#scroll')?.focus({ preventScroll: true });
@@ -179,6 +179,6 @@ export const organize = async (on = !organizing()) => {
 on(['tabs'], () => { if (!app.cur && organizing()) void organize(false); });
 // The tools are for the page behind.
 on(['tool'], () => { if (app.tool !== 'select' && organizing()) void organize(false); });
-document.querySelector('#pages .phead')?.after(h('div', { class: 'otool' }, ...([['Insert…', 'plus', 'insertMenu'], ['Rotate left', 'rotl', 'pageRotL'], ['Rotate right', 'rotr', 'pageRotR'], ['Duplicate', 'copy', 'pageDuplicate'], ['Extract', 'save', 'extract'], ['Split…', 'crop', 'split'], ['Delete', 'trash', 'pageDelete']] as const).map(([l, i, c]) => { const b = btn(i, l, (e) => void import('./commands').then((m) => m.cmd(c, e)), { class: 'b' }); b.append(l); return b; }),
+document.querySelector('#pages .phead')?.after(h('div', { class: 'otool' }, ...([['Insert…', 'plus', 'insertMenu'], ['Select all', 'check', 'allPages'], ['Rotate left', 'rotl', 'pageRotL'], ['Rotate right', 'rotr', 'pageRotR'], ['Duplicate', 'copy', 'pageDuplicate'], ['Extract', 'save', 'extract'], ['Split…', 'crop', 'split'], ['Delete', 'trash', 'pageDelete']] as const).map(([l, i, c]) => { const b = btn(i, l, (e) => void import('./commands').then((m) => m.cmd(c, e)), { class: 'b' }); b.append(l); return b; }),
   h('span', { class: 'grow' }), h('button', { type: 'button', class: 'b pri', onclick: () => organize(false) }, 'Done')));
 register({ smaller, extract: extractPicked, extractPages: extract, split, rotatePages: rotate, movePagesTo: move, fromImages: () => fromImages(), imagePages, organize: () => organize() });
