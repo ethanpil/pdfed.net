@@ -2,7 +2,7 @@
 // in the app and directly in Node for tests.
 import { zlibSync } from 'fflate';
 import type { WrappedPdfiumModule } from '@embedpdf/pdfium';
-import { concat, dict, Doc, latin1, N, nameStr, num, PStr, Ref, Stream, strText, textStr, type Dict, type Obj, Name, isDict } from './cos';
+import { concat, dict, Doc, latin1, N, nameStr, num, PStr, Ref, Stream, strText, textStr, toLatin1, type Dict, type Obj, Name, isDict } from './cos';
 import { addAnnot, listAnnots, removeAnnots, shapeOps, updateAnnot, type AnnotChange, type AnnotInfo, type AnnotSpec, type ShapeSpec } from './annots';
 import { freeFace, stampFaces, type Kit, type StampLook } from './freetext';
 import { artAt, isClipped, layersAt, parseContent, type Content, type PObj, type RGB } from './content';
@@ -96,6 +96,16 @@ const blank = () => {
 };
 /** The most pixels a picture keeps when parts of it are painted over. */
 const MAXPIX = 60e6;
+/** A JPEG file along with the color profile that the PDF keeps for it, unless it has one. Without it, its colors would be taken for others. */
+const colored = (j: Uint8Array, icc: Uint8Array): Uint8Array => {
+  if (toLatin1(icc.subarray(36, 40)) !== 'acsp') return j;
+  for (let i = 2; i + 4 < j.length && j[i] === 0xff && j[i + 1] !== 0xda;) { if (j[i + 1] === 0xff) { i++; continue; } if (j[i + 1] === 0xe2 && toLatin1(j.subarray(i + 4, i + 15)) === 'ICC_PROFILE') return j; i += 2 + (j[i + 2] << 8) + j[i + 3]; }
+  // A JFIF header has to stay first.
+  const at = j[2] === 0xff && j[3] === 0xe0 ? 4 + (j[4] << 8) + j[5] : 2, max = 65519, n = Math.ceil(icc.length / max);
+  if (n > 255) return j;
+  const parts = Array.from({ length: n }, (_, i) => { const d = icc.subarray(i * max, (i + 1) * max), len = d.length + 16; return [Uint8Array.of(0xff, 0xe2, len >> 8, len & 255), latin1('ICC_PROFILE\0'), Uint8Array.of(i + 1, n), d]; }).flat();
+  return concat([j.subarray(0, at), ...parts, j.subarray(at)]);
+};
 /** The JPEG file that a picture is stored as, unless it only looks right along with what the PDF says about it. */
 const photo = (doc: Doc, f: Stream): Uint8Array | null => {
   const { dict: d } = f, last = (v: Obj | undefined) => { const x = doc.get(v); return Array.isArray(x) ? doc.get(x[x.length - 1]) : x; };
@@ -105,7 +115,7 @@ const photo = (doc: Doc, f: Stream): Uint8Array | null => {
   const n = /^(DeviceRGB|RGB|CalRGB)$/.test(name) ? 3 : /^(DeviceGray|G|CalGray)$/.test(name) ? 1 : name === 'ICCBased' && b instanceof Stream ? doc.num(b.dict.get('N')) : 0;
   const j = decodeStream(f, (o) => doc.get(o));
   if (j[0] !== 0xff || j[1] !== 0xd8) return null;
-  for (let i = 2; i + 9 < j.length && j[i] === 0xff;) { const m = j[i + 1]; if (m === 0xff) { i++; continue; } if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return n && j[i + 9] === n ? j : null; i += 2 + (j[i + 2] << 8) + j[i + 3]; }
+  for (let i = 2; i + 9 < j.length && j[i] === 0xff;) { const m = j[i + 1]; if (m === 0xff) { i++; continue; } if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return n && j[i + 9] === n ? (name === 'ICCBased' ? colored(j, doc.data(b as Stream)) : j) : null; i += 2 + (j[i + 2] << 8) + j[i + 3]; }
   return null;
 };
 /** An upright box as a rectangle, which is drawn with sharper edges than other shapes. */
@@ -471,8 +481,8 @@ export class Engine {
   }
   /** What kind of file a picture would become. */
   pictureType(id: number, page: number, item: number): 'jpg' | 'png' { return this.picture(id, page, item).photo ? 'jpg' : 'png'; }
-  /** A picture as a file of its own, with all its pixels: photos just as they are, others as PNG. */
-  async pictureFile(id: number, page: number, item: number): Promise<{ type: 'jpg' | 'png'; bytes: Uint8Array }> {
+  /** A picture as a file of its own, with all its pixels if there aren't too many: photos as they are, along with their color profile, others as PNG. */
+  async pictureFile(id: number, page: number, item: number): Promise<{ type: 'jpg' | 'png'; bytes: Uint8Array; /** It had too many pixels to keep them all. */ less?: boolean }> {
     const { doc, q, o, d, body, f, photo } = this.picture(id, page, item);
     if (photo) return { type: 'jpg', bytes: photo.slice() };
     const all = [d, doc.dict(d.get('SMask')), doc.dict(d.get('Mask'))].filter((x): x is Dict => !!x), dim = (k: string, l: string) => Math.max(...all.map((x) => doc.num(x.get(k) ?? x.get(l))));
@@ -483,7 +493,11 @@ export class Engine {
     const px = new Uint8Array(w * h * 4);
     // Some are only a shape, which takes its color from the page.
     this.alone(doc, f, body, q.res, w, h, null, `${(o.st.fill ?? [0, 0, 0]).map(num).join(' ')} rg `, [w, 0, 0, h, 0, 0], (data, at) => px.set(data, at * 4));
-    return { type: 'png', bytes: await png(px, w, h) };
+    // That's also what comes of one that is damaged.
+    let seen = false;
+    for (let i = 3; i < px.length && !seen; i += 4) seen = px[i] > 0;
+    if (!seen) throw new Error('nothing of it can be seen. It may be damaged.');
+    return { type: 'png', bytes: await png(px, w, h), less: k < 1 };
   }
   cropItem(id: number, page: number, item: number, box: Box | null, F: Mat = IDENT) {
     return this.editPage(id, page, (_, q) => {

@@ -1579,6 +1579,25 @@ test('fonts for a file that only names them are found in new files too, once, an
   await none.insertFile(late, 1, e.save(id)); await see(1);
   expect(diff(await see(0), plain)).toBeGreaterThan(0);
 });
+test('fonts that nothing was found for are looked for again once the file has them', async () => {
+  const file = new Uint8Array(readFileSync('public/fonts/bebas-regular.ttf')), t = new TTF(file), ws = [...'2345'].map((c) => Math.round(t.adv(t.gid(c.codePointAt(0)!))));
+  const font = (name: string) => `<</Type/Font/Subtype/TrueType/BaseFont/${name}/Encoding/WinAnsiEncoding/FirstChar 50/LastChar 53/Widths[${ws.join(' ')}]/FontDescriptor<</Type/FontDescriptor/FontName/${name}/Flags 32/FontBBox[0 0 1000 1000]/ItalicAngle 0/Ascent 900/Descent -200/CapHeight 700/StemV 80>>>>`;
+  const bare = (name: string) => pdf({ content: 'BT /F 60 Tf 100 600 Td (25) Tj ET', res: '/Font<</F 5 0 R>>', more: [font(name)] }), top = { ...REG, h: 300 };
+  const see = async (e: Engine, id: number, p = 0) => (await e.renderPage(id, e.info(id).pages[p].id, top)).data;
+  // Typed on the same page, with a font that isn't like any that come with the app.
+  const own = file.slice(), latin = Buffer.from(own.buffer);
+  for (const enc of ['latin1', 'utf16le'] as const) { const a = Buffer.from('BebasNeue', enc), b = Buffer.from('QuxzyNeue', enc); if (enc === 'utf16le') { a.swap16(); b.swap16(); } for (let i = 0; (i = latin.indexOf(a, i)) >= 0;) b.copy(latin, i); }
+  const e = await makeEngine(), { key } = e.addUserFont(own), id = e.open(bare('QuxzyNeue')).id;
+  expect(key).toContain('QuxzyNeue');
+  e.addShape(id, 0, shape(10)); const plain = await see(e, id);
+  await e.addText(id, 0, { text: '2345', family: key, size: 20, rgb: [0, 0, 0], m: [1, 0, 0, 1, 100, 300] });
+  expect(diff(await see(e, id), plain)).toBeGreaterThan(0);
+  // On a page seen before the one that has it, while the one that comes with the app can't be had.
+  const src = e.create(612, 792).id; await e.addText(src, 0, { text: '2345', family: 'bebas', size: 20, rgb: [0, 0, 0], m: [1, 0, 0, 1, 100, 300] });
+  const both = e.open(bare('BebasNeue')).id; await e.insertFile(both, 1, e.save(src));
+  const none = await makeEngine(() => false), two = none.open(e.save(both)).id, before = await see(none, two);
+  await see(none, two, 1); expect(diff(await see(none, two), before)).toBeGreaterThan(0);
+});
 test('spaces and quotes in fonts that a file only names are not drawn as boxes', async () => {
   const t = new TTF(new Uint8Array(readFileSync('public/fonts/bebas-regular.ttf'))), us: Record<number, string> = { 0x20: ' ', 0x32: '2', 0x33: '3', 0x92: '\u2019', 0x93: '\u201c' };
   const bare = (hex: string, last: number, enc = '/Encoding/WinAnsiEncoding') => pdf({ content: `BT /F 60 Tf 100 600 Td <${hex}> Tj ET`, res: '/Font<</F 5 0 R>>', more: [`<</Type/Font/Subtype/TrueType/BaseFont/BebasNeue${enc}/FirstChar 32/LastChar ${last}/Widths[${Array.from({ length: last - 31 }, (_, i) => (us[i + 32] ? Math.round(t.adv(t.gid(us[i + 32].codePointAt(0)!))) : 0)).join(' ')}]/FontDescriptor<</Type/FontDescriptor/FontName/BebasNeue/Flags 32/FontBBox[0 0 1000 1000]/ItalicAngle 0/Ascent 900/Descent -200/CapHeight 700/StemV 80>>>>`] });
@@ -1587,7 +1606,7 @@ test('spaces and quotes in fonts that a file only names are not drawn as boxes',
   const own = e.create(612, 792).id; await e.addText(own, 0, { text: '23', family: 'bebas', size: 20, rgb: [0, 0, 0], m: [1, 0, 0, 1, 100, 300] });
   const id = none.open(e.save(own)).id; await shot(none, id); await none.insertFile(id, 1, bare('322033', 0x33));
   expect(diff(await shot(none, id, 1), await shot(e, e.open(bare('322033', 0x33)).id))).toBe(0);
-  expect(diff(await shot(e, e.open(bare('329233', 0x93, '')).id), await shot(e, e.open(bare('329233', 0x93)).id))).toBe(0);
+  for (const enc of ['', '/Encoding<</Type/Encoding/Differences[1/space]>>']) expect(diff(await shot(e, e.open(bare('329233', 0x93, enc)).id), await shot(e, e.open(bare('329233', 0x93)).id))).toBe(0);
 });
 test('tells how large the units of a page are', async () => {
   const e = await makeEngine();
@@ -1620,6 +1639,18 @@ test('images can be had as files, photos as they are and others as PNG', async (
   const s = e.open(pdf({ content: 'q 1 0 0 rg 100 0 0 100 50 50 cm BI /W 8 /H 1 /IM true /BPC 1 ID \x0f EI Q' })).id, r = Buffer.from((await e.pictureFile(s, 0, 0)).bytes);
   expect([r.readUInt32BE(16), r.readUInt32BE(20), r[25]]).toEqual([8, 1, 6]);
   expect(() => e.pictureType(id, 0, 9)).toThrow('isn’t an image');
+});
+test('photos keep the colors that the file gives them, and damaged images are not passed off as fine', async () => {
+  const e = await makeEngine(), jpg = Buffer.from(JPG, 'base64').toString('hex'), icc = Buffer.alloc(70000, 7); icc.write('acsp', 36, 'latin1');
+  const img = (d: string, hex: string, more: string[] = []) => e.open(pdf({ content: 'q 100 0 0 100 50 50 cm /I Do Q', res: '/XObject<</I 5 0 R>>', more: [`<</Type/XObject/Subtype/Image/Width 8/Height 8/BitsPerComponent 8${d}/Length ${hex.length + 1}>>\nstream\n${hex}>\nendstream`, ...more] })).id;
+  const hex = icc.toString('hex'), id = img('/ColorSpace[/ICCBased 6 0 R]/Filter[/ASCIIHexDecode/DCTDecode]', jpg, [`<</N 3/Filter/ASCIIHexDecode/Length ${hex.length + 1}>>\nstream\n${hex}>\nendstream`]);
+  const f = await e.pictureFile(id, 0, 0), b = Buffer.from(f.bytes), a = b.indexOf('ICC_PROFILE'), z = b.indexOf('ICC_PROFILE', a + 1);
+  expect([f.type, a, b[a + 12], b[a + 13], b[z + 12], b[z + 13]]).toEqual(['jpg', 24, 1, 2, 2, 2]);
+  expect(Buffer.compare(Buffer.concat([b.subarray(a + 14, z - 4), b.subarray(z + 14, z + 14 + 70000 - 65519)]), icc)).toBe(0);
+  // It can still be read as a picture.
+  const plain = (h: string) => e.render(img('/ColorSpace/DeviceRGB/Filter[/ASCIIHexDecode/DCTDecode]', h), 0, REG).data;
+  expect(diff(plain(b.toString('hex')), plain(jpg))).toBe(0);
+  await expect(e.pictureFile(img('/ColorSpace/DeviceRGB/Filter[/ASCIIHexDecode/JPXDecode]', '00112233'), 0, 0)).rejects.toThrow('damaged');
 });
 test('whole words include their accents', () => {
   const at = (s: string, text: string) => matches([...s], { text, whole: true }).map((m) => m.a);

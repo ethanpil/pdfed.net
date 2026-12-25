@@ -112,9 +112,9 @@ const exportImage = async () => {
     if (w.showSaveFilePicker) { try { hd = await w.showSaveFilePicker({ suggestedName: name, types: [{ description: type === 'jpg' ? 'JPEG image' : 'PNG image', accept: { [mime]: type === 'jpg' ? ['.jpg', '.jpeg'] : ['.png'] } }] }); } catch (e) { if ((e as Error).name === 'AbortError') return; } }
     toast('Exporting…');
     if ((await api.version(id)) !== at) throw new Error('the page has changed meanwhile. Please try again.');
-    const blob = new Blob([(await api.pictureFile(id, page, i)).bytes as BlobPart], { type: mime });
+    const { bytes, less } = await api.pictureFile(id, page, i), blob = new Blob([bytes as BlobPart], { type: mime });
     if (hd) { const o = await hd.createWritable(); await o.write(blob); await o.close(); } else download(blob, name);
-    toast(`${hd ? 'Saved' : 'Downloaded'} ${hd?.name ?? name}${one.clipped ? '. It includes the parts that were cropped away.' : ''}`);
+    toast(`${hd ? 'Saved' : 'Downloaded'} ${hd?.name ?? name}${one.clipped || less ? '.' : ''}${one.clipped ? ' It includes the parts that were cropped away.' : ''}${less ? ' It was too large to keep every pixel, so it has fewer.' : ''}`);
   } catch (e) { toast(`Couldn’t export the image: ${(e as Error).message}`, 'error'); }
 };
 const closing = new Set<Tab>();

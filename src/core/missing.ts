@@ -2,7 +2,7 @@
 // doesn't tell which fonts a computer has. Often the same font is there in full
 // for other words of the file, and many others come with the app. Only the copy
 // that is drawn from gets them, the file stays as it is.
-import { dict, N, Name, Ref, ser, Stream, type Dict, type Doc, type Obj } from './cos';
+import { dict, isDict, N, Name, Ref, ser, Stream, type Dict, type Doc, type Obj } from './cos';
 import { likeName } from './families';
 import { faceKey, PdfFont, sfnt, tables, type TTF } from './fonts';
 
@@ -44,7 +44,7 @@ export class Supply {
     for (const k of this.wants) if (face(k)) { this.wants.delete(k); this.pages.clear(); }
     if (!d || this.pages.get(n) === at) return false;
     this.pages.set(n, at);
-    const all = fontsOn(doc, d, res), bare: [number, Dict][] = [];
+    const all = fontsOn(doc, d, res);
     let more = false;
     for (const [num, f] of all) {
       if (this.done.has(f)) continue;
@@ -56,13 +56,15 @@ export class Supply {
         const k = plainName(doc.name(f.get('BaseFont'))), old = this.there.get(k) ?? [], as = ser(f);
         if (old.some((x) => ser(x.d) === as)) continue;
         this.there.set(k, [...old, { doc, d: f }]);
-        // It may be what pages seen before were missing.
+        // It may be what pages seen before were missing, or are still waiting for.
         const late = this.missed.get(k);
-        if (late) { this.missed.delete(k); for (const x of late) this.done.delete(x); this.pages.clear(); this.pages.set(n, at); }
-      } else if (num && desc && /^(TrueType|Type1|MMType1)$/.test(doc.name(f.get('Subtype'))) && doc.get(f.get('Widths')) !== null) bare.push([num, f]);
-      else this.done.add(f);
+        if (late) { this.missed.delete(k); for (const x of late) this.done.delete(x); }
+        if (late || this.wants.size) { this.pages.clear(); this.pages.set(n, at); }
+      } else if (!num || !desc || !/^(TrueType|Type1|MMType1)$/.test(doc.name(f.get('Subtype'))) || doc.get(f.get('Widths')) === null) this.done.add(f);
     }
-    for (const [num, f] of bare) {
+    // Only now, as what was just found may help fonts of this page that were given up on.
+    for (const [num, f] of all) {
+      if (this.done.has(f)) continue;
       const as = ser(f);
       if (this.given.some((x) => x.num === num && ser(x.was) === as)) { this.done.add(f); continue; }
       let g: Given | string | null = null;
@@ -89,7 +91,11 @@ export class Supply {
       const desc: Dict = new Map(old), font: Dict = new Map(d);
       desc.set('Flags', flags); font.set('Subtype', N(type));
       // Without an encoding, codes would be looked up in the file as they are, and quotes and dashes aren't found there.
-      if (doc.name(d.get('Subtype')) === 'TrueType' && !(flags & 4) && doc.get(d.get('Encoding')) === null) font.set('Encoding', N('WinAnsiEncoding'));
+      const enc = doc.get(d.get('Encoding'));
+      if (doc.name(d.get('Subtype')) === 'TrueType' && !(flags & 4)) {
+        if (enc === null) font.set('Encoding', N('WinAnsiEncoding'));
+        else if (isDict(enc) && doc.get(enc.get('BaseEncoding')) === null) font.set('Encoding', new Map(enc).set('BaseEncoding', N('WinAnsiEncoding')));
+      }
       return { num, was: d, font, desc, key, file, sub };
     };
     for (const x of this.there.get(plainName(f.name)) ?? []) {
