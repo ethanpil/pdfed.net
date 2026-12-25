@@ -234,7 +234,7 @@ const showAll = async () => { await endText(); void edit(async (d) => {
   return api.setHidden(d.info.id, page, off, false, off);
 }); };
 const allOff = () => { const t = app.cur, c = t && cached(t, t.sel.page); return !!t?.sel.items.length && !!c && t.sel.items.every((i) => c.items[i]?.off); };
-const selectAll = async () => { const t = app.cur; if (!t) return; if (organizing()) { t.psel = new Set(t.info.pages.keys()); emit('page'); return; } if (app.tool === 'read') return pickAll(); await endText(); if (app.tool !== 'select') setTool('select'); const c = await settled(t, () => t.page); if (c) { t.sel = { page: t.page, items: c.items.flatMap((o, i) => (o.hidden ? [] : [i])), annots: c.annots.map((a) => a.id) }; emit('sel'); } };
+const selectAll = async () => { const t = app.cur; if (!t) return; if (text) return selectAllText(); if (organizing()) { t.psel = new Set(t.info.pages.keys()); emit('page'); return; } if (app.tool === 'read') return pickAll(); await endText(); if (app.tool !== 'select') setTool('select'); const c = await settled(t, () => t.page); if (c) { t.sel = { page: t.page, items: c.items.flatMap((o, i) => (o.hidden ? [] : [i])), annots: c.annots.map((a) => a.id) }; emit('sel'); } };
 const oneItem = (kind?: string) => { const t = app.cur; if (!t || t.sel.items.length !== 1 || t.sel.annots.length) return null; const o = cached(t, t.sel.page)?.items[t.sel.items[0]]; return o && (!kind || o.kind === kind) ? o : null; };
 /** The same once the page has been read again after an edit. */
 const ready = async (t: Tab, kind?: string) => (await getContent(t, t.sel.page)) && app.cur === t && oneItem(kind);
@@ -621,7 +621,7 @@ window.addEventListener('drop', async (e) => {
     else toast(app.cur ? `${f.name} isn’t a PDF or an image.` : 'Drop a PDF to open it.', 'error');
   }
 });
-$('#scroll').addEventListener('contextmenu', (e) => { if (!app.cur) return; e.preventDefault(); if (text) { pickWord(e); showMenu(editMenu(), e.clientX, e.clientY); return; } if (app.tool === 'read') { showMenu(textMenu(), e.clientX, e.clientY); return; } void selectAt(e).then(() => setTimeout(() => cmd('context', e))); });
+$('#scroll').addEventListener('contextmenu', (e) => { if (!app.cur) return; e.preventDefault(); if (text) { toText(); pickWord(e); showMenu(editMenu(), e.clientX, e.clientY); return; } if (app.tool === 'read') { showMenu(textMenu(), e.clientX, e.clientY); return; } void selectAt(e).then(() => setTimeout(() => cmd('context', e))); });
 window.addEventListener('beforeunload', (e) => { if (app.tabs.some((t) => t.info.dirty) || text || boxOpen() || typing()) { e.preventDefault(); e.returnValue = true; } });
 (window as unknown as { launchQueue?: { setConsumer: (f: (p: { files: FileSystemFileHandle[] }) => void) => void } }).launchQueue?.setConsumer(async (p) => { for (const f of p.files) await openFile(await f.getFile(), f); });
 

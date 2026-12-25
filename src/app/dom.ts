@@ -94,6 +94,14 @@ export const showMenu = (items: MenuItem[], x: number, y: number, side?: (d: num
     e.preventDefault(); e.stopPropagation();
   };
 };
+// A menu that left the keyboard with the text still has to listen to its own keys.
+window.addEventListener('keydown', (e) => {
+  if (!menuEl || !writing || e.isComposing || document.activeElement !== writing || !/^(Escape|ArrowDown|ArrowUp)$/.test(e.key)) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (e.key === 'Escape') { closeMenu(); return; }
+  const bs = menuEl.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
+  bs[e.key === 'ArrowDown' ? 0 : bs.length - 1]?.focus();
+}, true);
 window.addEventListener('pointerdown', (e) => { if (menuEl && !menuEl.contains(e.target as Node) && !(e.target as Element).closest?.('.menubar')) closeMenu(); }, true);
 export const hex = (c: readonly number[]) => '#' + c.map((v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, '0')).join('');
 export const unhex = (x: string): [number, number, number] => [1, 3, 5].map((i) => parseInt(x.slice(i, i + 2), 16) / 255) as [number, number, number];

@@ -103,7 +103,7 @@ body:not(.glock) .t-select .gl.hit{pointer-events:stroke}
 @media (prefers-reduced-motion:reduce){.caret{animation:none}}
 #kb{position:fixed;left:0;top:40%;opacity:0;width:2px;height:16px;padding:0;border:0;resize:none;font-size:16px;pointer-events:none}
 .grip{fill:#2f8cff;stroke:#fff;stroke-width:1;vector-effect:non-scaling-stroke;pointer-events:none}
-#ta{position:absolute;opacity:0;width:2px;height:16px;padding:0;border:0;resize:none;z-index:5;font-size:16px;pointer-events:none;overflow:hidden}
+#ta{position:absolute;opacity:0;white-space:pre;width:2px;height:16px;padding:0;border:0;resize:none;z-index:5;font-size:16px;pointer-events:none;overflow:hidden}
 .t-hand .content,.t-hand .page{cursor:grab}.t-hand.grab .content,.t-hand.grab .page{cursor:grabbing}
 .t-draw .page{cursor:crosshair}.t-text .page{cursor:text}
 .dock{width:264px;background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}

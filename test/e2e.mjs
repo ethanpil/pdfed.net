@@ -702,7 +702,10 @@ await tap(await spot(112, 88), 2); ok('two taps pick a word', (await field()).st
 const g = await grip(); await T('touchStart', g[1]); for (let i = 1; i <= 8; i++) { await T('touchMove', [g[1][0] + 12 * i, g[1][1]]); await idle(16); } await T('touchEnd'); await idle(400); ok('its end can be dragged', /\|0\|1[0-2]\|true$/.test(await field()), await field());
 const w = await spot(112, 88); await T('touchStart', w); await idle(650); await T('touchEnd'); await idle(200); ok('holding brings up what can be done with it', await page.getByRole('menuitem', { name: 'Finish editing' }).isVisible() && (await field()).endsWith('true')); await page.getByRole('menuitem', { name: 'Select all' }).tap(); await idle(300); ok('such as selecting everything', (await field()) === 'Hello, world|0|12|true', await field());
 if (shots) await page.screenshot({ path: path.join(shots, '51-phone-typing.png') });
-await put('Bye'); await idle(400); await page.keyboard.press('Escape'); await idle(700); ok('and it all ends up on the page', (await page.locator('#panel .ob').first().textContent()) === 'Bye', await page.locator('#panel .ob').first().textContent());
+await put('One'); await idle(300); await compose('ab'); await idle(200); await page.locator('#actions [aria-label^="Undo"]').tap(); await idle(400); await put('c'); await idle(300); ok('undo in the middle of a word', (await field()).startsWith('Onec|'), await field());
+await compose('한'); await idle(200); await tap(await spot(104, 88)); ok('a word that isn’t finished stays when the caret moves', (await field()).startsWith('Onec한|'), await field());
+await page.locator('.menubar button').filter({ hasText: 'Edit' }).tap(); await page.getByRole('menuitem', { name: 'Select all' }).tap(); await idle(200);
+ok('the menu picks all of it', /\|0\|5\|true$/.test(await field()), await field()); await put('Bye'); await idle(400); await page.keyboard.press('Escape'); await idle(700); ok('and it all ends up on the page', (await page.locator('#panel .ob').first().textContent()) === 'Bye', await page.locator('#panel .ob').first().textContent());
 clean('phoneTyping', errs);
 };
 const status = async () => {

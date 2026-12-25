@@ -314,7 +314,7 @@ export const overlay = () => {
 
 // ---- pointer helpers
 export const pageAt = (ev: { clientX: number; clientY: number; target?: EventTarget | null }, strict = false): { e: PageEl; p: Pt } | null => {
-  const t = app.cur, hd = (ev.target as Element | null | undefined)?.closest?.('[data-h]');
+  const t = app.cur, hd = (ev.target as Element | null | undefined)?.closest?.('[data-h],[data-tc]');
   if (!t) return null;
   let best: PageEl | null = null, bd = Infinity;
   for (const e of live.values()) {
@@ -707,6 +707,8 @@ const textOverlay = (): SVGElement[] => {
   }
   return out;
 };
+/** The characters as a field holds them. It turns every kind of line break into the same one, and some fonts have such a letter. */
+const inField = (st: TextState) => st.chars.map((c) => c.replace(/\r\n?/g, '\n'));
 const showText = (st: TextState) => {
   const x = text!;
   x.st = st;
@@ -717,7 +719,7 @@ const showText = (st: TextState) => {
     x.el.lift.style.transform = '';
     if (x.cv.parentNode !== x.el.lift) x.el.lift.replaceChildren(x.cv);
   } else x.cv.remove();
-  if (!x.pend) { x.mir = st.chars.slice(); x.len = st.chars.length; x.a = Math.min(x.a, st.chars.length); x.b = Math.min(x.b, st.chars.length); }
+  if (!x.pend) { x.mir = inField(st); x.len = st.chars.length; x.a = Math.min(x.a, st.chars.length); x.b = Math.min(x.b, st.chars.length); }
   if (st.subs) toast(`${st.subs === 1 ? 'One character isn’t' : `${st.subs} characters aren’t`} in this PDF’s embedded font, so a close match is used.`);
   placeTa(); emit('text'); overlay();
 };
@@ -750,23 +752,42 @@ export const keepCaret = () => {
 export const textSend = async (op: TextOp) => {
   const x = text;
   if (!x) return;
+  if (op.t === 'undo' || op.t === 'redo') endWord(x);
   x.pend++;
-  try { const st = await api.textOp(op, k() * dpr()); x.pend--; if (text === x) { showText(st); if (op.t !== 'none' && op.t !== 'fmt') keepCaret(); } return st; } catch (e) { x.pend--; toast((e as Error).message, 'error'); }
+  try { const st = await api.textOp(op, k() * dpr()); x.pend--; if (text === x) { showText(st); if (op.t !== 'none' && op.t !== 'fmt') keepCaret(); } return st; } catch (e) {
+    x.pend--; toast((e as Error).message, 'error');
+    // What didn't make it into the text mustn't stay in the field either.
+    if (text === x && !x.pend) { const n = x.st.chars.length; x.mir = inField(x.st); x.len = n; x.a = Math.min(x.a, n); x.b = Math.min(x.b, n); x.comp = false; placeTa(); emit('text'); overlay(); }
+  }
 };
 /** Put text at the caret, in place of anything selected. */
 export const insert = async (str: string): Promise<void> => {
   const x = text;
   if (!x) return;
+  endWord(x);
+  const done = enter(x, str);
+  // The next key changes what the field holds, so that has to be up to date by then.
+  tell(x);
+  return done;
+};
+/** The same for what came from the field, which has it already. */
+const enter = async (x: TextSess, str: string): Promise<void> => {
   const a = Math.min(x.a, x.b), z = Math.max(x.a, x.b), clean = str.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').normalize('NFC');
   const put = graphemes(clean), n = put.length;
   x.mir.splice(a, z - a, ...put);
   x.a = x.b = a + n; x.len += n - (z - a);
   x.goal = null;
   // A letter with marks takes several characters if no font has it in one piece, and the caret goes behind them all.
-  const more = ((await textSend({ t: 'ins', at: a, del: z - a, text: str }))?.added ?? n) - n;
+  const st = await textSend({ t: 'ins', at: a, del: z - a, text: str });
+  if (!st && text === x && !x.pend) { x.a = a; x.b = Math.min(z, x.len); placeTa(); emit('text'); overlay(); }
+  const more = (st?.added ?? n) - n;
   if (!more || text !== x) return;
   for (const c of ['a', 'b'] as const) if (x[c] >= a + n) x[c] += more;
-  if (x.pend) x.len += more;
+  if (x.pend) {
+    x.len += more;
+    // The places of what is typed next are counted in these.
+    if (put.every((c, i) => x.mir[a + i] === c)) x.mir.splice(a, n, ...inField(st!).slice(a, a + n + more));
+  }
   placeTa(); emit('text'); overlay();
 };
 /** The words picked in the text being edited. */
@@ -784,7 +805,9 @@ export const textStyleNow = (): TextStyle | null => {
   return x.st.styles[x.st.cs[i] ?? 0];
 };
 const move = (dir: 'l' | 'r' | 'u' | 'd' | 'home' | 'end' | 'top' | 'bot', shift: boolean, word: boolean) => {
-  const x = text!, { st } = x, n = st.chars.length;
+  const x = text!;
+  endWord(x);
+  const { st } = x, n = st.chars.length;
   let p = x.b;
   if (dir === 'l' || dir === 'r') {
     if (!shift && x.a !== x.b) p = dir === 'l' ? Math.min(x.a, x.b) : Math.max(x.a, x.b);
@@ -807,10 +830,9 @@ const move = (dir: 'l' | 'r' | 'u' | 'd' | 'home' | 'end' | 'top' | 'bot', shift
   // The caret can be ahead of the last reply while typing fast.
   x.b = Math.max(0, Math.min(x.pend ? x.len : n, p));
   if (!shift) x.a = x.b;
-  x.comp = false;
   placeTa(); emit('text'); overlay(); keepCaret();
 };
-export const selectAllText = () => { const x = text; if (x) { x.a = 0; x.b = x.pend ? x.len : x.st.chars.length; x.comp = false; placeTa(); emit('text'); overlay(); } };
+export const selectAllText = () => { const x = text; if (x) { endWord(x); x.a = 0; x.b = x.pend ? x.len : x.st.chars.length; placeTa(); emit('text'); overlay(); } };
 /** On a phone, sliding along the space bar moves the caret. */
 const slid = () => {
   const x = text;
@@ -828,27 +850,28 @@ export const holdKeys = () => { if (fingers()) kb.focus({ preventScroll: true })
 const letKeys = () => { if (document.activeElement === kb) kb.blur(); };
 /** Whether the keyboard on the screen takes its part of the window. */
 export const keysUp = () => { const w = window.visualViewport; return !!w && w.scale < 1.05 && document.documentElement.clientHeight - w.height > 120; };
+/** Whatever changed in the field, by a key, a suggestion, a correction or by voice, changes in the text. */
+const read = (x: TextSess) => {
+  const { mir, ta } = x, v = ta.value, c = ta.selectionEnd;
+  let i = 0, o = 0, j = mir.length, e = v.length;
+  // What follows the caret wasn't typed.
+  while (j > 0 && e - mir[j - 1].length >= c && v.endsWith(mir[j - 1], e)) e -= mir[--j].length;
+  while (i < j && o + mir[i].length <= e && v.startsWith(mir[i], o)) o += mir[i++].length;
+  // An accent belongs to the letter before it.
+  if (i && /^\p{M}/u.test(v.slice(o, e))) o -= mir[--i].length;
+  const put = v.slice(o, e);
+  // Words in these are spelled out in other signs first.
+  if ((i === j && !put) || (x.comp && /[\u1100-\u11ff\u3040-\u318f\u3400-\u9fff\uac00-\ud7af]/.test(put))) return;
+  x.a = i; x.b = j;
+  void enter(x, put);
+};
+/** Ends the word being put together and keeps it, so that the caret can go elsewhere and the field can be changed. */
+const endWord = (x: TextSess) => { if (x.comp) { x.comp = false; read(x); } };
 const makeTa = () => {
   const ta = h('textarea', { id: 'ta', autocapitalize: 'off', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Edit text' });
   const mac = /Mac|iP/.test(navigator.platform);
   if (fingers()) ta.autocapitalize = 'sentences';
-  /** Whatever changed in the field, by a key, a suggestion, a correction or by voice, changes in the text. */
-  const typed = () => {
-    const x = text;
-    if (x?.ta !== ta) return;
-    const v = ta.value, { mir } = x, c = ta.selectionEnd;
-    let i = 0, o = 0, j = mir.length, e = v.length;
-    // What follows the caret wasn't typed.
-    while (j > 0 && e - mir[j - 1].length >= c && v.endsWith(mir[j - 1], e)) e -= mir[--j].length;
-    while (i < j && o + mir[i].length <= e && v.startsWith(mir[i], o)) o += mir[i++].length;
-    // An accent belongs to the letter before it.
-    if (i && /^\p{M}/u.test(v.slice(o, e))) o -= mir[--i].length;
-    const put = v.slice(o, e);
-    // Words in these are spelled out in other signs first.
-    if ((i === j && !put) || (x.comp && /[\u1100-\u11ff\u3040-\u318f\u3400-\u9fff\uac00-\ud7af]/.test(put))) return;
-    x.a = i; x.b = j;
-    void insert(put);
-  };
+  const typed = () => { if (text?.ta === ta) read(text); };
   ta.addEventListener('compositionstart', () => { if (text) text.comp = true; });
   ta.addEventListener('input', (e) => { if (text) text.comp = (e as InputEvent).isComposing; typed(); });
   ta.addEventListener('compositionend', () => { if (text) text.comp = false; typed(); placeTa(); });
@@ -901,7 +924,7 @@ export const beginText = async (on: number, item: number | null, at1: Pt | null,
     const ta = makeTa();
     content.append(ta);
     const c = at1 && st.lines.length ? caretAt(st, at1) : st.chars.length;
-    text = { t, el, page, st, a: c, b: c, ta, pend: 0, len: st.chars.length, cv: h('canvas'), goal: null, isNew: item === null, mir: st.chars.slice(), comp: false };
+    text = { t, el, page, st, a: c, b: c, ta, pend: 0, len: st.chars.length, cv: h('canvas'), goal: null, isNew: item === null, mir: inField(st), comp: false };
     if (under) { el.hold = t.info.pages[page].rev; el.detail.style.display = 'none'; el.dshown = ''; paint(el.base, under.bg); }
     t.sel = noSel(page); hover = null;
     showText(st); emit('sel');
@@ -928,42 +951,61 @@ const wordAt = (st: TextState, c: number): [number, number] => { const w = (i: n
 /** Before a menu for the text being edited: picks the word there unless there is a selection. */
 export const pickWord = (ev: MouseEvent) => {
   const x = text, a = x && pageAt(ev);
+  if (x) endWord(x);
   if (!x || !a || a.e !== x.el || x.a !== x.b || x.pend) return;
   [x.a, x.b] = wordAt(x.st, caretAt(x.st, a.p));
-  x.comp = false; placeTa(); emit('text'); overlay();
+  placeTa(); emit('text'); overlay();
+};
+/** Whether a spot on the page is in the text being edited. */
+const inText = ({ st }: TextSess, p: Pt) => {
+  const b = textBox(st);
+  // Words can stick out of the box, and an empty one needs some room to click in.
+  for (const l of st.lines) { b[0] = Math.min(b[0], l.xs[0]); b[2] = Math.max(b[2], l.xs[l.xs.length - 1], 20); }
+  return inBox(b, apply(inv(st.m), ...p), 6 / k());
+};
+/** Puts the caret there, or picks the word or the paragraph for two or three clicks. */
+const pickAt = (x: TextSess, p: Pt, n: number, shift: boolean) => {
+  const { st } = x, c = caretAt(st, p);
+  x.b = c; if (!shift) x.a = c;
+  x.goal = null;
+  if (n === 2) [x.a, x.b] = wordAt(st, c);
+  else if (n >= 3) { const l = st.chars, i = c ? l.lastIndexOf('\n', c - 1) + 1 : 0; let j = l.indexOf('\n', c); if (j < 0) j = l.length; x.a = i; x.b = j; }
+  if (x.pend) {
+    // What was just typed isn't on the page yet, and moves what comes after it.
+    const now = inField(st), more = x.mir.length - now.length; let i = 0;
+    while (i < now.length && x.mir[i] === now[i]) i++;
+    for (const c of ['a', 'b'] as const) if (x[c] >= i) x[c] = Math.max(i, x[c] + more);
+  }
+  placeTa(); emit('text'); overlay();
 };
 const textDown = async (ev: PointerEvent) => {
   const a = pageAt(ev), t = app.cur!;
   if (!a) return;
   const { e, p } = a, grip = (ev.target as Element).getAttribute?.('data-tc');
+  if (text) endWord(text);
   if (text && grip) {
-    const x = text, [lo, hi] = [Math.min(x.a, x.b), Math.max(x.a, x.b)], l = caretLine(x.st, grip === 'a' ? lo : hi);
+    const x = text, n = clicks, [lo, hi] = [Math.min(x.a, x.b), Math.max(x.a, x.b)], l = caretLine(x.st, grip === 'a' ? lo : hi);
     if (!l) return;
     // The finger is below what it moves.
     const off = [(l[0][0] + l[1][0]) / 2 - p[0], (l[0][1] + l[1][1]) / 2 - p[1]], one = lo === hi;
+    let moved = false;
     if (!one) { x.a = grip === 'a' ? hi : lo; x.b = grip === 'a' ? lo : hi; }
     drag(ev, e, (m) => {
-      if (text !== x) return;
+      // A tap is never quite still.
+      if (text !== x || (!moved && Math.hypot(m.clientX - ev.clientX, m.clientY - ev.clientY) < 4)) return;
+      moved = true;
       const q = ptIn(e, m), c = caretAt(x.st, [q[0] + off[0], q[1] + off[1]]);
       if (!one && c === x.a) return; // one letter at least
       x.b = c; if (one) x.a = c;
-      x.goal = null; x.comp = false;
+      x.goal = null;
       placeTa(); emit('text'); overlay();
-    }, () => { if (text === x) { x.ta.focus({ preventScroll: true }); keepCaret(); } });
+    }, (_, cancelled) => { if (text === x) { if (!moved && !cancelled && inText(x, p)) pickAt(x, p, n, false); x.ta.focus({ preventScroll: true }); keepCaret(); } });
     return;
   }
   if (text && text.page === e.i) {
-    const x = text, st = x.st, b = textBox(st);
-    // Words can stick out of the box, and an empty one needs some room to click in.
-    for (const l of st.lines) { b[0] = Math.min(b[0], l.xs[0]); b[2] = Math.max(b[2], l.xs[l.xs.length - 1], 20); }
-    if (inBox(b, apply(inv(st.m), ...p), 6 / k())) {
-      const c = caretAt(st, p);
-      x.b = c; if (!ev.shiftKey) x.a = c;
-      x.goal = null;
-      if (clicks === 2) [x.a, x.b] = wordAt(st, c);
-      else if (clicks >= 3) { const l = st.chars, i = c ? l.lastIndexOf('\n', c - 1) + 1 : 0; let j = l.indexOf('\n', c); if (j < 0) j = l.length; x.a = i; x.b = j; }
-      x.comp = false;
-      placeTa(); emit('text'); overlay();
+    const x = text;
+    if (inText(x, p)) {
+      pickAt(x, p, clicks, ev.shiftKey);
       // The keyboard may have been put away, and only comes back for a field that didn't have it.
       if (fingers() && ev.pointerType === 'touch' && !keysUp()) x.ta.blur();
       if (fingers()) x.ta.focus({ preventScroll: true });
@@ -1071,8 +1113,9 @@ export const openAt = async (ev: MouseEvent) => {
   const c = await settled(t, () => pageNo(t, a.e.id));
   if (!c || !free() || gone(a.e)) { letKeys(); return; }
   const { an, i } = under(t, a.e.i, c, a.p);
+  const o = an === null ? c.items[i] : undefined;
+  if (o?.kind !== 'text') letKeys();
   if (an !== null) { noteAdded(an); return; }
-  const o = c.items[i];
   if (o?.kind === 'text') void beginText(a.e.i, i, a.p);
   else if (o?.kind === 'image') { t.sel = { page: a.e.i, items: [i], annots: [] }; emit('sel'); void cropSelected(); }
   else if (o?.kind === 'form') void edit(() => api.ungroup(t.info.id, a.e.i, i)).then((r) => r && toast('Group split so you can edit its parts.'));

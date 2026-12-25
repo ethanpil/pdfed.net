@@ -156,7 +156,7 @@ if (vv) {
     const up = keysUp();
     root.style.setProperty('--vh', up ? `${vv.height}px` : ''); root.style.setProperty('--vt', up ? `${vv.offsetTop}px` : '');
     if (up === was) return;
-    was = up; document.body.classList.toggle('keys', up);
+    was = up;
     // Once everything has moved to its new place.
     requestAnimationFrame(() => { if (!up) return; if (text) keepCaret(); else { const f = document.activeElement as HTMLElement | null; if (f && scroll.contains(f) && f !== scroll) f.scrollIntoView({ block: 'nearest' }); } });
   };
