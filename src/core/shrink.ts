@@ -60,11 +60,13 @@ const inks = (doc: Doc, o: Obj | undefined): number => {
   if (n === 'Indexed' || n === 'I') return inks(doc, a![1]);
   return 3;
 };
+/** Black and white only, which is compact as it is and would get soft edges. */
+export const bilevel = (doc: Doc, d: Dict) => doc.get(d.get('ImageMask')) === true || doc.num(d.get('BitsPerComponent'), 8) === 1 || /CCITT|JBIG2/.test([doc.get(d.get('Filter'))].flat().map((x) => doc.name(x)).join());
 /** The size in pixels that a picture is best stored at, or null to leave it alone. */
 export const better = (doc: Doc, f: Stream, [pw, ph]: [number, number], o: Smaller): { w: number; h: number; less: boolean; lossy: boolean } | null => {
   const d = f.dict, W = doc.num(d.get('Width')), H = doc.num(d.get('Height')), mask = doc.get(d.get('SMask')), from = [doc.get(d.get('Filter'))].flat().map((x) => doc.name(x)).join();
   if (!(W * H >= 4096) || f.raw.length < 4000 || pw < 1 || ph < 1) return null;
-  if (doc.get(d.get('ImageMask')) === true || doc.num(d.get('BitsPerComponent'), 8) === 1 || /CCITT|JBIG2/.test(from)) return null;
+  if (bilevel(doc, d)) return null;
   // Colors that stand for “see-through” don't survive, nor do edges already mixed with a background.
   if (Array.isArray(doc.get(d.get('Mask'))) || doc.num(d.get('SMaskInData')) || (mask instanceof Stream && mask.dict.has('Matte'))) return null;
   if (o.print && inks(doc, d.get('ColorSpace')) === 4) return null;

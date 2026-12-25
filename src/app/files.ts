@@ -1,7 +1,7 @@
 // Making files out of files: a smaller copy, several parts, single pages, or a PDF of pictures.
 import { zipSync } from 'fflate';
 import type { DocInfo, ImageData2 } from '../core/engine';
-import { app, busy, edit, emit, on, pageNo, settle, type Tab } from './app';
+import { app, busy, edit, emit, noSel, on, pageNo, settle, type Tab } from './app';
 import { register } from './commands';
 import { btn, dialog, field, h, pickFiles, toast } from './dom';
 import { IMG, readImage } from './images';
@@ -170,13 +170,13 @@ const imagePages = async () => {
 
 // ---- all pages side by side
 export const organizing = () => document.body.classList.contains('org');
-export const organize = (on = !organizing()) => {
-  if (on && !app.cur) return;
+export const organize = async (on = !organizing()) => {
+  if (on) { await endText(); if (!app.cur) return; app.cur.sel = noSel(app.cur.page); emit('sel'); }
   document.body.classList.toggle('org', on);
   emit('page');
   document.querySelector<HTMLElement>(on ? '.plist' : '#scroll')?.focus({ preventScroll: true });
 };
-on(['tabs'], () => { if (!app.cur && organizing()) organize(false); });
+on(['tabs'], () => { if (!app.cur && organizing()) void organize(false); });
 document.querySelector('#pages .phead')?.after(h('div', { class: 'otool' }, ...([['Insert…', 'plus', 'insertMenu'], ['Rotate left', 'rotl', 'pageRotL'], ['Rotate right', 'rotr', 'pageRotR'], ['Duplicate', 'copy', 'pageDuplicate'], ['Extract', 'save', 'extract'], ['Split…', 'crop', 'split'], ['Delete', 'trash', 'pageDelete']] as const).map(([l, i, c]) => { const b = btn(i, l, (e) => void import('./commands').then((m) => m.cmd(c, e)), { class: 'b' }); b.append(l); return b; }),
   h('span', { class: 'grow' }), h('button', { type: 'button', class: 'b pri', onclick: () => organize(false) }, 'Done')));
 register({ smaller, extract: extractPicked, extractPages: extract, split, rotatePages: rotate, movePagesTo: move, fromImages: () => fromImages(), imagePages, organize: () => organize() });

@@ -1347,3 +1347,15 @@ test('images become pages', async () => {
   expect(b.info.pages.map((p) => p.box.map(Math.round))[1]).toEqual([0, 0, 792, 612]);
   expect(e.content(a.id, 1).items.map((i) => [i.kind, i.box.map(Math.round)])).toEqual([['image', [36, 126, 756, 486]]]);
 });
+
+test('a smaller copy never makes a picture larger, and keeps sharp masks', async () => {
+  const e = await makeEngine(), W = 900, H = 900, { id } = e.open(pdf({}));
+  e.addImage(id, 0, { w: W, h: H, rgb: new Uint8Array(W * H * 3).map((_, i) => ((i / 3 | 0) % W > 450 ? 200 : 40) + (i * 7919) % 23) }, [200, 0, 0, 200, 100, 300]);
+  const run = async (n: number) => { e.shrinkStart(n, { ppi: 100, quality: 0.7, print: false }); while (!(await e.shrinkStep(n)).end); return e.shrinkEnd(n); };
+  const a = await run(id);
+  expect(a.bytes.length).toBeLessThanOrEqual(a.was);
+  const raw = Array.from({ length: 300 * 100 * 3 }, (_, i) => String.fromCharCode(65 + Math.floor(Math.abs(Math.sin(i * 12.9898) * 43758.5453) % 57))).join(''), bits = '\x55'.repeat(38 * 100);
+  const m = e.open(pdf({ content: 'q 30 0 0 10 50 50 cm /I Do Q', res: '/XObject<</I 5 0 R>>', more: [`<</Type/XObject/Subtype/Image/Width 300/Height 100/BitsPerComponent 8/ColorSpace/DeviceRGB/SMask 6 0 R/Length ${raw.length}>>\nstream\n${raw}\nendstream`, `<</Type/XObject/Subtype/Image/Width 300/Height 100/BitsPerComponent 1/ColorSpace/DeviceGray/Length ${bits.length}>>\nstream\n${bits}\nendstream`] })).id;
+  const b = await run(m), d = new Doc(b.bytes), ims = Array.from({ length: d.size }, (_, i) => d.get(new Ref(i))).filter((x): x is Stream => x instanceof Stream && d.name(x.dict.get('Subtype')) === 'Image');
+  expect(ims.map((x) => [d.num(x.dict.get('Width')), d.num(x.dict.get('BitsPerComponent'))]).sort((x, y) => x[0] - y[0])).toEqual([[42, 8], [300, 1]]);
+});

@@ -351,14 +351,16 @@ const drawThumbs = () => {
 const marks = () => { const t = app.cur; if (!t) return; for (const x of thumbs.values()) { const i = +x.el.dataset.i!; x.el.classList.toggle('cur', i === t.page); x.el.classList.toggle('sel', t.psel.has(i)); x.el.setAttribute('aria-selected', String(t.psel.has(i))); } };
 on(['doc', 'tabs'], drawThumbs);
 on(['page'], () => { marks(); const t = app.cur, x = t && thumbs.get(t.info.pages[t.page]?.id); if (x) { const r = x.el.getBoundingClientRect(), l = list.getBoundingClientRect(); if (r.top < l.top || r.bottom > l.bottom) list.scrollTop += r.top - l.top - l.height / 3; } });
-list.addEventListener('keydown', (e) => {
+/** Keys for the list of pages, which has the whole window while pages are organized. */
+export const pageKeys = (e: KeyboardEvent) => {
   const t = app.cur;
-  if (t && organizing() && /^(Escape|Enter)$/.test(e.key)) { e.preventDefault(); e.stopPropagation(); void cmd('organize'); return; }
+  if (t && organizing() && (e.key === 'Escape' || (e.key === 'Enter' && !(e.target as Element).closest?.('button')))) { e.preventDefault(); e.stopPropagation(); void cmd('organize'); return; }
   if (t && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); e.stopPropagation(); t.psel = new Set(t.info.pages.keys()); marks(); return; }
   if (!t || !/^(Arrow\w+|Delete|Backspace)$/.test(e.key)) return;
   e.preventDefault(); e.stopPropagation();
   if (e.key.startsWith('Arrow')) { const n = Math.max(0, Math.min(t.info.pages.length - 1, t.page + (/Up|Left/.test(e.key) ? -1 : 1) * (organizing() && /Up|Down/.test(e.key) ? perRow() : 1))); t.psel = new Set([n]); anchor = n; goPage(n); emit('page'); } else void cmd('pageDelete');
-});
+};
+list.addEventListener('keydown', pageKeys);
 
 // ---- tools
 const TOOLS: ([Tool, string, string, string] | null)[] = [['select', 'select', 'Select', 'V'], ['text', 'text', 'Text', 'T'], ['read', 'read', 'Select text to copy or mark', 'X'], ['hand', 'hand', 'Hand', 'H'], null, ['rect', 'rect', 'Rectangle', 'R'], ['ellipse', 'ellipse', 'Ellipse', 'O'], ['line', 'line', 'Line', 'L'], ['arrow', 'arrow', 'Arrow', 'A'], ['ink', 'ink', 'Pen', 'P'], null, ['highlight', 'highlight', 'Highlight', 'K'], ['underline', 'underline', 'Underline', 'U'], ['strike', 'strike', 'Strikethrough', 'S'], ['note', 'note', 'Sticky note', 'N'], null, ['redact', 'redact', 'Mark for redaction', 'M'], ['sign', 'sign', 'Signature', 'G']];

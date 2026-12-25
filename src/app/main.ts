@@ -11,7 +11,7 @@ import './headers';
 import { download, fromImages, organize, organizing, sizeFields, sizeOf, startFiles } from './files';
 import { IMG, readImage } from './images';
 import { keeping, letGo, recentDialog, recoverDialog, remember, setKeeping, startKeep, wasSaved } from './keep';
-import { pickedPages, toolKeys } from './panels';
+import { pageKeys, pickedPages, toolKeys } from './panels';
 import { markPicked, pickAll, picked, pickedWords, unpickText } from './pick';
 import { checkMarks, redactSpec } from './redact';
 import { api, idleApi, PasswordError } from './rpc';
@@ -493,6 +493,8 @@ window.addEventListener('keydown', (e) => {
   const tg = e.target as HTMLElement, typing = !!tg.closest?.('input,textarea,select,dialog'), ctl = e.ctrlKey || e.metaKey, key = e.key.toLowerCase(), t = app.cur;
   if (tg.closest?.('dialog') || menuOpen()) return;
   const run = (f: () => unknown) => { e.preventDefault(); void f(); };
+  // The page behind can't be seen then, so nothing on it should change.
+  if (organizing() && !typing && !(ctl && /^[ospzy]$/.test(key))) { pageKeys(e); return; }
   if (ctl && e.altKey && e.code === 'Digit3' && t && !typing) return run(showAll);
   if (e.metaKey && e.altKey && e.code === 'KeyF' && t) return run(() => find(true));
   if (ctl && !e.altKey) {

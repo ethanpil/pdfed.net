@@ -12,7 +12,7 @@ import { faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
 import { turn, apply, bboxOf, fromView, graphemes, IDENT, intersect, inv, mul, quads, toView, union, type Box, type Mat } from './geom';
 import { addLayer, dropWording, fieldLooks, hider, importPages, isHider, layerOf, layers, newPage, pageRefs, rotationOf, setLayers, setPages, switchedOff, trimPages, type LayerInfo } from './pages';
 import { occurrences, placed, wording, type Pos, type ReadBlock, type ReadPage } from './read';
-import { better, measure, type Shown, type Smaller } from './shrink';
+import { better, bilevel, measure, type Shown, type Smaller } from './shrink';
 import { annotsUnder, areaOf, carryOut, dropFields, grown, inlineDict, leftUnder, plan, rowsUnder, trimmed, type Area, type Picture } from './redact';
 import { addStyle, facesFor, fallbackFace, layout, loosen, makeChar, plain, setText, standIns, writeBlock, type Align, type Block, type Ch, type Style } from './text';
 
@@ -1255,8 +1255,8 @@ export class Engine {
       }
       for (const [n, to] of masks) {
         const f = doc.get(new Ref(n));
-        if (held.has(n) || keep.has(n) || shown.has(n) || !(f instanceof Stream) || doc.num(f.dict.get('Width')) * doc.num(f.dict.get('Height')) <= to.w * to.h * 1.5) continue;
-        try { rep.set(n, self.shrunkMask(doc, f, to)); } catch { /* stays as it is */ }
+        if (held.has(n) || keep.has(n) || shown.has(n) || !(f instanceof Stream) || bilevel(doc, f.dict) || doc.num(f.dict.get('Width')) * doc.num(f.dict.get('Height')) <= to.w * to.h * 1.5) continue;
+        try { const x = self.shrunkMask(doc, f, to); if (x) rep.set(n, x); } catch { /* stays as it is */ }
       }
     };
     this.small = { s, vi: doc.vi, o, rep, run: run() };
@@ -1289,6 +1289,8 @@ export class Engine {
       for (let y = 0; y < h; y += band) use(this.draw(m, 0, { scale: 1, x: 0, y, w, h: Math.min(band, h - y) }, { annots: false }).data, y * w);
     } finally { this.dispose(m); }
   }
+  /** How many bytes it takes in a file. What was added here isn't compressed yet. */
+  private weight(f: Stream) { return f.dict.has('Filter') ? f.raw.length : zlibSync(f.raw, { level: 6 }).length; }
   /** The picture in fewer bytes, or null if there is no gain in it. */
   private async shrunk(doc: Doc, f: Stream, { w, h, less, lossy }: { w: number; h: number; less: boolean; lossy: boolean }, quality: number): Promise<Stream | null> {
     if (w * h > MAXPIX) return null;
@@ -1306,7 +1308,7 @@ export class Engine {
     const d: Dict = new Map(f.dict);
     for (const x of ['Filter', 'DecodeParms', 'Decode', 'Metadata', 'Alternates', 'OPI', 'Intent']) d.delete(x);
     d.set('Width', w); d.set('Height', h); d.set('BitsPerComponent', 8);
-    const jpeg = await this.jpeg?.(rgb, w, h, quality).catch(() => null) ?? null, max = f.raw.length * (less ? 0.95 : 0.8);
+    const jpeg = await this.jpeg?.(rgb, w, h, quality).catch(() => null) ?? null, max = this.weight(f) * (less ? 0.95 : 0.8);
     // Flat colors, as in screenshots, can stay exact without taking much more.
     if (!lossy || !jpeg) {
       const flat = zlibSync(gray ? rgb.filter((_, i) => i % 3 === 0) : rgb, { level: 6 });
@@ -1316,10 +1318,11 @@ export class Engine {
     d.set('ColorSpace', N('DeviceRGB')); d.set('Filter', N('DCTDecode'));
     return new Stream(d, jpeg);
   }
-  private shrunkMask(doc: Doc, f: Stream, { w, h }: { w: number; h: number }): Obj {
+  private shrunkMask(doc: Doc, f: Stream, { w, h }: { w: number; h: number }): Stream | null {
     const a = new Uint8Array(w * h);
     this.pixels(doc, f, w, h, (data, at) => { for (let i = 0, p = at; i < data.length; i += 4, p++) a[p] = data[i]; });
-    return new Stream(dict({ Type: N('XObject'), Subtype: N('Image'), Width: w, Height: h, BitsPerComponent: 8, ColorSpace: N('DeviceGray') }), a);
+    const z = zlibSync(a, { level: 6 });
+    return z.length < this.weight(f) ? new Stream(dict({ Type: N('XObject'), Subtype: N('Image'), Width: w, Height: h, BitsPerComponent: 8, ColorSpace: N('DeviceGray'), Filter: N('FlateDecode') }), z) : null;
   }
   /** `other` has objects to write in place of the document's own. */
   save(id: number, only?: number[], other?: Map<number, Obj>): Uint8Array {
