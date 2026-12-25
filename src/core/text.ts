@@ -252,6 +252,26 @@ const relax = (b: Block): boolean => {
   return even && (least[least.length - 1] ?? gap) - gap > 0.02;
 };
 
+/** For the end of each row but the last, whether the text breaks there on purpose (1) or merely wraps (0). */
+const lineBreaks = (b: Block, rows: Row[], firstWord: number[], left: number, right: number, size: number): number[] => {
+  const text = rows.map(() => ''), { align } = b;
+  let k = 0;
+  for (const q of b.chars) { text[k] += q.u; if (q.br) k++; }
+  const out = rows.slice(1).map((_, i) => {
+    const row = rows[i], room = align === 1 ? 2 * (right - row.u1) : align === 2 ? row.u0 - left : right - row.u1;
+    if (/^[•◦▪‣·●○■–]/.test(text[i + 1])) return 1;
+    // Cells of a table column: single words or plain numbers under each other. Some scripts don't put spaces between words at all.
+    if (align !== 3 && cell(text[i]) && cell(text[i + 1])) return 1;
+    return (align === 3 ? room > 0.5 * size : room > firstWord[i + 1] + 0.3 * size) ? 1 : 0;
+  });
+  // In a list, the longest line has no room to spare, but that alone doesn't mean it wrapped.
+  const soft = out.indexOf(0);
+  if (align !== 3 && out.length > 1 && soft >= 0 && soft === out.lastIndexOf(0) && !/[-,;]\s*$/.test(text[soft]) && /^[\p{Lu}\p{N}$€£(]/u.test(text[soft + 1])) out[soft] = 1;
+  return out;
+};
+const cell = (t: string) => { t = t.trim(); return t.length < 32 && !noSpaces.test(t) && (!t.includes(' ') || !/\p{L}/u.test(t)); };
+const noSpaces = /[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/;
+
 const makeBlock = (c: Content, rows: Row[], frame: Mat, tag: Tag | null): Block => {
   // Spaces left at the end of a wrapped line take no part in its alignment.
   rows = rows.map((r) => ({ ...r, u1: wordEnd(r) }));
@@ -315,14 +335,13 @@ const makeBlock = (c: Content, rows: Row[], frame: Mat, tag: Tag | null): Block 
   });
   b.full = relax(b) && right - rows[rows.length - 1].u1 < t0;
   // Second pass: turn line ends into spaces (soft) or newlines (hard).
+  const breaks = tag ? tag.B : lineBreaks(b, rows, firstWord, left, right, size);
   const out: Ch[] = [], leads: number[][] = [[], []];
   let ri = 0, start = 0;
   b.chars.forEach((ch, i) => {
     out.push(ch);
     if (!ch.br) return;
-    const row = rows[ri], next = b.chars[i + 1], room = align === 1 ? 2 * (right - row.u1) : align === 2 ? row.u0 - left : right - row.u1, need = firstWord[ri + 1] + 0.3 * size;
-    let hard = tag ? tag.B[ri] ?? 0 : align === 3 ? (room > 0.5 * size ? 1 : 0) : room > need ? 1 : 0;
-    if (!tag && next && /^[•◦▪‣·●○■–]$/.test(next.u)) hard = 1;
+    const next = b.chars[i + 1], hard = breaks[ri] ?? 0;
     const end = ch.ox + ch.gw * b.styles[ch.s].size, dv = dvs[ri++] / Math.max(1, hard);
     leads[hard > 0 ? 1 : 0].push(dv);
     if (hard > 0) {

@@ -838,3 +838,23 @@ test('images and groups with a layer of their own are on it', async () => {
   e.moveToLayer(b, 0, [0], 0);
   expect(state(b)).toEqual([[0, false]]);
 });
+
+test('table columns and lists stay in step when one of their lines gets longer or shorter', async () => {
+  const e = await makeEngine(), F = '/Font<</F <</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>';
+  const nums = ['0.00', '0.03', '60.13', '0.00'], list = ['Deposits', 'Market Appreciation', 'Expenses', 'Fees'];
+  // Digits are 5.56 and points 2.78 wide at this size, so these end at the same place.
+  const col = nums.map((t, i) => `BT /F 10 Tf ${(300 - 5.56 * (t.length - 1) - 2.78).toFixed(2)} ${700 - 15 * i} Td (${t}) Tj ET`).join('\n');
+  const { id } = e.open(file(`${col}\n${list.map((t, i) => `BT /F 10 Tf 50 ${700 - 15 * i} Td (${t}) Tj ET`).join('\n')}`, image, F));
+  const at = (t: string) => items(e, id, 0).findIndex((i) => i.chars!.join('').includes(t));
+  await e.textBegin(id, 0, at('60.13'), 1);
+  await e.textOp({ t: 'ins', at: 9, del: 0, text: '99' });
+  e.textCommit();
+  let o = items(e, id, 0)[at('60.13')];
+  expect(o.chars!.join('')).toBe('0.00\n0.0399\n60.13\n0.00');
+  expect(o.box[2]).toBeCloseTo(300, 1);
+  await e.textBegin(id, 0, at('Market'), 1);
+  await e.textOp({ t: 'ins', at: 15, del: 13, text: '' });
+  e.textCommit();
+  o = items(e, id, 0)[at('Market')];
+  expect(o.lines).toHaveLength(4);
+});

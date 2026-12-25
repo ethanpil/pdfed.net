@@ -301,7 +301,8 @@ const paths = new WeakMap<ItemInfo, Path2D>();
 const inBox = (b: Box, p: Pt, m: number) => p[0] >= b[0] - m && p[0] <= b[2] + m && p[1] >= b[1] - m && p[1] <= b[3] + m;
 /** An object's box and a point, both measured along the object's own axes. */
 const own = (o: ItemInfo, p: Pt): [Box, Pt] => (o.F && o.fb ? [o.fb, apply(inv(o.F), ...p)] : [o.box, p]);
-const covers = (b: Box, f: Box) => (b[2] - b[0]) * (b[3] - b[1]) > 0.9 * (f[2] - f[0]) * (f[3] - f[1]);
+/** Something behind everything else: a click selects it, but dragging over it selects what's on top. */
+const covers = (o: ItemInfo, f: Box) => (o.box[2] - o.box[0]) * (o.box[3] - o.box[1]) > (o.kind === 'path' && !o.stroke ? 0.4 : 0.9) * (f[2] - f[0]) * (f[3] - f[1]);
 const hit = (c: PageContent, p: Pt): number => {
   const m = 3 / k();
   for (let i = c.items.length - 1; i >= 0; i--) {
@@ -491,7 +492,7 @@ const selectDown = async (ev: PointerEvent) => {
   const an = hitAnnot(c, p), i = an === null ? hit(c, p) : -1, same = t.sel.page === e.i, add = ev.shiftKey;
   const had = an !== null ? same && t.sel.annots.includes(an) : i >= 0 && same && t.sel.items.includes(i);
   const inside = same && !add && !up && (t.sel.items.length + t.sel.annots.length > 1) && selBox(t, c) && inBox(selBox(t, c)!, p, 0) && had;
-  const full = i >= 0 && covers(c.items[i].box, t.info.pages[e.i].box);
+  const full = i >= 0 && covers(c.items[i], t.info.pages[e.i].box);
   if ((an !== null || i >= 0) && !(full && !had)) {
     if (!had) {
       if (!add || !same) t.sel = noSel(e.i);
@@ -513,7 +514,7 @@ const selectDown = async (ev: PointerEvent) => {
     const over = (x: Box, y = b) => x[0] <= y[2] && x[2] >= y[0] && x[1] <= y[3] && x[3] >= y[1];
     const touches = (o: ItemInfo) => over(o.box) && (!o.F || !o.fb || over(o.fb, boxMat(b, inv(o.F))));
     t.sel = {
-      page: e.i, items: [...new Set([...base.items, ...c.items.flatMap((o, j) => (!o.hidden && touches(o) && !(covers(o.box, t.info.pages[e.i].box) && !(o.box[0] >= b[0] && o.box[2] <= b[2])) ? [j] : []))])],
+      page: e.i, items: [...new Set([...base.items, ...c.items.flatMap((o, j) => (!o.hidden && touches(o) && !(covers(o, t.info.pages[e.i].box) && !(o.box[0] >= b[0] && o.box[2] <= b[2])) ? [j] : []))])],
       annots: [...new Set([...base.annots, ...c.annots.filter((a) => over(a.box)).map((a) => a.id)])],
     };
     overlay();
@@ -936,7 +937,7 @@ scroll.addEventListener('pointermove', (ev) => {
   const a = pageAt(ev, true), c = a && cached(t, a.e.i);
   if (a && !c) void getContent(t, a.e.i);
   let n: typeof hover = null;
-  if (a && c && !(ev.target as Element).hasAttribute?.('data-h')) { const i = app.tool === 'text' ? hitText(c, a.p) : hitAnnot(c, a.p) !== null ? -1 : hit(c, a.p); if (i >= 0 && !(app.tool === 'select' && covers(c.items[i].box, t.info.pages[a.e.i].box))) n = { page: a.e.i, item: i }; }
+  if (a && c && !(ev.target as Element).hasAttribute?.('data-h')) { const i = app.tool === 'text' ? hitText(c, a.p) : hitAnnot(c, a.p) !== null ? -1 : hit(c, a.p); if (i >= 0 && !(app.tool === 'select' && covers(c.items[i], t.info.pages[a.e.i].box))) n = { page: a.e.i, item: i }; }
   if (n?.page !== hover?.page || n?.item !== hover?.item) { hover = n; overlay(); }
 });
 scroll.addEventListener('pointerleave', () => { if (hover) { hover = null; overlay(); } });
