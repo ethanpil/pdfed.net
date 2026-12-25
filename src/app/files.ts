@@ -1,7 +1,7 @@
 // Making files out of files: a smaller copy, several parts, single pages, or a PDF of pictures.
 import { zipSync } from 'fflate';
 import type { DocInfo, ImageData2 } from '../core/engine';
-import { app, busy, edit, emit, noSel, on, pageNo, settle, type Tab } from './app';
+import { app, busy, edit, emit, noSel, on, pageNo, type Tab } from './app';
 import { register } from './commands';
 import { btn, dialog, field, h, pickFiles, toast } from './dom';
 import { IMG, readImage } from './images';
@@ -81,7 +81,7 @@ const extract = async () => {
   const p = on.read(), all = p.length >= t.info.pages.length, ids = p.map((i) => t.info.pages[i].id);
   try {
     if (!(await saveAs(t, p))) return;
-    if (r.data.cut && !all) await edit((d) => { t.psel = new Set(); return api.deletePages(d.info.id, ids.map((x) => pageNo(d, x)).filter((i) => i >= 0)); });
+    if (r.data.cut && !all) await edit((d) => { t.psel = new Set(); return api.deletePages(d.info.id, ids.map((x) => pageNo(d, x)).filter((i) => i >= 0)); }, false, t);
     toast(`Saved ${count(p.length)} as a new PDF${r.data.cut ? (all ? '. They stay here too, as a PDF needs at least one page' : ' and deleted them here') : ''}.`);
   } catch (e) { fail(e); }
 };
@@ -162,21 +162,23 @@ const imagePages = async () => {
   if (!t || !r) return;
   try {
     const ims = await pictures(fs);
-    await busy();
-    const at = Math.max(...pickedPages(t)) + 1;
-    if (ims.length) { settle(t, await api.imagePages(t.info.id, at, ims, spec(r.data))); if (app.cur === t) goPage(at); toast(`Added ${count(ims.length)}.`); }
+    let at = 0;
+    if (ims.length && (await edit((d) => api.imagePages(d.info.id, (at = Math.max(...pickedPages(d)) + 1), ims, spec(r.data)), false, t))) { if (app.cur === t) goPage(at); toast(`Added ${count(ims.length)}.`); }
   } catch (e) { fail(e); }
 };
 
 // ---- all pages side by side
 export const organizing = () => document.body.classList.contains('org');
 export const organize = async (on = !organizing()) => {
+  if (on === organizing()) return;
   if (on) { await endText(); if (!app.cur) return; app.cur.sel = noSel(app.cur.page); emit('sel'); }
   document.body.classList.toggle('org', on);
   emit('page');
   document.querySelector<HTMLElement>(on ? '.plist' : '#scroll')?.focus({ preventScroll: true });
 };
 on(['tabs'], () => { if (!app.cur && organizing()) void organize(false); });
+// The tools are for the page behind.
+on(['tool'], () => { if (app.tool !== 'select' && organizing()) void organize(false); });
 document.querySelector('#pages .phead')?.after(h('div', { class: 'otool' }, ...([['Insert…', 'plus', 'insertMenu'], ['Rotate left', 'rotl', 'pageRotL'], ['Rotate right', 'rotr', 'pageRotR'], ['Duplicate', 'copy', 'pageDuplicate'], ['Extract', 'save', 'extract'], ['Split…', 'crop', 'split'], ['Delete', 'trash', 'pageDelete']] as const).map(([l, i, c]) => { const b = btn(i, l, (e) => void import('./commands').then((m) => m.cmd(c, e)), { class: 'b' }); b.append(l); return b; }),
   h('span', { class: 'grow' }), h('button', { type: 'button', class: 'b pri', onclick: () => organize(false) }, 'Done')));
 register({ smaller, extract: extractPicked, extractPages: extract, split, rotatePages: rotate, movePagesTo: move, fromImages: () => fromImages(), imagePages, organize: () => organize() });

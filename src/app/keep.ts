@@ -1,8 +1,10 @@
 // What stays in this browser between visits: copies of unsaved work, and the files opened last.
-import { app, emit, on, store, type Tab } from './app';
+import { app, busy, emit, on, store, type Tab } from './app';
 import { btn, dialog, field, h, icon, redraw, toast } from './dom';
+import { typing } from './fields';
+import { boxDraft } from './notes';
 import { idleApi } from './rpc';
-import { text } from './view';
+import { enders, text } from './view';
 
 type Entry = { id: string; name: string; time: number; size: number; handle?: FileSystemFileHandle };
 type Draft = Entry & { /** The window it is open in. */ win: string; /** For files that had a password: what it takes to read the copy with it. */ lock?: { salt: Uint8Array; iv: Uint8Array } };
@@ -55,10 +57,14 @@ const left = async (): Promise<Draft[]> => { const [d, a] = await Promise.all([a
 /** What was last kept of each open file. */
 const kept = new Map<Tab, { id: string; info: unknown; st: unknown }>();
 let timer = 0, due = Infinity, going: Promise<void> | null = null, rest = 0, warned = false;
-const stale = (t: Tab) => { const k = kept.get(t), st = text?.t === t ? text.st : null; return (t.info.dirty || st) && (!k || k.info !== t.info || k.st !== st); };
+/** What is still being typed: the text on the page, or the words in a comment. */
+const half = (t: Tab): unknown => (text?.t === t ? text.st : boxDraft(t)?.spec.text ?? null);
+const stale = (t: Tab) => { const k = kept.get(t), st = half(t); return (t === app.cur && typing()) || ((t.info.dirty || st) && (!k || k.info !== t.info || k.st !== st)); };
 const keepOne = async (t: Tab) => {
-  const { info } = t, st = text?.t === t ? text.st : null, was = kept.get(t), id = was?.id ?? newId(), t0 = performance.now();
-  const bytes = await idleApi.draft(info.id);
+  // What is typed in a form goes into it first.
+  if (t === app.cur && typing()) { for (const f of enders) f(); await busy(); }
+  const { info } = t, st = half(t), box = boxDraft(t), was = kept.get(t), id = was?.id ?? newId(), t0 = performance.now();
+  const bytes = await idleApi.draft(info.id, box);
   rest = Math.max(rest, performance.now() + (performance.now() - t0) * 15);
   if (!app.tabs.includes(t) || !keeping()) return;
   if (!bytes) { if (was && !t.info.dirty) await letGo(t); else kept.set(t, { id, info, st }); return; }
@@ -66,7 +72,7 @@ const keepOne = async (t: Tab) => {
   kept.set(t, { id, info, st });
   await put('drafts', { id, win, name: t.name, time: Date.now(), size: bytes.length, handle: t.handle, lock: x.lock } as Draft, x.bytes);
   // Saved or closed meanwhile
-  if (!app.tabs.includes(t) || (!t.info.dirty && text?.t !== t) || !keeping()) { kept.delete(t); await drop('drafts', [id]); }
+  if (!app.tabs.includes(t) || (!t.info.dirty && half(t) === null) || !keeping()) { kept.delete(t); await drop('drafts', [id]); }
 };
 const sweep = async () => {
   timer = 0; due = Infinity;
@@ -75,10 +81,10 @@ const sweep = async () => {
     for (const t of [...app.tabs]) if (stale(t)) {
       try { await keepOne(t); } catch (e) {
         if (!app.tabs.includes(t)) continue;
-        kept.set(t, { id: kept.get(t)?.id ?? newId(), info: t.info, st: text?.t === t ? text.st : null });
+        kept.set(t, { id: kept.get(t)?.id ?? newId(), info: t.info, st: half(t) });
         if (!warned) { warned = true; console.warn(e); toast('Your browser couldn’t keep a recovery copy of this file. Save it often.', 'error'); }
       }
-    } else if (kept.has(t) && !t.info.dirty && text?.t !== t) await letGo(t).catch(() => {});
+    } else if (kept.has(t) && !t.info.dirty && half(t) === null) await letGo(t).catch(() => {});
   })();
   try { await going; } finally { going = null; }
 };
@@ -90,7 +96,9 @@ const plan = () => {
   clearTimeout(timer);
   timer = window.setTimeout(() => void sweep(), Math.max(0, Math.min(due, Math.max(now + 1500, rest)) - now));
 };
-on(['doc', 'text', 'tabs'], plan);
+on(['doc', 'text', 'tabs', 'typed'], plan);
+// Another window was told to stop keeping things, which goes for the copies of this one too.
+window.addEventListener('storage', (e) => { if (e.key === 'remember' && !keeping()) for (const t of [...kept.keys()]) void letGo(t).catch(() => {}); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && timer) { clearTimeout(timer); void sweep(); } });
 /** Forgets the copy of a file that was saved or closed. */
 export const letGo = async (t: Tab) => { const k = kept.get(t); kept.delete(t); if (k) await drop('drafts', [k.id]); };
@@ -109,8 +117,8 @@ export const remember = async (name: string, bytes: () => Promise<Uint8Array>, s
     const e: Entry = { id: newId(), name, time: Date.now(), size, handle };
     const b = handle ? null : await bytes();
     if (!keeping()) return;
-    await drop('recent', gone.map((x) => x.id));
-    await put('recent', e, b);
+    // In one go, so that nothing is forgotten if there is no room for the new one.
+    await run(['recent', 'files'], 'readwrite', (s) => { for (const { id } of gone) { s('recent').delete(id); s('files').delete(id); } s('recent').put(e); if (b) s('files').put(b, e.id); });
   } catch { /* the list is only a convenience */ }
   void draw();
 };

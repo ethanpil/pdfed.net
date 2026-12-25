@@ -46,7 +46,10 @@ export const readFree = (doc: Doc, d: Dict, rect: Box): Free => {
 };
 /** The box after `T`. What it points at only goes along if everything just moves. */
 export const moveFree = (f: Free, T: Mat): Free => {
-  const M = mul(f.m, T), sx = Math.hypot(M[0], M[1]) || 1, a = Math.atan2(M[1], M[0]), moved = T[0] === 1 && !T[1] && !T[2] && T[3] === 1;
+  const M = mul(f.m, T), sx = Math.hypot(M[0], M[1]) || 1, mirrored = M[0] * M[3] - M[1] * M[2] < 0, moved = T[0] === 1 && !T[1] && !T[2] && T[3] === 1;
+  let a = Math.atan2(M[1], M[0]);
+  // Letters don't get mirrored. They stay the way up that is closest to how they were.
+  if (mirrored && Math.cos(a - Math.atan2(f.m[1], f.m[0])) < 0) a += Math.PI;
   const h = Math.abs((M[0] * M[3] - M[1] * M[2]) / sx) || 1, w = f.w * sx, H = f.h * h, t = turn(a), mid = apply(M, f.w / 2, -f.h / 2);
   return { ...f, m: mul([1, 0, 0, 1, -w / 2, H / 2], [t[0], t[1], t[2], t[3], ...mid]), w, h: H, tip: f.tip && moved ? apply(T, ...f.tip) : f.tip };
 };
@@ -106,5 +109,5 @@ export const buildStamp = (doc: Doc, kit: Kit, s: StampLook): Dict => {
   }
   const m = mul([1, 0, 0, 1, -w / 2, -h / 2], [...(turn(s.ang).slice(0, 4) as [number, number, number, number]), ...s.at]);
   const ap = doc.add(new Stream(dict({ Type: N('XObject'), Subtype: N('Form'), BBox: [0, 0, w, h], Matrix: [...m], Resources: res.res }), latin1(ops)));
-  return dict({ Type: N('Annot'), Subtype: N('Stamp'), F: 4, Rect: boxMat([0, 0, w, h], m), C: [...s.color], Name: N(s.text.split(/\s+/).map((x) => x.charAt(0).toUpperCase() + x.slice(1).toLowerCase()).join('') || 'Image'), AP: dict({ N: ap }) });
+  return dict({ Type: N('Annot'), Subtype: N('Stamp'), F: 4, Rect: boxMat([0, 0, w, h], m), C: [...s.color], Name: N((s.image || !/^[A-Za-z ]{1,30}$/.test(s.text) ? '' : s.text).split(/\s+/).map((x) => x.charAt(0).toUpperCase() + x.slice(1).toLowerCase()).join('') || 'Image'), AP: dict({ N: ap }) });
 };

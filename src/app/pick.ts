@@ -5,7 +5,7 @@ import { apply, inv, quads, type Box } from '../core/geom';
 import { app, edit, emit, on, pageNo, type Tab } from './app';
 import { hex, s } from './dom';
 import { redactSpec } from './redact';
-import { api } from './rpc';
+import { api, idleApi } from './rpc';
 import { caretAt, clicks, drag, extras, live, overlay, pageAt, ptIn, qpoly, setDraft, setTool, toolDown } from './view';
 
 type Pt = [number, number];
@@ -57,7 +57,7 @@ export const unpickText = () => { if (picked) { picked = null; emit('sel'); over
 const fetchWords = (x: NonNullable<typeof picked>) => {
   const revs = x.t.info.pages.map((p) => `${p.id}:${p.rev}`).join();
   x.text = null;
-  void api.textBetween(x.t.info.id, x.a, x.b).then((s) => { if (revs === x.t.info.pages.map((p) => `${p.id}:${p.rev}`).join()) x.text = s; }, () => {});
+  void idleApi.textBetween(x.t.info.id, x.a, x.b).then((s) => { if (revs === x.t.info.pages.map((p) => `${p.id}:${p.rev}`).join()) x.text = s; }, () => {});
 };
 const settlePick = () => {
   const x = picked;

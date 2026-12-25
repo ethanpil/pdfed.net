@@ -268,7 +268,13 @@ const drawLayers = (t: Tab) => {
   panel.onscroll = null;
 };
 const KIND: Record<string, [string, string]> = { Highlight: ['Highlight', 'highlight'], Underline: ['Underline', 'underline'], StrikeOut: ['Strikethrough', 'strike'], Square: ['Rectangle', 'rect'], Circle: ['Ellipse', 'ellipse'], Line: ['Line', 'line'], Ink: ['Drawing', 'ink'], Text: ['Note', 'note'], Redact: ['Marked for redaction', 'redact'], FreeText: ['Text box', 'text'], Stamp: ['Stamp', 'image'] };
-const when = (d: string) => { const m = /D:(\d{4})(\d\d)(\d\d)/.exec(d); return m ? new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString() : ''; };
+const when = (d: string) => {
+  // The time of the one who wrote it, and how far that is from UTC. Without that it is taken as it is.
+  const m = /D:(\d{4})(\d\d)(\d\d)(\d\d)?(\d\d)?\d*(?:([Z+-])(\d\d)?'?(\d\d)?)?/.exec(d);
+  if (!m) return '';
+  const at = [+m[1], +m[2] - 1, +m[3], +(m[4] ?? 0), +(m[5] ?? 0)] as const, off = (m[6] === '-' ? -1 : 1) * (+(m[7] ?? 0) * 60 + +(m[8] ?? 0));
+  return (m[6] && m[4] ? new Date(Date.UTC(...at) - off * 60000) : new Date(...at)).toLocaleDateString();
+};
 const drawComments = async (t: Tab) => {
   const all = await idleApi.comments(t.info.id).catch(() => []);
   if (tab !== 'comments' || app.cur !== t) return;

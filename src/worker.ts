@@ -9,9 +9,13 @@ const ready = (async () => {
   if (!r.ok) throw new Error('The PDF engine couldn’t be loaded. Check your connection and reload.');
   const p = await init({ wasmBinary: await r.arrayBuffer() });
   return new Engine(p, async (key) => {
-    const f = await fetch(new URL(`fonts/${key}.ttf`, base)).catch(() => null);
-    if (!f?.ok) throw new Error('This font isn’t on your device yet. Connect to the internet once to get it.');
-    return new Uint8Array(await f.arrayBuffer());
+    // Nothing else can be done meanwhile, so a connection that hangs must not hold it up for long.
+    const stop = new AbortController(), tm = setTimeout(() => stop.abort(), 15000);
+    try {
+      const f = await fetch(new URL(`fonts/${key}.ttf`, base), { signal: stop.signal });
+      if (!f.ok) throw new Error();
+      return new Uint8Array(await f.arrayBuffer());
+    } catch { throw new Error('This font isn’t on your device yet. Connect to the internet once to get it.'); } finally { clearTimeout(tm); }
   }, async (rgb, w, h, quality) => {
     if (typeof OffscreenCanvas === 'undefined') return null;
     const c = new OffscreenCanvas(w, h), g = c.getContext('2d');

@@ -8,7 +8,7 @@ export type Sel = { page: number; items: number[]; annots: number[] };
 export type Guide = { axis: 0 | 1; at: number };
 export type Tab = { info: DocInfo; name: string; handle?: FileSystemFileHandle; /** The password it was opened with. */ pw?: string; /** By page id. They help with placing things and aren't saved. */ guides?: Map<number, Guide[]>; zoom: number; sx: number; sy: number; page: number; /** The page last jumped to or clicked, and how far the view was scrolled then. */ aim?: { page: number; top: number }; content: Map<number, PageContent>; sel: Sel; psel: Set<number> };
 export type Tool = 'select' | 'read' | 'text' | 'hand' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'ink' | 'highlight' | 'underline' | 'strike' | 'note' | 'freetext' | 'callout' | 'stamp' | 'redact' | 'sign' | 'crop';
-type Ev = 'doc' | 'sel' | 'tool' | 'page' | 'zoom' | 'text' | 'tabs' | 'content';
+type Ev = 'doc' | 'sel' | 'tool' | 'page' | 'zoom' | 'text' | 'tabs' | 'content' | /** Something was typed in a field or box that isn't part of the document yet. */ 'typed';
 const subs: [Ev[], () => void][] = [];
 export const on = (evs: Ev[], f: () => void) => { subs.push([evs, f]); };
 let queued: Set<Ev> | null = null, pressed = 0;
@@ -48,13 +48,14 @@ export const settle = (at: Tab, r: EditResult, keep = false) => {
   else if (r.annot && !keep) t.sel = { page: t.sel.page, items: [], annots: [r.annot] };
   else if (!keep) t.sel = noSel(t.page);
   emit('doc', 'sel');
+  // After what the command itself has to say.
+  if (r.lost) setTimeout(() => toast(`None of the fonts here has these letters, so they show as question marks: ${r.lost}`, 'error'), 60);
 };
 let chain: Promise<unknown> = Promise.resolve(), waiting = 0;
 /** The edits still to be done, if any. They are meant for what is selected now and their results select it again, so selecting something else has to wait for them. */
 export const busy = () => (waiting ? chain : null);
-/** Run one edit at a time; later edits see the results of earlier ones. */
-export const edit = (f: (t: Tab) => Promise<EditResult | null>, keep = false): Promise<EditResult | null> => {
-  const t = app.cur;
+/** Run one edit at a time; later edits see the results of earlier ones. It is for the file in view unless another is given, as after a dialog or a wait it can be another one. */
+export const edit = (f: (t: Tab) => Promise<EditResult | null>, keep = false, t = app.cur): Promise<EditResult | null> => {
   waiting++;
   const p = chain.then(async () => {
     if (!t) return null;

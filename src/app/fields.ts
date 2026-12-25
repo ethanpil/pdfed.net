@@ -2,11 +2,11 @@
 // only shows what's in it while it is being used. The page draws the rest.
 import type { Field } from '../core/engine';
 import { toView } from '../core/geom';
-import { app, edit, on, pageNo, type Tab } from './app';
+import { app, cached, edit, emit, on, pageNo, type Tab } from './app';
 import { cmd } from './commands';
 import { h } from './dom';
 import { api } from './rpc';
-import { signField } from './sign';
+import { signedIn, signField } from './sign';
 import { enders, endText, goPage, k, live, pageLayers, pageSize, type PageEl } from './view';
 
 type Ctl = { f: Field; el: HTMLElement; /** What the page shows for it. */ was: string; /** Whether a box is on its way to being ticked or not. */ next?: boolean };
@@ -32,7 +32,7 @@ const commit = (c: Ctl) => {
   if (!isText(c.el) && !(c.el instanceof HTMLSelectElement)) return;
   let v = valueOf(c);
   // What is typed in a list that also takes other words is a choice if it says the same.
-  if (c.f.kind === 'combo' && typeof v === 'string') v = c.f.opts.find((o) => o.l === v)?.v ?? v;
+  if (c.f.kind === 'combo' && isText(c.el) && typeof v === 'string') v = c.f.opts.find((o) => o.l === v)?.v ?? v;
   if (flat(v) === c.was || (isText(c.el) && c.el.value === labelOf(c.f, c.was))) return;
   const { was } = c;
   c.was = flat(v);
@@ -62,10 +62,10 @@ const focusOn = (f: Field, i: number) => {
   if (el) { wanted = 0; el.focus(); } else { wanted = f.id; goPage(i); }
 };
 /** Whether something is typed in a field that isn't part of the document yet. */
-export const typing = () => { const a = document.activeElement; for (const e of live.values()) for (const c of layers.get(e)?.ctl.values() ?? []) if (c.el === a) return isText(c.el) && c.el.value !== labelOf(c.f, c.was); return false; };
-/** Takes over what is typed so far. */
-export const takeTyped = () => { if (typing()) document.activeElement!.dispatchEvent(new Event('change')); };
+export const typing = () => { for (const e of live.values()) for (const c of layers.get(e)?.ctl.values() ?? []) if (isText(c.el) && c.el.value !== labelOf(c.f, c.was)) return true; return false; };
 const keys = (c: Ctl, e: PageEl) => (ev: KeyboardEvent) => {
+  // Keys that pick what an input method offers.
+  if (ev.isComposing || ev.keyCode === 229) { ev.stopPropagation(); return; }
   const ctl = ev.ctrlKey || ev.metaKey;
   if (ev.key === 'Tab') { ev.preventDefault(); commit(c); void step(c, e, ev.shiftKey ? -1 : 1); }
   else if (ev.key === 'Escape') { if (isText(c.el)) c.el.value = labelOf(c.f, c.was); c.el.blur(); }
@@ -87,6 +87,7 @@ const make = (f: Field, e: PageEl): Ctl => {
   } else c.el = h('button', { ...p, type: 'button', onclick: () => { if (f.kind === 'sign') void signField(e.id, c.f.box, !!c.f.value); } });
   c.el.addEventListener('keydown', keys(c, e));
   c.el.addEventListener('focus', () => { void endText(); });
+  c.el.addEventListener('input', () => emit('typed'));
   c.el.addEventListener('pointerdown', (x) => { if (x.button === 0) x.stopPropagation(); });
   for (const n of ['dblclick', 'contextmenu', 'copy', 'cut', 'paste']) c.el.addEventListener(n, (x) => x.stopPropagation());
   return c;
@@ -105,7 +106,8 @@ const update = (c: Ctl, f: Field) => {
     c.was = flat(valueOf(c));
   }
   else if (isText(c.el) && !busy) {
-    c.el.value = labelOf(f, f.value);
+    // Setting it can move the cursor.
+    if (c.el.value !== labelOf(f, f.value)) c.el.value = labelOf(f, f.value);
     // The control may write line breaks in another way than the file.
     if (f.kind === 'text') c.was = c.el.value;
   }
@@ -117,6 +119,9 @@ pageLayers.push((t, e) => {
   if (!l) { l = { div: h('div', { class: 'ffs' }), ctl: new Map(), key: '', k: 0 }; layers.set(e, l); e.div.append(l.div); }
   l.div.hidden = !usable();
   if (l.k !== k()) { l.k = k(); l.div.style.setProperty('--k', String(l.k)); }
+  // A signature that was put there can be picked and moved like anything else.
+  const pg = cached(t, e.i);
+  if (pg) for (const c of l.ctl.values()) if (c.f.kind === 'sign') c.el.style.pointerEvents = signedIn(pg, c.f.box) === null ? '' : 'none';
   const { rev, rot, box } = t.info.pages[e.i], key = `${rev}:${rot}`, me = l;
   if (l.key === key) return;
   l.key = key;

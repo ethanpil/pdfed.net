@@ -4,8 +4,9 @@ import type { RGB } from '../core/content';
 import { inkPath } from '../core/annots';
 import type { Box, Mat } from '../core/geom';
 import { toView } from '../core/geom';
-import { app, edit, emit, on, pageNo, store, type Tab } from './app';
-import { btn, dialog, h, hex, s, toast } from './dom';
+import type { PageContent } from '../core/engine';
+import { app, edit, emit, on, pageNo, settled, store, type Tab } from './app';
+import { btn, dateText, dialog, h, hex, s, toast } from './dom';
 import { readImage } from './images';
 import { api } from './rpc';
 import { endText, extras, overlay, pageAt, setTool, toolDown, toolPanels, viewToPage } from './view';
@@ -151,20 +152,33 @@ extras.push((t, e) => {
   const [w, q] = cur.k === 'type' ? [cur.t.length * 40, 100] : [cur.w, cur.h], k = Math.min(room[0] / w, room[1] / q), r = t.info.pages[e.i].rot % 180, W = (r ? q : w) * k, H = (r ? w : q) * k;
   return [s('rect', { x: hover.p[0] - W / 2, y: hover.p[1] - H / 2, width: W, height: H, class: 'mq' })];
 });
-const today = () => new Date().toLocaleDateString();
 toolPanels.sign = () => [
   h('h3', null, 'Signature'),
   ...sigs.map((x) => h('div', { class: 'sig' }, h('button', { type: 'button', class: x === cur ? 'on' : '', 'aria-pressed': String(x === cur), 'aria-label': x.k === 'type' ? `Signature ${x.t}` : 'Signature', onclick: () => void choose(x) }, picture(x)),
     btn('trash', 'Forget this signature', () => { sigs = sigs.filter((y) => y !== x); if (cur === x) cur = sigs[0] ?? null; keep(); emit('tool'); }))),
-  h('div', { class: 'row' }, h('button', { type: 'button', class: 'b', onclick: () => void make() }, 'New signature…'), h('button', { type: 'button', class: 'b', onclick: () => void choose({ k: 'type', t: today(), f: 'arimo', c: [0, 0, 0] }) }, 'Today’s date')),
+  h('div', { class: 'row' }, h('button', { type: 'button', class: 'b', onclick: () => void make() }, 'New signature…'), h('button', { type: 'button', class: 'b', onclick: () => void choose({ k: 'type', t: dateText(), f: 'arimo', c: [0, 0, 0] }) }, 'Today’s date')),
   h('p', { class: 'hint' }, cur ? 'Click the page where it should go. You can move and resize it afterwards.' : 'Draw, type or load your signature once, then click to sign.'),
 ];
 on(['tool'], () => { if (app.tool !== 'sign') hover = null; else { room = cur?.k === 'type' && cur.f === 'arimo' ? [120, 16] : [150, 60]; if (!cur || !(sigs.includes(cur) || (cur.k === 'type' && cur.f === 'arimo'))) cur = sigs[0] ?? null; } });
+/** The signature that was put in a form's box for it, which isn't what the box itself looks like. */
+export const signedIn = (c: PageContent, b: Box): number | null => {
+  // Letters with long tails stick out a little.
+  const m = 3 + (b[3] - b[1]) / 4, i = c.items.findIndex((o) => !o.hidden && o.box[0] > b[0] - m && o.box[1] > b[1] - m && o.box[2] < b[2] + m && o.box[3] < b[3] + m && (o.kind === 'image' || (o.kind === 'path' && !!o.stroke && !o.fill && /C/i.test(o.d ?? '')) || (o.kind === 'text' && HANDS.some(([, l]) => (o.style?.label ?? '').replace(/^[A-Z]{6}\+/, '').startsWith(l.replace(/ /g, ''))))));
+  return i < 0 ? null : i;
+};
 /** Signs in the box that a form has for it. */
+let busy = false;
 export const signField = async (pid: number, b: Box, signed: boolean) => {
+  if (busy) return; // the second click of two
+  busy = true;
+  try { await signBox(pid, b, signed); } finally { busy = false; }
+};
+const signBox = async (pid: number, b: Box, signed: boolean) => {
   if (signed) { toast('This field holds a digital signature already.'); return; }
   const t = app.cur;
   await endText();
+  const at = t ? pageNo(t, pid) : -1, pg = t && at >= 0 ? await settled(t, () => pageNo(t, pid)) : null, had = pg && signedIn(pg, b);
+  if (t && had !== null && app.cur === t) { setTool('select'); t.sel = { page: pageNo(t, pid), items: [had], annots: [] }; emit('sel'); return; }
   const x = cur?.k === 'type' && cur.f === 'arimo' ? sigs[0] : cur ?? sigs[0], y = x ?? (await create());
   const i = t ? pageNo(t, pid) : -1;
   if (!y || !t || app.cur !== t || i < 0) return;

@@ -1,12 +1,12 @@
 import '../style.css';
 import type { DocInfo, EditResult, TextOp } from '../core/engine';
 import { allFaces } from '../core/families';
-import { occurrences } from '../core/read';
+import { matches } from '../core/read';
 import type { Mat } from '../core/geom';
 import { app, busy, cached, edit, emit, getContent, noSel, on, pageNo, settle, settled, store, type Tab, type Tool } from './app';
 import { cmd, register } from './commands';
 import { $, btn, closeMenu, dialog, field, h, icon, menuOpen, pickFiles, redraw, showMenu, toast, type MenuItem } from './dom';
-import { firstField } from './fields';
+import { firstField, typing } from './fields';
 import './headers';
 import { boxOpen } from './notes';
 import { download, fromImages, organize, organizing, sizeFields, sizeOf, startFiles } from './files';
@@ -75,11 +75,12 @@ const open = async () => {
   }
   for (const f of await pickFiles('.pdf,application/pdf', true)) await openFile(f);
 };
+/** Finishes what is still being typed. False if that didn't work, such as when a font can't be fetched: what was typed is still there then, and mustn't get lost. */
+const done = async () => { await endText(); await busy(); return !boxOpen() && !typing(); };
 const save = async (as = false) => {
   const t = app.cur;
   if (!t) return;
-  await endText();
-  if (!(await checkMarks()) || app.cur !== t) return;
+  if (!(await done()) || !(await checkMarks()) || app.cur !== t) return;
   const w = window as unknown as Picker;
   try {
     let hd = as ? undefined : t.handle;
@@ -103,7 +104,7 @@ const closeTab = async (t: Tab) => {
 };
 const finishClose = async (t: Tab) => {
   // Finishes open text and fields, and waits for queued edits, so unsaved work is noticed.
-  await endText();
+  if (!(await done()) && app.cur === t && !(await dialog('Close without what you typed?', [h('p', null, 'The last words you typed couldn’t be put on the page. They will be lost.')], 'Close anyway', { danger: true }))) return;
   if (t.info.dirty) {
     const r = await dialog(`Save changes to ${t.name}?`, [h('p', null, 'If you close without saving, your changes will be lost.')], 'Save', { alt: 'Close without saving' });
     if (!r) return;
@@ -120,7 +121,8 @@ const newDoc = async () => { const r = await dialog('New document', sizeFields()
 // ---- images
 const placeImage = async (f: Blob, at?: { page: number; p: [number, number] } | null) => {
   const t = app.cur;
-  if (!t) return;
+  if (!t || (at && behind())) return;
+  await organize(false);
   try {
     const on = t.info.pages[at?.page ?? t.page].id, im = await readImage(f);
     await busy();
@@ -129,7 +131,7 @@ const placeImage = async (f: Blob, at?: { page: number; p: [number, number] } | 
     const r = (rot * Math.PI) / 180, co = Math.round(Math.cos(r)), si = Math.round(Math.sin(r));
     const m: Mat = [W * co, W * si, -H * si, H * co, cx - (W * co - H * si) / 2, cy - (W * si + H * co) / 2];
     setTool('select');
-    await edit(() => api.addImage(t.info.id, page, im, m));
+    await edit(() => api.addImage(t.info.id, page, im, m), false, t);
   } catch (e) { toast((e as Error).message, 'error'); }
 };
 const loadFont = async () => {
@@ -151,8 +153,10 @@ for (const n of ['copy', 'cut']) document.addEventListener(n, () => { if (typing
 const copy = async () => { const t = app.cur; await busy(); if (!t?.sel.items.length) return false; clipText = (await api.copy(t.info.id, t.sel.page, t.sel.items)) || 'PDFed object'; try { await navigator.clipboard.writeText(clipText); stale = false; } catch { stale = true; /* internal clipboard still works */ } return true; };
 /** Comments can't be copied, so cutting leaves them where they are. */
 const cut = async () => { const t = app.cur; showSel(); if (t && (await copy())) void edit((d) => api.remove(d.info.id, t.sel.page, t.sel.items, [])); };
+/** The pages are shown side by side, so nobody could see where something would go. */
+const behind = () => { if (organizing()) toast('Choose Done to get back to the page first.'); return organizing(); };
 /** Onto the page in view, also when what was copied is still selected on another one. */
-const paste = () => { const t = app.cur; if (!t) return; const on = t.info.pages[t.page].id; if (app.tool !== 'select') setTool('select'); void edit((d) => { const p = pageNo(d, on); return api.paste(d.info.id, p < 0 ? d.page : p); }); };
+const paste = () => { const t = app.cur; if (!t || behind()) return; const on = t.info.pages[t.page].id; if (app.tool !== 'select') setTool('select'); void edit((d) => { const p = pageNo(d, on); return api.paste(d.info.id, p < 0 ? d.page : p); }); };
 /** Copies the text that is selected for reading. */
 const copyText = async () => {
   const v = await pickedWords();
@@ -168,11 +172,11 @@ const clip = async (away: boolean) => {
   try { await navigator.clipboard.writeText(v); stale = false; } catch { return toast(`Your browser didn’t allow that. Press ${C}${away ? 'X' : 'C'} instead.`, 'error'); }
   if (away && pickedText() === v) await insert('');
 };
-const erase = () => { if (text) { if (pickedText()) void insert(''); } else del(); };
+const erase = () => { if (organizing()) cmd('pageDelete'); else if (text) { if (pickedText()) void insert(''); } else del(); };
 /** What was pasted, by any means: a picture, one of our own objects, or words. */
 const put = (f: File | undefined, s: string) => {
   const t = app.cur;
-  if (!t) return;
+  if (!t || behind()) return;
   if (text) { if (s) void insert(s); else toast('There is no text to paste.'); }
   else if (stale) paste();
   else if (f) void placeImage(f);
@@ -208,7 +212,7 @@ const showAll = async () => { await endText(); void edit(async (d) => {
   return api.setHidden(d.info.id, page, off, false, off);
 }); };
 const allOff = () => { const t = app.cur, c = t && cached(t, t.sel.page); return !!t?.sel.items.length && !!c && t.sel.items.every((i) => c.items[i]?.off); };
-const selectAll = async () => { const t = app.cur; if (!t) return; if (app.tool === 'read') return pickAll(); await endText(); if (app.tool !== 'select') setTool('select'); const c = await settled(t, () => t.page); if (c) { t.sel = { page: t.page, items: c.items.flatMap((o, i) => (o.hidden ? [] : [i])), annots: c.annots.map((a) => a.id) }; emit('sel'); } };
+const selectAll = async () => { const t = app.cur; if (!t) return; if (organizing()) { t.psel = new Set(t.info.pages.keys()); emit('page'); return; } if (app.tool === 'read') return pickAll(); await endText(); if (app.tool !== 'select') setTool('select'); const c = await settled(t, () => t.page); if (c) { t.sel = { page: t.page, items: c.items.flatMap((o, i) => (o.hidden ? [] : [i])), annots: c.annots.map((a) => a.id) }; emit('sel'); } };
 const oneItem = (kind?: string) => { const t = app.cur; if (!t || t.sel.items.length !== 1 || t.sel.annots.length) return null; const o = cached(t, t.sel.page)?.items[t.sel.items[0]]; return o && (!kind || o.kind === kind) ? o : null; };
 /** The same once the page has been read again after an edit. */
 const ready = async (t: Tab, kind?: string) => (await getContent(t, t.sel.page)) && app.cur === t && oneItem(kind);
@@ -223,8 +227,9 @@ const onPages = (f: (d: Tab, p: number[]) => Promise<EditResult> | null, keep = 
 };
 /** The same for a command that also says which page to show next. */
 const goPages = (f: (d: Tab, p: number[]) => [number, Promise<EditResult>] | null, pick = true) => {
+  const t = app.cur;
   let n = 0;
-  void onPages((d, p) => { const x = f(d, p); n = x?.[0] ?? 0; return x && x[1]; }).then((r) => { if (r && app.cur) { if (pick) app.cur.psel = new Set([n]); goPage(n); emit('page'); } });
+  void onPages((d, p) => { const x = f(d, p); n = x?.[0] ?? 0; return x && x[1]; }).then((r) => { if (r && t && app.cur === t) { if (pick) t.psel = new Set([n]); goPage(n); emit('page'); } });
 };
 const insertFile = async () => {
   const t = app.cur;
@@ -239,12 +244,12 @@ const insertFile = async () => {
       if (r) { at += r.info.pages.length - t.info.pages.length; settle(t, r); }
     } catch (e) { toast(`${f.name}: ${(e as Error).message}`, 'error'); }
   }
-  if (at > first) { goPage(first); toast(`Added ${plural(at - first, 'page')}.`); }
+  if (at > first) { if (app.cur === t) goPage(first); toast(`Added ${plural(at - first, 'page')}.`); }
 };
 const exportPng = async () => {
   const t = app.cur!;
   await endText();
-  const i = pickedPages(t)[0], [w, q] = pageSize(t, i), s = Math.min(200 / 72, Math.sqrt(4e7 / (w * q)));
+  const i = pickedPages(t)[0], [w, q] = pageSize(t, i), s = Math.min(200 / 72, Math.sqrt((/^(iP|Mac)/.test(navigator.platform) && navigator.maxTouchPoints > 1 ? 1.6e7 : 4e7) / (w * q)));
   const b = await api.render(t.info.id, i, { scale: s, x: 0, y: 0, w: w * s, h: q * s }), c = h('canvas');
   (await import('./view')).paint(c, b);
   c.toBlob((x) => x && download(x, t.name.replace(/\.pdf$/i, '') + `-page-${i + 1}.png`), 'image/png');
@@ -259,9 +264,9 @@ const print = async () => {
   document.body.append(f);
 };
 const properties = async () => {
-  const m = await api.meta(id()), f = (n: string) => field(n, h('input', { name: n, value: m[n] }));
+  const t = app.cur!, m = await api.meta(t.info.id), f = (n: string) => field(n, h('input', { name: n, value: m[n] }));
   const r = await dialog('Document properties', [f('Title'), f('Author'), f('Subject'), f('Keywords')], 'Save');
-  if (r) void edit((d) => api.setMeta(d.info.id, { ...m, ...r.data }), true);
+  if (r) void edit((d) => api.setMeta(d.info.id, { ...m, ...r.data }), true, t);
 };
 const pageItems = (): MenuItem[] => { const n = app.cur ? pages().length : 0, off = !app.cur, w = n > 1 ? `${n} pages` : 'page'; return [
   { label: `Duplicate ${w}`, run: () => cmd('pageDuplicate'), off }, { label: `Rotate ${w} right`, run: () => cmd('pageRotR'), off }, { label: `Rotate ${w} left`, run: () => cmd('pageRotL'), off }, { label: 'Crop page…', run: () => cmd('pageCrop'), off }, { label: 'Reset crop', run: () => void onPages((d, p) => api.cropPages(d.info.id, p, null)), off }, '-',
@@ -273,13 +278,13 @@ register({
   front: () => arrange('front'), back: () => arrange('back'), forward: () => arrange('forward'), backward: () => arrange('backward'),
   delete: del, rotL: () => rot(-1), rotR: () => rot(1), addImage: async () => { if (!app.cur) return; for (const f of await pickFiles(IMG, true)) await placeImage(f); }, loadFont,
   undo: () => history('undo'), redo: () => history('redo'),
-  fillForm: () => { setTool('select'); void firstField(); },
-  clearForm: async () => { if (await dialog('Clear this form?', [h('p', null, 'Everything filled in so far goes back to how the form started out. You can undo this.')], 'Clear form')) void edit((d) => api.clearForm(d.info.id), true); },
-  flattenForm: async () => { await endText(); if (await dialog('Make the form permanent?', [h('p', null, 'What is filled in becomes part of the page, and the fields go away. Nobody can change it as a form any more. You can undo this until you close the file.')], 'Make permanent')) void edit((d) => api.flattenForm(d.info.id)); },
+  fillForm: async () => { await organize(false); setTool('select'); void firstField(); },
+  clearForm: async () => { const t = app.cur; if (await dialog('Clear this form?', [h('p', null, 'Everything filled in so far goes back to how the form started out. You can undo this.')], 'Clear form')) void edit((d) => api.clearForm(d.info.id), true, t); },
+  flattenForm: async () => { const t = app.cur; await endText(); if (await dialog('Make the form permanent?', [h('p', null, 'What is filled in becomes part of the page, and the fields go away. Nobody can change it as a form any more. You can undo this until you close the file.')], 'Make permanent')) void edit((d) => api.flattenForm(d.info.id), false, t); },
   copyText,
   hide: () => setShown(false), show: () => setShown(true), showAll,
   duplicate: () => { const t = app.cur; showSel(); if (t?.sel.items.length) void edit(async (d) => { await api.copy(d.info.id, t.sel.page, t.sel.items); return api.paste(d.info.id, t.sel.page); }); },
-  replaceImage: async () => { const t = app.cur; if (!t?.sel.items.length) return; const [f] = await pickFiles(IMG); if (f) try { const im = await readImage(f); void edit(async () => { const { page, items: [i] } = t.sel; return i === undefined ? null : api.addImage(t.info.id, page, im, [1, 0, 0, 1, 0, 0], i); }); } catch (e) { toast((e as Error).message, 'error'); } },
+  replaceImage: async () => { const t = app.cur; if (!t?.sel.items.length) return; const [f] = await pickFiles(IMG); if (f) try { const im = await readImage(f); void edit(async () => { const { page, items: [i] } = t.sel; return i === undefined ? null : api.addImage(t.info.id, page, im, [1, 0, 0, 1, 0, 0], i); }, false, t); } catch (e) { toast((e as Error).message, 'error'); } },
   resetCrop: () => void edit(async (d) => ((await ready(d)) ? api.cropItem(d.info.id, d.sel.page, d.sel.items[0], null) : null)),
   group: () => void edit(async (d) => (d.sel.items.length > 1 ? api.group(d.info.id, d.sel.page, d.sel.items) : null)),
   ungroup: () => void edit(async (d) => ((await ready(d, 'form')) ? api.ungroup(d.info.id, d.sel.page, d.sel.items[0]) : null)),
@@ -288,6 +293,7 @@ register({
   pageRotR: () => void onPages((d, p) => api.rotatePages(d.info.id, p, 90), true), pageRotL: () => void onPages((d, p) => api.rotatePages(d.info.id, p, -90), true),
   pageDuplicate: () => goPages((d, p) => [p[p.length - 1] + 1, api.duplicatePages(d.info.id, p)]),
   pageCrop: async () => {
+    await organize(false);
     await endText(); // storing open text changes its page, and that ends a crop
     const t = app.cur;
     if (!t) return;
@@ -301,9 +307,10 @@ register({
 });
 
 // ---- find and replace
-let findBar: { inp: HTMLInputElement; close: () => void; again: () => void; swap: () => void } | null = null;
+let findBar: { /** The file it searches. */ of: Tab; inp: HTMLInputElement; close: () => void; again: () => void; swap: () => void } | null = null;
 const find = (swap = false) => {
   if (!app.cur) return;
+  void organize(false);
   if (findBar) { if (swap) findBar.swap(); findBar.inp.select(); findBar.inp.focus(); return; }
   const count = h('span', { role: 'status' }, ''), inp = h('input', { type: 'search', placeholder: 'Find text', 'aria-label': 'Find text' }), to = h('input', { type: 'text', placeholder: 'Replace with', 'aria-label': 'Replace with' });
   let hits: { page: number; quads: number[][][] }[] = [], flat: [number, number][] = [], cur = -1, run = 0, asked = '', exact = false, whole = false, doing = false;
@@ -350,44 +357,62 @@ const find = (swap = false) => {
   const missedMsg = (n: number) => (n ? ` ${plural(n, 'match')} couldn’t be changed.` : '');
   const one = work(async () => {
     if (tm) start();
+    const was = app.cur;
     await endText(); await busy();
     // The first match shows up before all pages are searched.
     while (cur < 0) { const s = search; await s; if (s === search) break; }
     const t = app.cur, hit = flat[cur];
-    if (!t || !hit) return;
-    const { id: pid } = t.info.pages[hit[0]], q = query(), low = (s: string) => (q.exact ? s : s.toLowerCase());
+    if (!t || !hit || t !== was) return;
+    const { id: pid } = t.info.pages[hit[0]], q = query();
     // What is put in can hold the word itself, which shouldn't be replaced again.
-    const own = occurrences(low(to.value), low(q.text), whole).length;
+    const own = matches([...to.value], q).length;
     const after = { pid, n: hit[1] + own };
-    const r = await edit(() => api.replace(t.info.id, pid, q, to.value, hit[1])) as (EditResult & { missed: number }) | null;
+    const r = await edit(() => api.replace(t.info.id, pid, q, to.value, hit[1]), false, t) as (EditResult & { missed: number }) | null;
     if (!r || r.missed) { toast('This match couldn’t be changed.', 'error'); after.n = hit[1] + 1; }
     // Not left to the update that follows, as that waits while a button is held down.
     if (findBar?.inp === inp) { next = after; moving = true; start(true); }
   });
   const every = work(async () => {
     if (tm) start();
-    await endText();
     const t = app.cur, q = query(), put = to.value;
-    if (!t) return;
-    let done = 0, missed = 0;
+    await endText();
+    if (!t || app.cur !== t) return;
+    let done = 0, missed = 0, ok = false;
     await edit(async () => {
       const { id } = t.info, vi = await api.version(id);
       try {
-        for (const [i, p] of t.info.pages.entries()) {
+        for (const [i, p] of [...t.info.pages].entries()) {
           const r = await api.replace(id, p.id, q, put);
           done += r.done; missed += r.missed;
           if (i % 10 === 9) toast(`Replacing… page ${i + 1} of ${t.info.pages.length}`);
         }
+        ok = true;
       } finally { if (app.tabs.includes(t)) settle(t, await api.joinFrom(id, vi)); }
       return null;
-    });
-    toast(done || missed ? `Replaced ${plural(done, 'match')}.${missedMsg(missed)}` : 'No matches', missed ? 'error' : 'info');
+    }, false, t);
+    // Otherwise it says what went wrong already.
+    if (ok) toast(done || missed ? `Replaced ${plural(done, 'match')}.${missedMsg(missed)}` : 'No matches', missed ? 'error' : 'info');
   });
+  /** Marks every match in the file, also those that can't be seen, as whoever marks a word wants it gone. */
   const mark = work(async () => {
-    await endText(); await busy(); await all();
-    const t = app.cur, at = t ? hits.flatMap((x) => x.quads.filter((g) => g.length).map((geo) => ({ pid: t.info.pages[x.page].id, geo }))) : [];
-    if (!t || !at.length) { toast('No matches'); return; }
-    if (await edit(() => api.markAll(t.info.id, at, redactSpec()), true)) { setTool('redact'); toast(`Marked ${plural(at.length, 'match')}. Nothing is removed until you apply it.`); }
+    const t = app.cur, q = query();
+    await endText();
+    if (!t || app.cur !== t) return;
+    let n = 0, notes = 0, ok = false;
+    const bad: number[] = [];
+    await edit(async () => {
+      const at: { pid: number; geo: number[][] }[] = [], ps = [...t.info.pages];
+      for (const [i, p] of ps.entries()) {
+        try { const r = await api.findAll(t.info.id, p.id, q); at.push(...r.at.map((geo) => ({ pid: p.id, geo }))); notes += r.notes; } catch { bad.push(i + 1); }
+        if (i % 10 === 9) toast(`Searching… page ${i + 1} of ${ps.length}`);
+      }
+      n = at.length; ok = true;
+      return n ? api.markAll(t.info.id, at, redactSpec()) : null;
+    }, true, t);
+    if (!ok) return;
+    const also = `${notes ? ` ${plural(notes, 'comment')} also ${notes === 1 ? 'has' : 'have'} it and ${notes === 1 ? 'isn’t' : 'aren’t'} marked.` : ''}${bad.length ? ` Page ${bad.join(', ')} couldn’t be searched.` : ''}`;
+    if (n && app.cur === t) setTool('redact');
+    toast((n ? `Marked ${plural(n, 'match')}. Nothing is removed until you apply it.` : 'No matches to mark.') + also, also ? 'error' : 'info');
   });
   const keys = (go: (e: KeyboardEvent) => void) => (e: KeyboardEvent) => { if (!e.ctrlKey && !e.metaKey) e.stopPropagation(); if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); go(e); } else if (e.key === 'Escape') close(); };
   inp.addEventListener('keydown', keys((e) => jump(e.shiftKey ? -1 : 1)));
@@ -396,12 +421,12 @@ const find = (swap = false) => {
   const more = h('div', { class: 'more' }, to, h('button', { type: 'button', class: 'b', onclick: one }, 'Replace'), h('button', { type: 'button', class: 'b', onclick: every }, 'Replace all'), btn('redact', 'Mark all matches for redaction', mark));
   const open = btn('down', 'Show replace options', () => show(!!more.hidden), { 'aria-expanded': 'false' });
   const show = (v: boolean) => { more.hidden = !v; open.setAttribute('aria-expanded', String(v)); open.classList.toggle('up', v); };
-  const el = h('div', { class: 'bar find', role: 'search' }, h('div', null, open, inp, flip('Aa', 'Match capitals', (v) => { exact = v; }), flip('W', 'Whole words only', (v) => { whole = v; }), count, btn('up', 'Previous match', () => jump(-1)), btn('down', 'Next match', () => jump(1)), btn('close', 'Close find', close)), more);
+  const of = app.cur, el = h('div', { class: 'bar find', role: 'search' }, h('div', null, open, inp, flip('Aa', 'Match capitals', (v) => { exact = v; }), flip('W', 'Whole words only', (v) => { whole = v; }), count, btn('up', 'Previous match', () => jump(-1)), btn('down', 'Next match', () => jump(1)), btn('close', 'Close find', close)), more);
   show(swap);
-  findBar = { inp, close, again: () => start(true), swap: () => show(true) };
+  findBar = { of, inp, close, again: () => start(true), swap: () => show(true) };
   $('#float').append(el); inp.focus();
 };
-on(['tabs'], () => findBar?.close());
+on(['tabs'], () => { if (findBar && findBar.of !== app.cur) findBar.close(); });
 on(['doc'], () => findBar?.again());
 
 // ---- menus
@@ -410,7 +435,7 @@ const objectMenu = (): MenuItem[] => { const t = app.cur, off = !t?.sel.items.le
   { label: 'Bring to front', key: `${S}${C}]`, run: () => arrange('front'), off }, { label: 'Bring forward', key: `${C}]`, run: () => arrange('forward'), off }, { label: 'Send backward', key: `${C}[`, run: () => arrange('backward'), off }, { label: 'Send to back', key: `${S}${C}[`, run: () => arrange('back'), off }, '-',
   { label: 'Rotate right 90°', run: () => rot(1), off: any }, { label: 'Rotate left 90°', run: () => rot(-1), off: any }, '-',
   allOff() ? { label: 'Show', run: () => setShown(true) } : { label: 'Hide', key: `${C}3`, run: () => setShown(false), off }, { label: 'Show all on this page', key: `${C}${A}3`, run: showAll, off: !t }, '-',
-  { label: 'Cut', key: `${C}X`, run: () => clip(true), off: off && !text }, { label: 'Copy', key: `${C}C`, run: () => clip(false), off: off && !text && !picked }, { label: 'Paste', key: `${C}V`, run: pasteAny, off: !t }, { label: 'Duplicate', key: `${C}D`, run: () => cmd('duplicate'), off }, { label: 'Delete', key: 'Del', run: erase, off: any && !text }]; };
+  { label: 'Cut', key: `${C}X`, run: () => clip(true), off: off && !text }, { label: 'Copy', key: `${C}C`, run: () => clip(false), off: off && !text && !picked }, { label: 'Paste', key: `${C}V`, run: pasteAny, off: !t }, { label: 'Duplicate', key: `${C}D`, run: () => cmd('duplicate'), off }, { label: 'Delete', key: 'Del', run: erase, off: any && !text && !organizing() }]; };
 const textMenu = (): MenuItem[] => [{ label: 'Copy', key: `${C}C`, run: copyText, off: !picked }, '-', { label: 'Highlight', run: () => markPicked('highlight'), off: !picked }, { label: 'Underline', run: () => markPicked('underline'), off: !picked }, { label: 'Strike out', run: () => markPicked('strike'), off: !picked }, '-', { label: 'Select all text', key: `${C}A`, run: pickAll }];
 const keysDialog = () => dialog('Keyboard shortcuts', [h('div', { class: 'keys' }, ...([['Select', 'V'], ['Text', 'T'], ['Select text to copy', 'X'], ['Hand (or hold Space)', 'H'], ['Rectangle', 'R'], ['Ellipse', 'O'], ['Line', 'L'], ['Arrow', 'A'], ['Pen', 'P'], ['Highlight', 'K'], ['Underline', 'U'], ['Strikethrough', 'S'], ['Sticky note', 'N'], ['Text box comment', 'B'], ['Callout', 'Q'], ['Stamp', 'D'], ['Signature', 'G'], ['Mark for redaction', 'M'], ['Add image', 'I'], ['Crop', 'C'], ['Undo', `${C}Z`], ['Redo', `${C}${S}Z`], ['Save', `${C}S`], ['Find', `${C}F`], ['Bring forward', `${C}]`], ['Send backward', `${C}[`], ['Group', `${C}G`], ['Split group', `${C}${S}G`], ['Hide', `${C}3`], ['Show all on this page', `${C}${A}3`], ['Nudge', 'Arrow keys'], ['Nudge 10 points', 'Shift+arrows'], ['Duplicate while moving', 'Alt+drag'], ['Move in a straight line', 'Shift+drag'], ['Turn off snapping', `${C}drag`], ['Zoom', `${C}scroll`]] as const).map(([a, b]) => h('div', null, a, h('kbd', null, b))))], 'Close', { wide: true, only: true });
 /** The less common fonts are only fetched when they are used, which takes a connection. */
@@ -448,7 +473,7 @@ const drawActions = () => {
   redraw(bar,
     named('new', 'New', '', newDoc), named('open', 'Open', `${C}O`, open), named('save', 'Save', `${C}S`, () => save(), off), named('print', 'Print', `${C}P`, print, off), h('hr'),
     btn('rotl', `Undo (${C}Z)`, () => history('undo'), { disabled: !t?.info.canUndo && !text }), btn('rotr', `Redo (${C}${S}Z)`, () => history('redo'), { disabled: !t?.info.canRedo && !text }), h('hr'),
-    btn('cut', `Cut (${C}X)`, () => clip(true), none), btn('copy', `Copy (${C}C)`, () => clip(false), some), btn('paste', `Paste (${C}V)`, pasteAny, off), btn('trash', 'Delete (Del)', erase, { disabled: !text && !sel() }), h('hr'),
+    btn('cut', `Cut (${C}X)`, () => clip(true), none), btn('copy', `Copy (${C}C)`, () => clip(false), some), btn('paste', `Paste (${C}V)`, pasteAny, off), btn('trash', 'Delete (Del)', erase, { disabled: !text && !sel() && !organizing() }), h('hr'),
     btn('zoomout', `Zoom out (${C}−)`, () => setZoom(app.cur!.zoom / 1.25), off),
     h('button', { type: 'button', class: 'tx pc', title: 'Zoom level', 'aria-label': 'Zoom level', 'aria-haspopup': 'menu', disabled: !t, onclick: (e: MouseEvent) => { const r = (e.currentTarget as Element).getBoundingClientRect(); showMenu(zoomItems(), r.left, r.bottom + 2); } }, t ? `${Math.round(t.zoom * 100)}%` : '100%'),
     btn('zoomin', `Zoom in (${C}+)`, () => setZoom(app.cur!.zoom * 1.25), off), btn('fitw', `Fit width (${C}2)`, () => fit('width'), off), btn('fitp', `Fit page (${C}0)`, () => fit('page'), off), h('hr'),
@@ -464,7 +489,7 @@ const drawChrome = () => {
   $('#tabs').replaceChildren(...app.tabs.map((x) => h('div', { class: `tab${x === t ? ' on' : ''}` }, h('button', { type: 'button', role: 'tab', 'aria-selected': String(x === t), title: x.name, onclick: async () => { if (x !== app.cur) { await endText(); show(x); } } }, (x.info.dirty ? '• ' : '') + x.name), btn('close', `Close ${x.name}`, () => closeTab(x)))));
 };
 on(['doc', 'tabs'], drawChrome);
-on(['text', 'sel', 'zoom'], drawActions);
+on(['text', 'sel', 'zoom', 'page'], drawActions);
 const drawStatus = () => {
   const t = app.cur, st = $('#status');
   if (st.contains(document.activeElement) && document.activeElement?.tagName === 'INPUT' && (document.activeElement as HTMLInputElement).type === 'range') { const z = st.querySelector('.z') as HTMLInputElement | null; if (z && t) z.value = Math.round(t.zoom * 100) + '%'; return; }
@@ -570,7 +595,7 @@ window.addEventListener('drop', async (e) => {
   }
 });
 $('#scroll').addEventListener('contextmenu', (e) => { if (!app.cur || text) return; e.preventDefault(); if (app.tool === 'read') { showMenu(textMenu(), e.clientX, e.clientY); return; } void selectAt(e).then(() => setTimeout(() => cmd('context', e))); });
-window.addEventListener('beforeunload', (e) => { if (app.tabs.some((t) => t.info.dirty) || text || boxOpen()) e.preventDefault(); });
+window.addEventListener('beforeunload', (e) => { if (app.tabs.some((t) => t.info.dirty) || text || boxOpen() || typing()) { e.preventDefault(); e.returnValue = true; } });
 (window as unknown as { launchQueue?: { setConsumer: (f: (p: { files: FileSystemFileHandle[] }) => void) => void } }).launchQueue?.setConsumer(async (p) => { for (const f of p.files) await openFile(await f.getFile(), f); });
 
 startFiles(async (info, name) => addTab(newTab(info, name)));

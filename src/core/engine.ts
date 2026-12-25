@@ -12,10 +12,11 @@ import { familyOf } from './families';
 import { faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
 import { turn, apply, bboxOf, fromView, graphemes, IDENT, intersect, inv, mul, quads, toView, union, type Box, type Mat } from './geom';
 import { addLayer, dropObjects, dropWording, fieldLooks, hider, importPages, isHider, layerOf, layers, newPage, pageRefs, rotationOf, setLayers, setPages, switchedOff, trimPages, type LayerInfo } from './pages';
-import { occurrences, placed, wording, type Pos, type ReadBlock, type ReadPage } from './read';
+import { matches, placed, wording, type Pos, type Query, type ReadBlock, type ReadPage } from './read';
+export type { Query } from './read';
 import { better, bilevel, measure, type Shown, type Smaller } from './shrink';
 import { annotsUnder, areaOf, carryOut, dropFields, grown, inlineDict, leftUnder, plan, rowsUnder, trimmed, type Area, type Picture } from './redact';
-import { addStyle, facesFor, fallbackFace, layout, loosen, makeChar, plain, setText, standIns, writeBlock, type Align, type Block, type Ch, type Style } from './text';
+import { addStyle, facesFor, fallbackFace, layout, loosen, lost, makeChar, plain, setText, standIns, writeBlock, type Align, type Block, type Ch, type Style } from './text';
 
 export type { Align, Field, Pos, ReadBlock, ReadPage };
 export type PageInfo = { id: number; rev: number; box: Box; rot: number };
@@ -34,7 +35,7 @@ export type ItemInfo = {
 export type PageContent = { rev: number; items: ItemInfo[]; annots: AnnotInfo[]; fonts: { res: string; name: string }[]; error?: string };
 export type Bitmap = { data: Uint8ClampedArray; w: number; h: number };
 export type Region = { scale: number; x: number; y: number; w: number; h: number };
-export type EditResult = { info: DocInfo; sel?: { page: number; items: number[] }; annot?: number };
+export type EditResult = { info: DocInfo; sel?: { page: number; items: number[] }; annot?: number; /** Letters that no font here has. The page shows question marks for them. */ lost?: string };
 export type TextState = { chars: string[]; cs: number[]; lines: LineInfo[]; m: Mat; styles: TextStyle[]; pending: TextStyle | null; align: Align; leading: number; width: number; box: Box; subs: number; /** How many characters were inserted. */ added?: number; img?: Bitmap; region?: Region };
 export type TextOp =
   | { t: 'ins'; at: number; del: number; text: string }
@@ -74,7 +75,6 @@ const addPicture = (doc: Doc, im: ImageData2, OC?: Obj): Ref => {
 };
 export type AlignTo = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom' | 'across' | 'down';
 /** What to look for: with the same capitals, or only as a whole word. */
-export type Query = { text: string; exact?: boolean; whole?: boolean };
 type Change = (pe: PageEdit, q: Parsed) => { data: Uint8Array; sel: number[]; said?: Set<number>; left?: Set<number> };
 type Session = { ds: DocState; page: number; ref: Ref; item: Item | null; b: Block; limit: number; pending: number | null; dirty: boolean; hist: Snap[]; hi: number; mini: DocState; scale: number };
 type Snap = { chars: Ch[]; m: Mat; width: number; align: Align; leading: number; leads: Block['leads']; limit: number };
@@ -319,7 +319,9 @@ export class Engine {
     s.doc.commit({ touched });
     if (s.savedVi >= s.doc.vi) s.savedVi = -1;
     this.refresh(s, touched);
-    return { info: this.info(s) };
+    const miss = [...lost].slice(0, 12).join(' ');
+    lost.clear();
+    return miss ? { info: this.info(s), lost: miss } : { info: this.info(s) };
   }
   undo(id: number): EditResult { return this.step(id, 'undo'); }
   redo(id: number): EditResult { return this.step(id, 'redo'); }
@@ -506,7 +508,7 @@ export class Engine {
 
   // ---- text editing session
   private async need(keys: string[]) {
-    for (const k of new Set(keys)) if (!this.faces.has(k)) this.faces.set(k, new TTF(await this.fetchFace(k)));
+    await Promise.all([...new Set(keys)].filter((k) => !this.faces.has(k)).map(async (k) => { this.faces.set(k, new TTF(await this.fetchFace(k))); }));
   }
   addUserFont(bytes: Uint8Array): { key: string; label: string } {
     const t = new TTF(bytes), label = t.family + (t.bold ? ' Bold' : '') + (t.italic ? ' Italic' : '');
@@ -639,7 +641,7 @@ export class Engine {
       const near = b.chars[at - 1]?.u !== '\n' ? b.chars[at - 1] ?? b.chars[at] : b.chars[at] ?? b.chars[at - 1];
       const si = x.pending ?? (del ? b.chars[at].s : near?.s ?? 0), pi = near?.pi ?? { a: 0, b: 0 }, { dv, first } = b.chars[at] ?? {};
       const seg = graphemes(text);
-      const ins = seg.flatMap((u) => ([...u].length > 1 && !b.styles[si].font?.encode(u) ? [...u] : [u])).map((u) => { const c = makeChar(b, u, si, faces, pi); if (c.sub) subs++; delete c.sub; return c as Ch; });
+      const ins = seg.flatMap((u) => ([...u].length > 1 && !b.styles[si].font?.encode(u) ? [...u] : [u])).map((u) => { const c = makeChar(b, u, si, faces, pi); if (c.sub) subs++; if (c.none) lost.add(u); delete c.sub; delete c.none; return c as Ch; });
       b.chars.splice(at, del, ...ins);
       added = ins.length;
       if (dv !== undefined && b.chars[at]) Object.assign(b.chars[at], { dv, first });
@@ -662,7 +664,7 @@ export class Engine {
         const s0 = b.styles[b.chars[0].s].size;
         for (let i = op.a; i < op.b; i++) {
           const c = b.chars[i], from = b.styles[c.s], s = conv(c.s), to = b.styles[s];
-          if (c.u !== '\n' && (to.res !== from.res || to.face !== from.face)) { const n = makeChar(b, c.u, s, faces, c.pi); if (n.sub) subs++; c.code = n.code; c.len = n.len; c.s = n.s; c.gw = n.gw; c.ex *= c.u === ' ' ? (to.size * to.hs) / (from.size * from.hs) : 0; }
+          if (c.u !== '\n' && (to.res !== from.res || to.face !== from.face)) { const n = makeChar(b, c.u, s, faces, c.pi); if (n.sub) subs++; if (n.none) lost.add(c.u); c.code = n.code; c.len = n.len; c.s = n.s; c.gw = n.gw; c.ex *= c.u === ' ' ? (to.size * to.hs) / (from.size * from.hs) : 0; }
           else { c.ex *= (to.size * to.hs) / (from.size * from.hs); c.s = s; }
         }
         if (patch.size && op.a === 0 && op.b >= b.chars.length) { const k = patch.size / s0; b.leading *= k; b.leads = b.leads?.map((v) => v && v * k); for (const c of b.chars) if (c.dv) c.dv *= k; }
@@ -745,11 +747,16 @@ export class Engine {
   async formatBlocks(id: number, page: number, items: number[], ops: TextOp[]): Promise<EditResult> {
     const { doc } = this.ds(id), from = doc.vi;
     let r: EditResult = { info: this.info(id) }, sel = items.slice();
-    for (let i = 0; i < sel.length; i++) {
+    try { for (let i = 0; i < sel.length; i++) {
       await this.textBegin(id, page, sel[i], 0.01);
       for (const o of ops) await this.textOp(o.t === 'fmt' ? { ...o, a: 0, b: this.session!.b.chars.length } : o);
       const before = this.parse(this.ds(id), page).items.length, x = this.textCommit();
       if (x) { r = x; const d = this.parse(this.ds(id), page).items.length - before; if (d) { const was = sel[i]; sel = sel.map((v) => (v > was ? v + d : v)); } sel[i] = x.sel?.items[0] ?? sel[i]; }
+    } } catch (e) {
+      // All of them or none.
+      this.textCancel();
+      while (doc.vi > from) this.undo(id);
+      throw e;
     }
     this.join(doc, from);
     return { ...r, info: this.info(id), sel: { page, items: sel } };
@@ -866,7 +873,7 @@ export class Engine {
   private marksOn(s: DocState, r: Ref): number {
     const rev = s.rev.get(r.num) ?? 0, hit = s.marks.get(r.num);
     if (hit?.rev === rev) return hit.n;
-    const n = s.doc.arr(s.doc.dict(r)!.get('Annots')).filter((a) => s.doc.name(s.doc.dict(a)?.get('Subtype')) === 'Redact').length;
+    const n = listAnnots(s.doc, s.doc.dict(r)!).filter((a) => a.type === 'Redact').length;
     s.marks.set(r.num, { rev, n });
     return n;
   }
@@ -1075,7 +1082,7 @@ export class Engine {
             }
             const { b, x0, x1, y0, y1, base } = z, m = o.margin;
             b.m = o.kind === 'Watermark' ? at((x0 + x1) / 2, (y0 + y1) / 2, W / 2, H / 2) : at(o.x === 0 ? x0 : o.x === 2 ? x1 : (x0 + x1) / 2, o.kind === 'Header' ? y1 : base, o.x === 0 ? Math.max(m, 0) : o.x === 2 ? W - m : W / 2, o.kind === 'Header' ? m : H - m);
-            b.styles[0].state = gs + b.styles[0].state;
+            for (const st of b.styles) st.state = gs + st.state;
             ops = writeBlock(b, (st, g) => pe.font(st, faces, g));
           }
           if (!ops) continue;
@@ -1146,8 +1153,8 @@ export class Engine {
 
   // ---- reading
   /** All text in paint order, with what is inside groups where the group is. */
-  private readBlocks(s: DocState, q: Parsed, seen = new Map<Stream, ReadBlock[]>(), left = { n: 20000 }, depth = 0): ReadBlock[] {
-    const away = this.away(s, q), xo = s.doc.dict(q.res?.get('XObject'));
+  private readBlocks(s: DocState, q: Parsed, seen = new Map<Stream, ReadBlock[]>(), left: { n: number; all?: boolean } = { n: 20000 }, depth = 0): ReadBlock[] {
+    const away = left.all ? () => false : this.away(s, q), xo = s.doc.dict(q.res?.get('XObject'));
     return q.items.flatMap((it) => {
       const o = q.c.objs[it.objs[0]];
       if (away(o)) return [];
@@ -1195,23 +1202,15 @@ export class Engine {
   }
 
   // ---- search, metadata and saving
-  /** Where a query is in each text object of a page: from which character to which, and how much of those two isn't part of it. */
-  private hits(s: DocState, q: Parsed, { text: want, exact, whole }: Query): { item: number; /** Text inside a group can be found, but not edited there. */ inner: boolean; b: Parameters<typeof quads>[0]; at: { a: number; b: number; pre: string; post: string }[] }[] {
-    const low = (t: string) => (exact ? t : t.toLowerCase()), needle = low(want), away = this.away(s, q);
-    return !needle ? [] : q.items.flatMap((it, item) => {
+  /** Where a query is in each text object of a page. `all` also looks in what can't be seen. */
+  private hits(s: DocState, q: Parsed, query: Query, all = false): { item: number; /** Text inside a group can be found, but not edited there. */ inner: boolean; b: Parameters<typeof quads>[0]; at: ReturnType<typeof matches> }[] {
+    const away = all ? () => false : this.away(s, q);
+    return q.items.flatMap((it, item) => {
       const b = it.block;
       if (away(q.c.objs[it.objs[0]])) return [];
-      return (b ? [{ b: b as Parameters<typeof quads>[0], us: b.chars.map((c) => c.u) }] : q.c.objs[it.objs[0]].type === 'form' ? this.readBlocks(s, { ...q, items: [it] }).map((x) => ({ b: x, us: x.chars })) : []).flatMap(({ b, us }) => {
-      if (!us.length) return [];
-      let text = '';
-      const at: number[] = [], start: number[] = [], out: { a: number; b: number; pre: string; post: string }[] = [];
-      us.forEach((c, i) => { const u = low(c === '\n' ? ' ' : c); start.push(text.length); for (let k = 0; k < u.length; k++) at.push(i); text += u; });
-      for (const i of occurrences(text, needle, whole)) {
-        // One glyph can stand for several letters, such as fi.
-        const e = i + needle.length, a = at[i], z = at[e - 1];
-        out.push({ a, b: z + 1, pre: us[a].slice(0, i - start[a]), post: us[z].slice(e - start[z]) });
-      }
-      return out.length ? [{ item, inner: !it.block, b, at: out }] : [];
+      return (b ? [{ b: b as Parameters<typeof quads>[0], us: b.chars.map((c) => c.u) }] : q.c.objs[it.objs[0]].type === 'form' ? this.readBlocks(s, { ...q, items: [it] }, undefined, { n: 20000, all }).map((x) => ({ b: x, us: x.chars })) : []).flatMap(({ b, us }) => {
+        const at = matches(us, query);
+        return at.length ? [{ item, inner: !it.block, b, at }] : [];
       });
     });
   }
@@ -1219,6 +1218,15 @@ export class Engine {
   find(id: number, page: number, query: Query): number[][][] {
     const s = this.ds(id), q = this.parse(s, page);
     return this.hits(s, q, query).flatMap((h) => h.at.map((m) => quads(h.b, m.a, m.b)));
+  }
+  /** Every place on a page that has the words, also in form fields and what is hidden, and how many comments have them. */
+  findAll(id: number, pid: number, query: Query): { at: number[][][]; notes: number } {
+    const s = this.ds(id), i = this.indexOf(id, pid), d = s.doc.dict(s.pages[i])!, has = (...l: string[]) => l.some((x) => matches([...x], query).length > 0);
+    const boxed = ([a, b, c, e]: Box) => [[a, e, c, e, a, b, c, b]];
+    return {
+      at: [...this.hits(s, this.parse(s, i), query, true).flatMap((h) => h.at.map((m) => quads(h.b, m.a, m.b))), ...listFields(s.doc, d).filter((f) => has(f.value, ...f.values, ...f.opts.filter((o) => f.value === o.v || f.values.includes(o.v)).map((o) => o.l))).map((f) => boxed(f.box))],
+      notes: listAnnots(s.doc, d).filter((a) => a.type !== 'Redact' && has(a.text)).length,
+    };
   }
   /** Replaces the matches on a page, or only the one with the number `nth`. `missed` are those that couldn't be. */
   async replace(id: number, pid: number, query: Query, to: string, nth = -1): Promise<EditResult & { done: number; missed: number }> {
@@ -1309,18 +1317,18 @@ export class Engine {
     if (!x || x.s !== this.ds(id) || x.vi !== x.s.doc.vi) throw new Error('The document changed meanwhile. Please start again.');
     return { was: this.save(id).length, bytes: this.save(id, undefined, x.rep) };
   }
-  /** A picture without its masks, as it looks at `w` by `h` pixels. */
-  private pixels(doc: Doc, f: Stream, w: number, h: number, use: (data: Uint8ClampedArray, at: number) => void) {
+  /** A picture without its masks, or with the soft one, as it looks at `w` by `h` pixels. */
+  private pixels(doc: Doc, f: Stream, w: number, h: number, use: (data: Uint8ClampedArray, at: number) => void, soft = false) {
     const m = new DocState(0, new Doc(blank())), d: Dict = new Map(f.dict);
     try {
       const pe = new PageEdit(m.doc, m.pages[0], new Map());
-      for (const x of ['OC', 'Interpolate', 'Metadata', 'Alternates', 'OPI', 'StructParent', 'SMask', 'Mask']) d.delete(x);
+      for (const x of ['OC', 'Interpolate', 'Metadata', 'Alternates', 'OPI', 'StructParent', 'SMask', 'Mask']) if (x !== 'SMask' || !soft) d.delete(x);
       const name = pe.add('XObject', 'I', m.doc.add(importer(doc, m.doc)(new Stream(d, f.raw))));
       pe.page.set('MediaBox', [0, 0, w, h]);
       pe.setData(latin1(`q ${w} 0 0 ${h} 0 0 cm\n/${name} Do\nQ\n`));
       m.doc.commit();
       const band = Math.max(1, Math.floor(8e6 / w));
-      for (let y = 0; y < h; y += band) use(this.draw(m, 0, { scale: 1, x: 0, y, w, h: Math.min(band, h - y) }, { annots: false }).data, y * w);
+      for (let y = 0; y < h; y += band) use(this.draw(m, 0, { scale: 1, x: 0, y, w, h: Math.min(band, h - y) }, { annots: false, clear: soft }).data, y * w);
     } finally { this.dispose(m); }
   }
   /** How many bytes it takes in a file. What was added here isn't compressed yet. */
@@ -1330,13 +1338,32 @@ export class Engine {
     if (w * h > MAXPIX) return null;
     const rgb = new Uint8Array(w * h * 3);
     let gray = true, blank = true;
-    this.pixels(doc, f, w, h, (data, at) => {
-      for (let i = 0, p = at * 3; i < data.length; i += 4, p += 3) {
-        rgb[p] = data[i]; rgb[p + 1] = data[i + 1]; rgb[p + 2] = data[i + 2];
-        if (data[i] !== data[i + 1] || data[i] !== data[i + 2]) gray = false;
-        if (data[i] !== 255 || data[i + 1] !== 255 || data[i + 2] !== 255) blank = false;
+    const sm = doc.get(f.dict.get('SMask')), W = doc.num(f.dict.get('Width')), H = doc.num(f.dict.get('Height'));
+    if (sm instanceof Stream && !sm.dict.has('Matte') && W * H <= MAXPIX && w <= W && h <= H) {
+      // What is under the see-through parts, often black, must not run into the edges of the others, so pixels count for as much as can be seen of them.
+      const a = new Uint8Array(W * H), sum = new Float32Array(w * h * 4);
+      this.pixels(doc, f, W, H, (data, at) => { for (let i = 3, p = at; i < data.length; i += 4, p++) a[p] = data[i]; }, true);
+      this.pixels(doc, f, W, H, (data, at) => {
+        for (let i = 0, p = at; i < data.length; i += 4, p++) if (a[p]) {
+          const q = (Math.floor((Math.floor(p / W) * h) / H) * w + Math.floor(((p % W) * w) / W)) * 4;
+          for (let k = 0; k < 3; k++) sum[q + k] += data[i + k] * a[p];
+          sum[q + 3] += a[p];
+        }
+      });
+      // Next to them their color goes on.
+      for (let y = 0; y < h; y++) {
+        let from = -1;
+        const put = (x: number, z: number) => { for (let k = 0; k < 3; k++) rgb[(y * w + x) * 3 + k] = Math.round(sum[(y * w + z) * 4 + k] / sum[(y * w + z) * 4 + 3]); };
+        for (let x = 0; x < w; x++) {
+          if (sum[(y * w + x) * 4 + 3]) { if (from < 0) for (let z = 0; z < x; z++) put(z, x); from = x; }
+          if (from >= 0) put(x, from);
+        }
       }
-    });
+    } else this.pixels(doc, f, w, h, (data, at) => { for (let i = 0, p = at * 3; i < data.length; i += 4, p += 3) { rgb[p] = data[i]; rgb[p + 1] = data[i + 1]; rgb[p + 2] = data[i + 2]; } });
+    for (let p = 0; p < rgb.length && (gray || blank); p += 3) {
+      if (rgb[p] !== rgb[p + 1] || rgb[p] !== rgb[p + 2]) gray = false;
+      if (rgb[p] !== 255 || rgb[p + 1] !== 255 || rgb[p + 2] !== 255) blank = false;
+    }
     // All white is also what a picture that can't be read looks like.
     if (blank) return null;
     const d: Dict = new Map(f.dict);
@@ -1369,18 +1396,25 @@ export class Engine {
       return doc.save(new Set(refs.map((r) => r.num)), { get: (n) => rep.get(n) ?? t?.at(n) });
     } finally { if (only) doc.rollback(); }
   }
-  /** A copy to recover unsaved work from, with the text still being typed, or null if there is none. Changes nothing. */
-  draft(id: number): Uint8Array | null {
-    const s = this.ds(id), x = this.session, w = x?.ds === s ? this.textWriter(x) : null;
-    if (!w) return s.doc.vi === s.savedVi ? null : this.save(id);
-    const fonts = [...s.embeds], ref = s.pages[w.page], q = this.parse(s, w.page);
+  /** A copy to recover unsaved work from, with the text or comment still being typed, or null if there is none. Changes nothing. */
+  async draft(id: number, box?: { pid: number; id: number | null; spec: AnnotSpec }): Promise<Uint8Array | null> {
+    const s = this.ds(id), x = this.session, w = x?.ds === s ? this.textWriter(x) : null, on = box && s.pages.find((r) => r.num === box.pid), plain = () => (s.doc.vi === s.savedVi ? null : this.save(id));
+    if (!w && !on) return plain();
+    const fonts = [...s.embeds];
     try {
+      if (on) await this.need(facesFor(box!.spec.text ?? '', freeFace(box!.spec.free!)));
       for (const [k, e] of fonts) if (!s.doc.has(e.font.num)) s.embeds.delete(k);
-      const pe = new PageEdit(s.doc, ref, s.embeds), o = w.f(pe, q);
-      pe.setData(o.data);
-      if (o.said) dropWording(s.doc, ref, o.said, o.left!);
+      if (w) {
+        const ref = s.pages[w.page], q = this.parse(s, w.page), pe = new PageEdit(s.doc, ref, s.embeds), o = w.f(pe, q);
+        pe.setData(o.data);
+        if (o.said) dropWording(s.doc, ref, o.said, o.left!);
+      }
+      if (on) {
+        const pe = new PageEdit(s.doc, on, s.embeds), was = listAnnots(s.doc, pe.page).find((a) => a.id === box!.id);
+        if (was) updateAnnot(s.doc, was, { text: box!.spec.text }, this.kit(s)); else addAnnot(s.doc, pe.page, on, box!.spec, this.kit(s));
+      }
       return this.save(id);
-    } catch { s.doc.rollback(); return this.save(id); // better without that text than not at all
+    } catch { s.doc.rollback(); return plain(); // better without that text than not at all
     } finally { s.doc.rollback(); s.embeds.clear(); for (const [k, v] of fonts) s.embeds.set(k, v); }
   }
   version(id: number) { return this.ds(id).doc.vi; }

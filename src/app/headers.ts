@@ -4,7 +4,7 @@ import type { ImageData2, StampSpec } from '../core/engine';
 import type { RGB } from '../core/content';
 import { app, busy, edit, pageNo, store, type Tab } from './app';
 import { register } from './commands';
-import { dialog, field, h, pickFiles, toast } from './dom';
+import { dateText, dialog, field, h, pickFiles, toast } from './dom';
 import { readImage } from './images';
 import { pageField } from './ranges';
 import { api } from './rpc';
@@ -12,7 +12,7 @@ import { endText } from './view';
 
 const rgb = (s: string): RGB => [1, 3, 5].map((i) => parseInt(s.slice(i, i + 2), 16) / 255) as RGB;
 const fontField = (is = 'arimo') => field('Font', h('select', { name: 'font' }, ...[...new Set(FAMILY_LIST.map((f) => f.group))].map((g) => h('optgroup', { label: g }, ...FAMILY_LIST.filter((f) => f.group === g).map((f) => h('option', { value: f.key, selected: f.key === is }, f.label))))));
-const num = (label: string, name: string, value: string, min: string, max: string, p: Record<string, unknown> = {}) => field(label, h('input', { name, type: 'number', value, min, max, required: true, ...p }));
+const num = (label: string, name: string, value: string, min: string, max: string, p: Record<string, unknown> = {}) => field(label, h('input', { name, type: 'number', value, min, max, required: true, ...(/^[zmwa]$/.test(name) ? { step: 'any' } : {}), ...p }));
 const colorField = (is: string) => field('Color', h('input', { name: 'color', type: 'color', value: is }));
 const pair = (...k: HTMLElement[]) => h('div', { class: 'pair' }, ...k);
 const POS = ['Bottom center', 'Bottom right', 'Bottom left', 'Top center', 'Top right', 'Top left'];
@@ -24,7 +24,6 @@ const put = (t: Tab, pages: number[], specs: StampSpec[], first = 1, run = false
   const ids = pages.map((i) => t.info.pages[i].id);
   return edit((d) => api.stamp(d.info.id, ids.map((x) => pageNo(d, x)).filter((i) => i >= 0), specs, first, run));
 };
-const today = () => new Date().toLocaleDateString();
 const base = (t: Tab) => t.name.replace(/\.pdf$/i, '');
 
 const numbers = async () => {
@@ -44,7 +43,7 @@ const headers = async () => {
   for (const i of ins) i.addEventListener('focus', () => { last = i; });
   const token = (label: string, s: string) => h('button', { type: 'button', class: 'b', onclick: () => { last.setRangeText(s, last.selectionStart ?? last.value.length, last.selectionEnd ?? last.value.length, 'end'); last.focus(); } }, label);
   const r = await dialog('Header and footer', [h('h4', null, 'Header'), h('div', { class: 'three' }, ...ins.slice(0, 3)), h('h4', null, 'Footer'), h('div', { class: 'three' }, ...ins.slice(3)),
-    h('div', { class: 'toks' }, h('span', null, 'Insert'), token('Page number', '{page}'), token('Page count', '{pages}'), token('Date', today()), token('File name', base(t))),
+    h('div', { class: 'toks' }, h('span', null, 'Insert'), token('Page number', '{page}'), token('Page count', '{pages}'), token('Date', dateText()), token('File name', base(t))),
     pair(fontField(), num('Font size', 'z', '10', '4', '72')), pair(colorField('#000000'), num('Margin (points)', 'm', '28', '0', '300')), pair(num('Number of page 1', 's', '1', '-9999', '9999999'), on.el)], 'Add', { wide: true });
   if (!r || app.cur !== t) return;
   const specs = names.flatMap((n): StampSpec[] => (r.data[n]?.trim() ? [{ ...where(n), text: r.data[n].trim(), family: r.data.font, size: +r.data.z, rgb: rgb(r.data.color), alpha: 1, margin: +r.data.m }] : []));
@@ -75,7 +74,7 @@ const watermark = async () => {
   if (!t) return;
   const on = pageField(t);
   let im: ImageData2 | null = null;
-  const words = h('div', null, field('Text', h('input', { name: 'text', value: 'CONFIDENTIAL', list: 'wm', required: true })), h('datalist', { id: 'wm' }, ...['CONFIDENTIAL', 'DRAFT', 'COPY', 'SAMPLE', 'DO NOT COPY', 'VOID'].map((x) => h('option', { value: x }))), pair(fontField(), colorField('#c00000')), field('Font size', h('input', { name: 'z', type: 'number', min: '4', max: '1000', placeholder: 'Fit to the page' })));
+  const words = h('div', null, field('Text', h('input', { name: 'text', value: 'CONFIDENTIAL', list: 'wm', required: true })), h('datalist', { id: 'wm' }, ...['CONFIDENTIAL', 'DRAFT', 'COPY', 'SAMPLE', 'DO NOT COPY', 'VOID'].map((x) => h('option', { value: x }))), pair(fontField(), colorField('#c00000')), field('Font size', h('input', { name: 'z', type: 'number', step: 'any', min: '4', max: '1000', placeholder: 'Fit to the page' })));
   const name = h('span', { class: 'hint' }, 'No image chosen yet'), choose = h('button', { type: 'button', class: 'b', onclick: async () => { const [f] = await pickFiles('image/*'); if (f) try { im = await readImage(f); name.textContent = f.name; choose.setCustomValidity(''); } catch (e) { toast((e as Error).message, 'error'); } } }, 'Choose image…');
   const image = h('div', { hidden: true }, h('div', { class: 'pair' }, choose, name), num('Width, % of the page', 'w', '50', '1', '100'));
   const type = h('select', { name: 'type', onchange: () => { const pic = type.value === 'image'; words.hidden = pic; image.hidden = !pic; for (const [el, off] of [[words, pic], [image, !pic]] as const) el.querySelectorAll<HTMLInputElement>('input,select').forEach((x) => { x.disabled = off; }); } }, h('option', { value: 'text' }, 'Text'), h('option', { value: 'image' }, 'Image'));

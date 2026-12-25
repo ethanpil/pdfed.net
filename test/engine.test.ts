@@ -6,9 +6,10 @@ import { Doc, Name, PStr, Ref, ser, Stream, toLatin1, type Obj } from '../src/co
 import type { Engine, ItemInfo } from '../src/core/engine';
 import { decodeStream } from '../src/core/filters';
 import { allFaces, FAMILY_LIST, faceKey, likeName } from '../src/core/families';
-import type { Free } from '../src/core/freetext';
+import { moveFree, type Free } from '../src/core/freetext';
 import { TTF } from '../src/core/fonts';
-import { apply, inv, turn, within } from '../src/core/geom';
+import { apply, inv, turn, within, type Mat } from '../src/core/geom';
+import { matches } from '../src/core/read';
 import { diff, makeEngine } from './node-engine';
 
 const REG = { scale: 1, x: 0, y: 0, w: 612, h: 792 };
@@ -1196,19 +1197,19 @@ test('letters of a wide script are found where they are, or not touched at all',
 
 test('a recovery copy has the text still being typed and leaves everything as it was', async () => {
   const e = await makeEngine(), { id } = e.open(pdf({ content: 'BT /F 20 Tf 100 700 Td (Hello) Tj ET 1 0 0 rg 100 100 50 50 re f', res: '/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>' }));
-  expect(e.draft(id)).toBeNull();
+  expect(await e.draft(id)).toBeNull();
   e.remove(id, 0, [1]); e.undo(id);
   await e.textBegin(id, 0, 0, 1);
   await e.textOp({ t: 'ins', at: 5, del: 0, text: ' there' });
   const v = e.version(id), read = (b: Uint8Array) => e.content(e.open(b).id, 0).items.map((i) => i.chars?.join('')).join();
-  expect(read(e.draft(id)!)).toContain('Hello there');
+  expect(read((await e.draft(id))!)).toContain('Hello there');
   expect(e.version(id)).toBe(v);
   expect(e.info(id)).toMatchObject({ canRedo: true, dirty: false });
   expect(read(e.save(id))).not.toContain('there');
   await e.textOp({ t: 'ins', at: 11, del: 0, text: '!' });
   e.textCommit();
-  expect(read(e.draft(id)!)).toContain('Hello there!');
-  const n = e.open(e.draft(id)!).id;
+  expect(read((await e.draft(id))!)).toContain('Hello there!');
+  const n = e.open((await e.draft(id))!).id;
   expect(e.markSaved(n, -1).dirty).toBe(true);
 });
 
@@ -1499,4 +1500,37 @@ test('stamps are put on upright and can be stretched', async () => {
   await e.addStamp(id, 0, { text: 'Image', color: [0, 0, 0], at: [100, 100], ang: 0, height: 50 }, '', { w: 4, h: 2, rgb: new Uint8Array(24) });
   const i = e.content(id, 0).annots[1].box; expect(i.map(Math.round)).toEqual([50, 75, 150, 125]);
   const v = e.render(id, 0, { ...REG, w: 792, h: 612 }).data; expect(v[(100 * 792 + 100) * 4]).toBeLessThan(40);
+});
+
+test('finds words however their letters are written', async () => {
+  const one = (us: string, text: string, more = {}) => matches([...us], { text, ...more }).map((m) => [m.a, m.b, m.pre, m.post]);
+  expect(one('o\ufb03ce', 'office')).toEqual([[0, 4, '', '']]);
+  expect(one('o\ufb03ce', 'of')).toEqual([[0, 2, '', 'fi']]);
+  expect(one('ΟΔΟΣ', 'οδος')).toHaveLength(1);
+  expect(one('İstanbul', 'istanbul')).toEqual([[0, 8, '', '']]);
+  expect(one('con\u00adfi\u00ad\ndential', 'confidential')).toHaveLength(1);
+  expect(one('O\u2019Neil\u00a0Ltd', "o'neil ltd")).toHaveLength(1);
+  expect(one('re\u0301sume\u0301', 'résumé')).toHaveLength(1);
+  expect(one('cafés', 'cafe')).toHaveLength(0);
+  expect(one('Straße', 'str', { exact: true })).toHaveLength(0);
+});
+test('marking every match also finds what is hidden or filled in, and says which comments have it', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ content: 'BT /F 12 Tf 100 700 Td (Miller here) Tj ET /OC /L BDC BT /F 12 Tf 100 600 Td (Miller there) Tj ET EMC', res: '/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>' }));
+  const pid = e.info(id).pages[0].id;
+  await e.addAnnot(id, 0, { type: 'Text', geo: [[300, 300, 320, 320]], color: [1, 1, 0], fill: null, width: 1, alpha: 1, text: 'ask Miller' });
+  const r = e.findAll(id, pid, { text: 'miller' });
+  expect([r.at.length, r.notes]).toEqual([2, 1]);
+});
+test('says which letters no font here has, and formats all blocks or none', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ content: 'BT /F 12 Tf 100 700 Td (One) Tj ET BT /F 12 Tf 100 500 Td (Two) Tj ET', res: '/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>' }));
+  const r = await e.addText(id, 0, { text: 'a \u4f60 b', family: 'arimo', size: 12, rgb: [0, 0, 0], m: [1, 0, 0, 1, 50, 50] });
+  expect(r.lost).toBe('\u4f60');
+  const v = e.version(id);
+  await expect(e.formatBlocks(id, 0, [0, 1], [{ t: 'fmt', a: 0, b: 0, patch: { family: 'nosuchfont' } }])).rejects.toThrow();
+  expect(e.version(id)).toBe(v);
+});
+test('a mirrored text box stays the right way up', () => {
+  const f = { family: 'arimo', bold: false, italic: false, size: 12, ink: [0, 0, 0] as [number, number, number], align: 0 as const, w: 100, h: 20, tip: null, m: [1, 0, 0, 1, 100, 200] as Mat };
+  const g = moveFree(f, [-1, 0, 0, 1, 200, 0]);
+  expect(g.m.map((v) => Math.round(v))).toEqual([1, 0, 0, 1, 0, 200]);
 });

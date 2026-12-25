@@ -541,7 +541,7 @@ export const fallbackFace = (s: Style) => s.face || faceKey(s.font ? familyFor(s
 /** Bundled faces for letters that `want` doesn't have. A loaded font only says in its name whether it is bold or italic. */
 export const standIns = (want: string) => ['arimo', 'opensans', 'tinos'].map((f) => faceKey(f, /bold/i.test(want), /ital|obliq/i.test(want)));
 /** Pick a glyph for a character, switching to a bundled font if necessary. */
-export const makeChar = (b: Block, u: string, si: number, faces: Faces, pi: Indent): Ch & { sub?: boolean } => {
+export const makeChar = (b: Block, u: string, si: number, faces: Faces, pi: Indent): Ch & { sub?: boolean; /** No font here has it. */ none?: boolean } => {
   const at = (s: number, code: number, len: number, gw: number) => ({ u, code, len, s, gw, ex: u === ' ' ? (b.gap ?? 0) * b.styles[s].size : 0, ox: 0, pi });
   if (u === '\n') return at(si, -1, 0, 0);
   if (b.styles[si].base >= 0) si = b.styles[si].base;
@@ -556,7 +556,7 @@ export const makeChar = (b: Block, u: string, si: number, faces: Faces, pi: Inde
   }
   const got = [want, ...standIns(want)].find((k) => faces(k)) ?? want, t = faces(got);
   const q = t?.gid(63) ?? 0;
-  return { ...at(got === st.face ? si : addStyle(b, { ...st, font: null, res: '', face: got, base: si }), q, 2, (t?.adv(q) ?? 500) / 1000), sub: true };
+  return { ...at(got === st.face ? si : addStyle(b, { ...st, font: null, res: '', face: got, base: si }), q, 2, (t?.adv(q) ?? 500) / 1000), sub: true, none: true };
 };
 
 /**
@@ -564,11 +564,13 @@ export const makeChar = (b: Block, u: string, si: number, faces: Faces, pi: Inde
  * has been stretched along and across its lines. `B` says what follows each line: a number of
  * line breaks, 0 for a wrap between words or -1 for a wrap with nothing to put back.
  */
+/** Letters that were set as question marks for lack of a font that has them, since somebody last looked. */
+export const lost = new Set<string>();
 /** A new piece of text, laid out and ready to write. Without a width it is one line that starts, is centered or ends at `m`. */
 export const setText = (text: string, o: { face?: string; size: number; rgb?: RGB; faces?: Faces; m: Mat; width?: number; align?: Align; leading?: number; under?: boolean }): Block => {
   const rgb = o.rgb ?? [0, 0, 0], b: Block = { runs: [], m: o.m, chars: [], styles: [{ res: '', font: null, face: o.face ?? 'arimo-regular', size: o.size, hs: 1, skew: 0, rise: 0, ls: 0, state: `${rgb.map((v) => +v.toFixed(4)).join(' ')} rg\n`, rgb, tr: 0, base: -1, under: o.under ?? false }], width: o.width ?? 0, align: o.align ?? 0, leading: o.leading ?? o.size * 1.2, lines: [], box: [0, 0, 0, 0], hidden: false, oc: '' };
   const pi = { a: 0, b: 0 };
-  b.chars = graphemes(text.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').normalize('NFC')).flatMap((u) => [...u]).map((u) => { const c = makeChar(b, u, 0, o.faces ?? (() => undefined), pi); delete c.sub; return c as Ch; });
+  b.chars = graphemes(text.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').normalize('NFC')).flatMap((u) => [...u]).map((u) => { const c = makeChar(b, u, 0, o.faces ?? (() => undefined), pi); if (c.none && /[^\p{C}\p{M}\s]/u.test(u)) lost.add(u); delete c.sub; delete c.none; return c as Ch; });
   layout(b, Infinity);
   return b;
 };

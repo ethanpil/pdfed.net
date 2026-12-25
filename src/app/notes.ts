@@ -6,7 +6,7 @@ import { apply, viewPt, type Mat } from '../core/geom';
 import type { ImageData2 } from '../core/engine';
 import { app, cached, edit, emit, noSel, on, pageNo, store, type Tab } from './app';
 import { register } from './commands';
-import { btn, h, hex, pickFiles, s, toast, unhex } from './dom';
+import { btn, dateText, h, hex, pickFiles, s, toast, unhex } from './dom';
 import { IMG, readImage } from './images';
 import { boxControls, color, h4, number, opacity, row } from './panels';
 import { api } from './rpc';
@@ -44,9 +44,9 @@ const place = () => {
 };
 const tidy = (s: string) => s.replace(/\s+$/, '');
 const start = (t: Tab, pid: number, id: number | null, free: Free, was: string, look: Open['look']) => {
-  const ta = h('textarea', { class: 'boxed', 'aria-label': free.tip ? 'Callout text' : 'Text box', spellcheck: 'false', oninput: () => { place(); overlay(); } });
+  const ta = h('textarea', { class: 'boxed', 'aria-label': free.tip ? 'Callout text' : 'Text box', spellcheck: 'false', oninput: () => { place(); overlay(); emit('typed'); } });
   ta.value = was;
-  ta.addEventListener('keydown', (e) => { if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); finish(); setTool('select'); } else if ((e.ctrlKey || e.metaKey) && /^[sp]$/i.test(e.key)) return; e.stopPropagation(); });
+  ta.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; } if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); finish(); setTool('select'); } else if ((e.ctrlKey || e.metaKey) && /^[sp]$/i.test(e.key)) return; e.stopPropagation(); });
   for (const n of ['pointerdown', 'dblclick', 'contextmenu', 'copy', 'cut', 'paste']) ta.addEventListener(n, (e) => e.stopPropagation());
   open = { t, pid, id, free, was: tidy(was), ta, look };
   place(); overlay();
@@ -70,6 +70,8 @@ const finish = () => {
 };
 /** Whether something typed isn't on the page yet. */
 export const boxOpen = () => !!open && tidy(open.ta.value) !== open.was;
+/** What is being typed, for the copy that is kept in case the browser is closed. */
+export const boxDraft = (t: Tab) => (open?.t === t && boxOpen() && tidy(open.ta.value) ? { pid: open.pid, id: open.id, spec: { type: 'FreeText' as const, geo: [], ...open.look, free: open.free, text: tidy(open.ta.value), author: app.author } } : undefined);
 enders.push(finish);
 document.addEventListener('pointerdown', (e) => {
   if (!open || (e.target as Element).closest('.boxed,#props,dialog,.menu')) return;
@@ -143,15 +145,17 @@ document.querySelector('#scroll')!.addEventListener('pointerdown', (x) => {
 type StampKind = { text: string; color: RGB; image?: ImageData2; name?: string };
 const GREEN: RGB = [0.1, 0.5, 0.2], RED: RGB = [0.78, 0.12, 0.12], BLUE: RGB = [0.1, 0.3, 0.7];
 const STAMPS: StampKind[] = [['APPROVED', GREEN], ['REVIEWED', GREEN], ['PAID', GREEN], ['FINAL', GREEN], ['RECEIVED', BLUE], ['REVISED', BLUE], ['COPY', BLUE], ['SIGN HERE', BLUE], ['DRAFT', RED], ['CONFIDENTIAL', RED], ['REJECTED', RED], ['VOID', RED], ['URGENT', RED], ['EXPIRED', RED]].map(([text, c]) => ({ text: text as string, color: c as RGB }));
-let own: StampKind[] = [], pictures: StampKind[] = [], cur: StampKind = STAMPS[0], dated = false, typed = '', ink = RED, over: { pid: number; p: Pt } | null = null;
-try { const v = JSON.parse(store('stamps') ?? '[]'); if (Array.isArray(v)) own = v.filter((x) => typeof x?.text === 'string' && Array.isArray(x.color)); } catch { /* start over */ }
+const read = (): StampKind[] => { try { const v = JSON.parse(store('stamps') ?? '[]'); return Array.isArray(v) ? v.filter((x) => typeof x?.text === 'string' && Array.isArray(x.color)) : []; } catch { return []; } };
+let own = read(), pictures: StampKind[] = [], cur: StampKind = STAMPS[0], dated = false, typed = '', ink = RED, over: { pid: number; p: Pt } | null = null;
 const HIGH = 34;
-const keepOwn = () => store('stamps', JSON.stringify(own));
+/** Changes the list as it is now, as another window can have added to it. */
+const keepOwn = (f: (l: StampKind[]) => StampKind[]) => { const was = JSON.stringify(cur); own = f(read()); cur = own.find((x) => JSON.stringify(x) === was) ?? cur; store('stamps', JSON.stringify(own)); };
+window.addEventListener('storage', (e) => { if (e.key !== 'stamps') return; const was = JSON.stringify(cur); own = read(); cur = own.find((x) => JSON.stringify(x) === was) ?? cur; if (app.tool === 'stamp') emit('tool'); });
 const sizeOf = (x: StampKind): Pt => { if (!x.image) return [x.text.length * HIGH * 0.36 + HIGH * 0.7, HIGH]; const z = Math.min(150 / x.image.w, 100 / x.image.h, 1); return [x.image.w * z, x.image.h * z]; };
 toolDown.stamp = (ev) => {
   const a = pageAt(ev, true), t = app.cur!, x = cur;
   if (!a) return;
-  const sub = dated && !x.image ? [app.author, new Date().toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })].filter(Boolean).join(', ') : undefined;
+  const sub = dated && !x.image ? [app.author, dateText(true)].filter(Boolean).join(', ') : undefined;
   let n = -1;
   void edit(async () => {
     n = pageNo(t, a.e.id);
@@ -173,16 +177,17 @@ const stampBtn = (x: StampKind, forget?: () => void) => {
 const addOwn = () => {
   const text = typed.trim();
   if (!text) { toast('Type what the stamp should say.', 'error'); return; }
-  cur = { text, color: ink }; own.unshift(cur); typed = ''; keepOwn(); emit('tool');
+  const x = { text, color: ink };
+  cur = x; typed = ''; keepOwn((l) => [x, ...l.filter((y) => JSON.stringify(y) !== JSON.stringify(x))]); emit('tool');
 };
 const fromPicture = async () => { const [f] = await pickFiles(IMG); if (f) try { cur = { text: 'Image', name: f.name, color: [0, 0, 0], image: await readImage(f) }; pictures.unshift(cur); if (app.tool !== 'stamp') setTool('stamp'); else emit('tool'); } catch (e) { toast((e as Error).message, 'error'); } };
 toolPanels.stamp = () => [
   h('h3', null, 'Stamp'),
   h('div', { class: 'stamps' }, ...STAMPS.map((x) => stampBtn(x))),
-  ...(own.length || pictures.length ? [h4('Yours'), ...own.map((x) => stampBtn(x, () => { own = own.filter((y) => y !== x); keepOwn(); })), ...pictures.map((x) => stampBtn(x, () => { pictures = pictures.filter((y) => y !== x); }))] : []),
+  ...(own.length || pictures.length ? [h4('Yours'), ...own.map((x) => stampBtn(x, () => keepOwn((l) => l.filter((y) => JSON.stringify(y) !== JSON.stringify(x))))), ...pictures.map((x) => stampBtn(x, () => { pictures = pictures.filter((y) => y !== x); }))] : []),
   row(h('label', null, h('input', { type: 'checkbox', checked: dated, onchange: (e: Event) => { dated = (e.target as HTMLInputElement).checked; } }), 'Add name and date')),
   h4('New stamp'),
-  h('div', { class: 'row' }, h('input', { type: 'text', 'aria-label': 'Words on the stamp', placeholder: 'Words on the stamp', maxlength: '60', value: typed, oninput: (e: Event) => { typed = (e.target as HTMLInputElement).value; }, onkeydown: (e: KeyboardEvent) => { if (e.key === 'Enter') addOwn(); } }), h('input', { type: 'color', 'aria-label': 'Color of the stamp', value: hex(ink), oninput: (e: Event) => { ink = unhex((e.target as HTMLInputElement).value); } })),
+  h('div', { class: 'row' }, h('input', { type: 'text', 'aria-label': 'Words on the stamp', placeholder: 'Words on the stamp', maxlength: '60', value: typed, oninput: (e: Event) => { typed = (e.target as HTMLInputElement).value; }, onkeydown: (e: KeyboardEvent) => { if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return; (e.target as HTMLElement).blur(); addOwn(); } }), h('input', { type: 'color', 'aria-label': 'Color of the stamp', value: hex(ink), oninput: (e: Event) => { ink = unhex((e.target as HTMLInputElement).value); } })),
   h('div', { class: 'row' }, h('button', { type: 'button', class: 'b', onclick: addOwn }, 'Add'), h('button', { type: 'button', class: 'b', onclick: () => void fromPicture() }, 'From an image…')),
   h('p', { class: 'hint' }, 'Click the page where the stamp should go. You can move and resize it afterwards.'),
 ];
