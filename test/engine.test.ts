@@ -1317,3 +1317,33 @@ test('page numbers follow the pages of the file', async () => {
   await e.stamp(id, [0, 2], [{ kind: 'Footer', x: 1, text: '{page} / {pages}', family: 'arimo', size: 10, rgb: [0, 0, 0], alpha: 1, margin: 28 }]);
   expect([0, 1, 2].map((p) => e.content(id, p).items.map((i) => i.chars!.join('')).join())).toEqual(['1 / 3', '', '3 / 3']);
 });
+
+test('a smaller copy keeps only the pixels that show', async () => {
+  const e = await makeEngine(), W = 1200, H = 800, rgb = new Uint8Array(W * H * 3), alpha = new Uint8Array(W * H);
+  for (let y = 0, p = 0; y < H; y++) for (let x = 0; x < W; x++, p++) { rgb.set([x * 255 / W, y * 255 / H, 128 + 60 * Math.sin(x / 90) * Math.cos(y / 70)], p * 3); alpha[p] = x < W / 2 ? 255 : 90; }
+  const { id } = e.open(pdf({ content: '0 0 1 rg 0 0 612 792 re f' })), v = () => e.render(id, 0, REG).data;
+  e.addImage(id, 0, { w: W, h: H, rgb, alpha }, [300, 0, 0, 200, 100, 300]);
+  const before = v(), was = e.version(id);
+  const run = async (o: { ppi: number; quality: number; print: boolean }) => { e.shrinkStart(id, o); while (!(await e.shrinkStep(id)).end); return e.shrinkEnd(id); };
+  const a = await run({ ppi: 150, quality: 0.75, print: false });
+  expect(e.version(id)).toBe(was);
+  expect(a.bytes.length).toBeLessThan(a.was * 0.7);
+  const n = e.open(a.bytes).id, d = new Doc(a.bytes), ims = Array.from({ length: d.size }, (_, i) => d.get(new Ref(i))).filter((x): x is Stream => x instanceof Stream && d.name(x.dict.get('Subtype')) === 'Image');
+  expect(ims.map((x) => [d.num(x.dict.get('Width')), d.num(x.dict.get('Height'))])).toEqual([[625, 417], [625, 417]]);
+  expect(diff(before, e.render(n, 0, REG).data)).toBeLessThan(0.001);
+  // It is shown once more, and larger, so it needs all it has.
+  e.duplicatePages(id, [0]); e.transform(id, 1, [1], [2, 0, 0, 2, -200, -500]);
+  const b = await run({ ppi: 220, quality: 0.75, print: false });
+  expect(b.bytes.length).toBe(b.was);
+  e.shrinkStart(id, { ppi: 72, quality: 0.5, print: false }); e.rotatePages(id, [0], 90);
+  await expect(e.shrinkStep(id)).rejects.toThrow('changed');
+});
+test('images become pages', async () => {
+  const e = await makeEngine(), im = (w: number, h: number) => ({ w, h, rgb: new Uint8Array(w * h * 3) });
+  const a = e.fromImages([im(400, 200), im(100, 3000)], { size: null, margin: 0 });
+  expect(a.dirty).toBe(true); expect(a.canUndo).toBe(false);
+  expect(a.pages.map((p) => p.box.map(Math.round))).toEqual([[0, 0, 300, 150], [0, 0, 26, 792]]);
+  const b = e.imagePages(a.id, 1, [im(2000, 1000)], { size: [612, 792], margin: 36 });
+  expect(b.info.pages.map((p) => p.box.map(Math.round))[1]).toEqual([0, 0, 792, 612]);
+  expect(e.content(a.id, 1).items.map((i) => [i.kind, i.box.map(Math.round)])).toEqual([['image', [36, 126, 756, 486]]]);
+});

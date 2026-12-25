@@ -46,6 +46,15 @@ main{flex:1;display:flex;min-height:0}
 .pg.cur canvas{outline:2px solid var(--acc);outline-offset:2px}
 .pg.before::before,.pg.after::after{content:"";position:absolute;left:12px;right:12px;height:3px;border-radius:2px;background:var(--acc)}
 .pg.before::before{top:-1px}.pg.after::after{bottom:-1px}
+.otool{display:none}
+.org main{position:relative}
+.org .pages{display:flex;position:absolute;inset:0;width:auto;z-index:6;border:0}
+.org .phead{display:none}
+.org .otool{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--line);align-items:center;overflow-x:auto;flex:none}
+.org .plist{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));align-content:start;gap:12px 0;padding:16px}
+.org .pg{justify-content:flex-end;padding:8px 0}
+.org .pg.before::before,.org .pg.after::after{top:4px;bottom:4px;left:auto;right:auto;width:3px;height:auto}
+.org .pg.before::before{left:-1px}.org .pg.after::after{right:-1px}
 .center{flex:1;display:flex;flex-direction:column;min-width:0}
 .tabs{display:flex;background:var(--chrome);height:30px;flex:none;overflow-x:auto;scrollbar-width:none;border-bottom:1px solid var(--line)}
 .tabs:empty{display:none}
@@ -171,6 +180,7 @@ dialog h4{margin:12px 0 6px;font-size:12px}
 .three input{min-width:0;width:100%}
 .toks{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:10px 0;color:var(--dim)}
 .pgs>input{width:100%;margin-top:-4px}
+dialog progress{width:100%;accent-color:var(--acc)}
 dialog footer{display:flex;gap:8px;margin-top:16px}.grow{flex:1}
 .field{display:grid;grid-template-columns:104px 1fr;align-items:center;gap:10px;margin-bottom:8px}
 .keys{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:4px 28px}

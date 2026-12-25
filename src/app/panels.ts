@@ -293,6 +293,9 @@ const thumb = (x: Thumb) => {
   x.key = key;
   idleApi.renderPage(t.info.id, p.id, { scale: f * d, x: 0, y: 0, w: w * f * d, h: q * f * d }).then((b) => { if (x.key === key) paint(x.cv, b); }, () => { x.key = ''; });
 };
+const organizing = () => document.body.classList.contains('org');
+/** How many pages stand side by side. */
+const perRow = () => { const els = [...list.children] as HTMLElement[]; const n = els.findIndex((x) => x.offsetTop > els[0].offsetTop); return n < 0 ? els.length : n; };
 /** The pages being dragged, by id. */
 let dragPages: number[] = [];
 const drawThumbs = () => {
@@ -318,9 +321,10 @@ const drawThumbs = () => {
         else { c.psel = new Set([n]); anchor = n; goPage(n); }
         marks();
       };
+      el.ondblclick = () => { if (organizing()) void cmd('organize'); };
       el.oncontextmenu = (e) => { e.preventDefault(); const c = app.cur!; if (!c.psel.has(idx())) { c.psel = new Set([idx()]); marks(); } pageMenu(e, false); };
       el.ondragstart = (e) => { const c = app.cur!; dragPages = (c.psel.has(idx()) ? pickedPages(c) : [idx()]).map((n) => c.info.pages[n].id); e.dataTransfer!.setData('application/x-pdfed-page', '1'); e.dataTransfer!.effectAllowed = 'move'; };
-      el.ondragover = (e) => { if (!dragPages.length) return; e.preventDefault(); const r = el.getBoundingClientRect(), after = e.clientY > r.top + r.height / 2; el.classList.toggle('after', after); el.classList.toggle('before', !after); };
+      el.ondragover = (e) => { if (!dragPages.length) return; e.preventDefault(); const r = el.getBoundingClientRect(), after = organizing() ? e.clientX > r.left + r.width / 2 : e.clientY > r.top + r.height / 2; el.classList.toggle('after', after); el.classList.toggle('before', !after); };
       el.ondragleave = () => el.classList.remove('before', 'after');
       el.ondrop = (e) => {
         if (!dragPages.length) return;
@@ -349,9 +353,11 @@ on(['doc', 'tabs'], drawThumbs);
 on(['page'], () => { marks(); const t = app.cur, x = t && thumbs.get(t.info.pages[t.page]?.id); if (x) { const r = x.el.getBoundingClientRect(), l = list.getBoundingClientRect(); if (r.top < l.top || r.bottom > l.bottom) list.scrollTop += r.top - l.top - l.height / 3; } });
 list.addEventListener('keydown', (e) => {
   const t = app.cur;
-  if (!t || !/^(ArrowUp|ArrowDown|Delete|Backspace)$/.test(e.key)) return;
+  if (t && organizing() && /^(Escape|Enter)$/.test(e.key)) { e.preventDefault(); e.stopPropagation(); void cmd('organize'); return; }
+  if (t && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); e.stopPropagation(); t.psel = new Set(t.info.pages.keys()); marks(); return; }
+  if (!t || !/^(Arrow\w+|Delete|Backspace)$/.test(e.key)) return;
   e.preventDefault(); e.stopPropagation();
-  if (e.key.startsWith('Arrow')) { const n = Math.max(0, Math.min(t.info.pages.length - 1, t.page + (e.key === 'ArrowUp' ? -1 : 1))); t.psel = new Set([n]); anchor = n; goPage(n); emit('page'); } else void cmd('pageDelete');
+  if (e.key.startsWith('Arrow')) { const n = Math.max(0, Math.min(t.info.pages.length - 1, t.page + (/Up|Left/.test(e.key) ? -1 : 1) * (organizing() && /Up|Down/.test(e.key) ? perRow() : 1))); t.psel = new Set([n]); anchor = n; goPage(n); emit('page'); } else void cmd('pageDelete');
 });
 
 // ---- tools

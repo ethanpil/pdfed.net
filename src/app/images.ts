@@ -41,3 +41,4 @@ export const readImage = async (f: Blob): Promise<ImageData2> => {
   for (let i = 0, p = 0; i < d.length; i += 4) { rgb[p++] = d[i]; rgb[p++] = d[i + 1]; rgb[p++] = d[i + 2]; alpha[i >> 2] = d[i + 3]; if (d[i + 3] !== 255) clear = true; }
   return { w, h, rgb, alpha: clear ? alpha : undefined };
 };
+export const IMG = 'image/png,image/jpeg,image/webp,image/gif,image/bmp,image/svg+xml,image/avif';

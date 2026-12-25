@@ -10,6 +10,7 @@ A full PDF editor that runs entirely in your browser. Open a PDF, change what's 
 - **Fonts**: 34 families come with the app, among them look-alikes of Arial, Times New Roman, Courier New, Calibri, Cambria, Georgia, Garamond and Comic Sans. You can also load your own TrueType fonts.
 - **Nothing lost**: unsaved work can be recovered after a crash or a closed tab, and recent files are one click away. Both stay in your browser and can be turned off.
 - **Headers, footers, watermarks and Bates numbers**: on all pages or some, and off again, including those other programs have marked as such.
+- **Files in and out**: organize all pages side by side, move, rotate and extract them, split a PDF into several, make one from images, or save a smaller copy with leaner pictures.
 - **Precise layout**: align, space evenly, group and split objects, with rulers, guides and snapping.
 - **Find and replace**: across the whole document, keeping the look of the text, or mark every match for redaction.
 - **Signatures**: draw, type or load a picture of yours, keep it in the browser, and click to sign or fill a form's signature box.

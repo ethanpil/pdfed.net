@@ -619,7 +619,34 @@ ok('Bates numbers count up', d.includes('X-000001') && d.includes('X-000003'), d
 await go('Bates numbers…'); ok('and the next file goes on from there', (await box.getByLabel('First number').inputValue()) === '4' && (await box.getByLabel('Prefix').inputValue()) === 'X-'); await box.getByLabel('Prefix').fill(''); ok('the preview follows what is typed', (await box.locator('.hint').textContent()).endsWith('gets 000004')); await press('Cancel');
 clean('stamping', errs);
 };
-const parts = { stamping, placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);
+const filing = async () => {
+const { page, errs, idle, open, snap, menu } = await start();
+const go = async (m, n) => { await page.locator(`[data-m="${m}"]`).click(); await menu(n); }, box = page.locator('dialog'), press = async (n) => { await box.getByRole('button', { name: n, exact: true }).click(); await idle(300); };
+const got = async (f) => { const w = page.waitForEvent('download'); await f(); const d = await w; return { name: d.suggestedFilename(), bytes: await (await import('node:fs/promises')).readFile(await d.path()) }; };
+const count = () => page.locator('.pg').count(), order = () => page.locator('.pg').evaluateAll((x) => x.map((e) => +e.dataset.id));
+const { unzipSync } = await import('fflate');
+await open(words('One', 400), words('Two', 400), words('Three', 400), words('Four', 400), words('Five', 400));
+await go('Page', 'Split into several files…'); await box.getByLabel('Pages in each').fill('2'); await snap('34-split');
+const z = await got(() => press('Split')), names = Object.keys(unzipSync(z.bytes)); ok('a file is split', z.name === 't-split.zip' && names.join() === 't-1-pages-1-2.pdf,t-2-pages-3-4.pdf,t-3-page-5.pdf', names.join());
+await go('Page', 'Split into several files…'); await box.locator('[name=how]').selectOption('list'); await box.getByLabel('Files').fill('1-3; 9'); await press('Split'); ok('parts that make no sense are refused', await box.isVisible());
+await box.getByLabel('Files').fill('1-3; 5, 1'); const y = Object.keys(unzipSync((await got(() => press('Split'))).bytes)); ok('and at pages of choice', y.length === 2 && y[0] === 't-1-pages-1-3.pdf', y.join());
+await go('Page', 'Extract pages…'); await box.getByLabel('Pages', { exact: true }).selectOption('list'); await box.getByLabel('Page numbers').fill('2, 4'); await box.getByLabel('Delete them from this file').check(); const x = await got(() => press('Extract')); await idle(500);
+ok('pages are extracted and taken out', x.name === 't-pages-2,4.pdf' && (await count()) === 3, `${x.name} ${await count()}`);
+const was = await order(); await go('Page', 'Move pages…'); await box.getByLabel('Pages', { exact: true }).selectOption('list'); await box.getByLabel('Page numbers').fill('1'); await box.locator('[name=to]').selectOption({ label: 'The end' }); await press('Move'); await idle(400);
+ok('pages move', (await order()).join() === [was[1], was[2], was[0]].join());
+await go('Page', 'Organize pages'); await idle(500); await snap('35-organize'); const [p, q] = [await page.locator('.pg').nth(0).boundingBox(), await page.locator('.pg').nth(2).boundingBox()];
+ok('all pages can be seen side by side', p.y === q.y && q.x > p.x);
+await page.locator('.pg').nth(2).dragTo(page.locator('.pg').nth(0), { targetPosition: { x: 5, y: 40 } }); await idle(500); ok('and dragged into another order', (await order()).join() === was.join(), (await order()).join());
+await page.getByRole('button', { name: 'Done' }).click(); ok('and it closes again', !(await page.locator('.otool').isVisible()));
+const png = async (w, h, noise) => Buffer.from(await page.evaluate(async ([w, h, noise]) => { const c = Object.assign(document.createElement('canvas'), { width: w, height: h }), g = c.getContext('2d'), d = g.createImageData(w, h); for (let i = 0; i < d.data.length; i += 4) { const x = (i / 4) % w, y = Math.floor(i / 4 / w); d.data.set([x * 255 / w, y * 255 / h, 128 + (noise ? Math.random() * 40 : 0), 255], i); } g.putImageData(d, 0, 0); return c.toDataURL('image/png').split(',')[1]; }, [w, h, noise]), 'base64');
+const files = [{ name: 'scan10.png', mimeType: 'image/png', buffer: await png(300, 100) }, { name: 'scan2.png', mimeType: 'image/png', buffer: await png(1600, 1200, true) }];
+await page.locator('[data-m="File"]').click(); const ch = page.waitForEvent('filechooser'); await menu('New from images…'); await (await ch).setFiles(files); await box.waitFor(); await snap('36-images'); await press('Create'); await page.getByRole('tab', { name: /Images\.pdf/ }).waitFor(); await idle(600);
+const r = await page.locator('.pg canvas').evaluateAll((x) => x.map((c) => c.width / c.height)); ok('images become a PDF, in the order of their names', r.length === 2 && Math.abs(r[0] - 4 / 3) < 0.05 && r[1] > 2.5, r.join());
+await go('File', 'Save a smaller copy…'); await press('Continue'); await page.getByRole('button', { name: 'Save copy' }).waitFor(); await snap('37-smaller'); const said = await box.locator('h2').textContent(), s = await got(() => press('Save copy'));
+ok('a copy is made smaller', s.name === 'Images-small.pdf' && s.bytes.length < 600000 && s.bytes.includes('DCTDecode'), `${said} ${s.bytes.length}`);
+clean('filing', errs);
+};
+const parts = { filing, stamping, placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);
 if (odd.length) { console.log(`There is no part called ${odd}`); process.exit(1); }
 await Promise.all(Object.entries(parts).filter(([n]) => only.includes(n)).map(async ([n, f]) => { const t = Date.now(); await f().catch((e) => ok('ran to the end', false, e.stack)); if (process.env.TIMES) console.log(`ok ${n} took ${Math.round((Date.now() - t) / 1000)}s`); }));
 await browser.close(); console.log(`${good} checks passed, ${bad} failed`); process.exit(bad ? 1 : 0);

@@ -16,12 +16,12 @@ export const parseRange = (s: string, n: number): number[] | null => {
   return out.length ? [...new Set(out)] : null;
 };
 /** A choice of pages for a dialog, and what was chosen. */
-export const pageField = (t: Tab) => {
+export const pageField = (t: Tab, first: 'all' | 'picked' = 'all') => {
   const n = t.info.pages.length, picked = pickedPages(t), all = Array.from({ length: n }, (_, i) => i);
   const list = h('input', { 'aria-label': 'Page numbers', placeholder: 'For example 1-3, 8', hidden: true });
   const check = () => list.setCustomValidity(kind.value !== 'list' || parseRange(list.value, n) ? '' : `Use page numbers from 1 to ${n}, such as 1-3, 8.`);
   const kind = h('select', { 'aria-label': 'Pages', onchange: () => { list.hidden = kind.value !== 'list'; check(); if (!list.hidden) list.focus(); } },
-    h('option', { value: 'all' }, n === 1 ? 'This page' : `All ${n} pages`), ...(n > 1 ? [h('option', { value: 'picked', selected: picked.length > 1 }, picked.length > 1 ? `The ${picked.length} selected pages` : `Page ${picked[0] + 1}`), h('option', { value: 'rest' }, 'All but the first'), h('option', { value: 'odd' }, 'Odd pages'), h('option', { value: 'even' }, 'Even pages'), h('option', { value: 'list' }, 'These pages…')] : []));
+    h('option', { value: 'all' }, n === 1 ? 'This page' : `All ${n} pages`), ...(n > 1 ? [h('option', { value: 'picked', selected: first === 'picked' || picked.length > 1 }, picked.length > 1 ? `The ${picked.length} selected pages` : `Page ${picked[0] + 1}`), h('option', { value: 'rest' }, 'All but the first'), h('option', { value: 'odd' }, 'Odd pages'), h('option', { value: 'even' }, 'Even pages'), h('option', { value: 'list' }, 'These pages…')] : []));
   list.addEventListener('input', check);
   const read = (): number[] => (kind.value === 'picked' ? picked : kind.value === 'rest' ? all.slice(1) : kind.value === 'odd' ? all.filter((i) => i % 2 === 0) : kind.value === 'even' ? all.filter((i) => i % 2) : kind.value === 'list' ? (parseRange(list.value, n) ?? []).sort((a, b) => a - b) : all);
   return { el: h('div', { class: 'pgs' }, field('Pages', kind), list), read };

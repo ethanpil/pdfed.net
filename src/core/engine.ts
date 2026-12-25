@@ -1,5 +1,6 @@
 // Document engine: PDFium renders, the COS layer edits. Runs inside a worker
 // in the app and directly in Node for tests.
+import { zlibSync } from 'fflate';
 import type { WrappedPdfiumModule } from '@embedpdf/pdfium';
 import { concat, dict, Doc, latin1, N, nameStr, num, PStr, Ref, Stream, strText, textStr, type Dict, type Obj } from './cos';
 import { addAnnot, listAnnots, removeAnnots, shapeOps, updateAnnot, type AnnotInfo, type AnnotSpec, type AnnotStyle, type ShapeSpec } from './annots';
@@ -11,6 +12,7 @@ import { faceKey, familyFor, subsetObjects, TTF, type Embedded } from './fonts';
 import { turn, apply, bboxOf, fromView, graphemes, IDENT, intersect, inv, mul, quads, toView, union, type Box, type Mat } from './geom';
 import { addLayer, dropWording, fieldLooks, hider, importPages, isHider, layerOf, layers, newPage, pageRefs, rotationOf, setLayers, setPages, switchedOff, trimPages, type LayerInfo } from './pages';
 import { occurrences, placed, wording, type Pos, type ReadBlock, type ReadPage } from './read';
+import { better, measure, type Shown, type Smaller } from './shrink';
 import { annotsUnder, areaOf, carryOut, dropFields, grown, inlineDict, leftUnder, plan, rowsUnder, trimmed, type Area, type Picture } from './redact';
 import { addStyle, facesFor, fallbackFace, layout, loosen, makeChar, plain, setText, standIns, writeBlock, type Align, type Block, type Ch, type Style } from './text';
 
@@ -971,6 +973,26 @@ export class Engine {
     const s = this.ds(id);
     return this.tx(s, [], () => setPages(s.doc, [...s.pages.slice(0, at), newPage(s.doc, w, h), ...s.pages.slice(at)]));
   }
+  /** Adds a page for each picture: of `size`, turned the way the picture is, or as large as the picture. */
+  imagePages(id: number, at: number, ims: ImageData2[], o: { size: [number, number] | null; margin: number }): EditResult {
+    const s = this.ds(id);
+    return this.tx(s, [], () => {
+      const add = ims.map((im) => {
+        const m = o.margin, k = Math.min(0.75, 792 / Math.max(im.w, im.h)), wide = im.w > im.h, [a, b] = o.size ?? [0, 0];
+        const [W, H] = o.size ? (wide ? [Math.max(a, b), Math.min(a, b)] : [Math.min(a, b), Math.max(a, b)]) : [im.w * k + 2 * m, im.h * k + 2 * m].map((v) => Math.max(3, v));
+        const z = o.size ? Math.min(Math.max(1, W - 2 * m) / im.w, Math.max(1, H - 2 * m) / im.h, 1) : k, w = im.w * z, h = im.h * z;
+        const ref = newPage(s.doc, W, H), pe = new PageEdit(s.doc, ref, s.embeds);
+        pe.setData(latin1(`q\n${[w, 0, 0, h, (W - w) / 2, (H - h) / 2].map(num).join(' ')} cm\n/${pe.add('XObject', 'PEi', addPicture(s.doc, im))} Do\nQ\n`));
+        return ref;
+      });
+      setPages(s.doc, [...s.pages.slice(0, at), ...add, ...s.pages.slice(at)]);
+    });
+  }
+  /** A new document with a page for each picture. It counts as changed until it is saved. */
+  fromImages(ims: ImageData2[], o: { size: [number, number] | null; margin: number }): DocInfo {
+    const { id } = this.create(612, 792);
+    try { this.imagePages(id, 0, ims, o); return this.markSaved(this.open(this.save(id, ims.map((_, i) => i))).id, -1); } finally { this.close(id); }
+  }
   insertFile(id: number, at: number, bytes: Uint8Array, password = ''): EditResult {
     const s = this.ds(id), o = this.ds(this.open(bytes, password).id);
     try { return this.tx(s, [], () => setPages(s.doc, [...s.pages.slice(0, at), ...importPages(o.doc, o.pages, s.doc), ...s.pages.slice(at)])); } finally { this.close(o.id); }
@@ -1211,12 +1233,102 @@ export class Engine {
       if (cat.has('Metadata')) { const c: Dict = new Map(cat); c.delete('Metadata'); doc.put(doc.root, c); }
     });
   }
-  save(id: number, only?: number[]): Uint8Array {
+  // ---- a smaller copy
+  private small: { s: DocState; vi: number; o: Smaller; rep: Map<number, Obj>; run: AsyncGenerator<{ done: number; of: number; what: 'pages' | 'pictures' }> } | null = null;
+  /** Starts on a copy with smaller pictures. The document itself doesn't change. */
+  shrinkStart(id: number, o: Smaller) {
+    const s = this.ds(id), { doc } = s, rep = new Map<number, Obj>(), self = this;
+    const run = async function* () {
+      const shown: Shown = new Map(), keep = new Set<number>();
+      let done = 0;
+      for (const _ of measure(doc, s.pages, shown, keep)) yield { done: ++done, of: s.pages.length, what: 'pages' as const };
+      const its = [...shown].filter(([n]) => !keep.has(n)), masks = new Map<number, { w: number; h: number }>(), held = new Set<number>();
+      const maskOf = (n: number) => { const m = (doc.get(new Ref(n)) as Stream).dict.get('SMask'); return m instanceof Ref ? m.num : -1; };
+      done = 0;
+      for (const [n, size] of its) {
+        yield { done: ++done, of: its.length, what: 'pictures' as const };
+        const f = doc.get(new Ref(n)), to = f instanceof Stream ? better(doc, f, size, o) : null;
+        if (!(f instanceof Stream)) continue;
+        const m = maskOf(n);
+        if (to) { const x = await self.shrunk(doc, f, to, o.quality).catch(() => null); if (x) rep.set(n, x); }
+        if (m >= 0 && to?.less) { const was = masks.get(m); masks.set(m, { w: Math.max(was?.w ?? 0, to.w), h: Math.max(was?.h ?? 0, to.h) }); } else held.add(m);
+      }
+      for (const [n, to] of masks) {
+        const f = doc.get(new Ref(n));
+        if (held.has(n) || keep.has(n) || shown.has(n) || !(f instanceof Stream) || doc.num(f.dict.get('Width')) * doc.num(f.dict.get('Height')) <= to.w * to.h * 1.5) continue;
+        try { rep.set(n, self.shrunkMask(doc, f, to)); } catch { /* stays as it is */ }
+      }
+    };
+    this.small = { s, vi: doc.vi, o, rep, run: run() };
+  }
+  async shrinkStep(id: number): Promise<{ done: number; of: number; what: 'pages' | 'pictures'; end: boolean }> {
+    const x = this.small;
+    if (!x || x.s !== this.ds(id) || x.vi !== x.s.doc.vi) throw new Error('The document changed meanwhile. Please start again.');
+    const until = Date.now() + 150;
+    for (;;) { const r = await x.run.next(); if (r.done) return { done: 1, of: 1, what: 'pictures', end: true }; if (Date.now() > until) return { ...r.value, end: false }; }
+  }
+  shrinkStop(id: number) { if (this.small?.s.id === id) this.small = null; }
+  /** The copy, and how many bytes it would have had otherwise. */
+  shrinkEnd(id: number): { bytes: Uint8Array; was: number } {
+    const x = this.small;
+    this.small = null;
+    if (!x || x.s !== this.ds(id) || x.vi !== x.s.doc.vi) throw new Error('The document changed meanwhile. Please start again.');
+    return { was: this.save(id).length, bytes: this.save(id, undefined, x.rep) };
+  }
+  /** A picture without its masks, as it looks at `w` by `h` pixels. */
+  private pixels(doc: Doc, f: Stream, w: number, h: number, use: (data: Uint8ClampedArray, at: number) => void) {
+    const m = new DocState(0, new Doc(blank())), d: Dict = new Map(f.dict);
+    try {
+      const pe = new PageEdit(m.doc, m.pages[0], new Map());
+      for (const x of ['OC', 'Interpolate', 'Metadata', 'Alternates', 'OPI', 'StructParent', 'SMask', 'Mask']) d.delete(x);
+      const name = pe.add('XObject', 'I', m.doc.add(importer(doc, m.doc)(new Stream(d, f.raw))));
+      pe.page.set('MediaBox', [0, 0, w, h]);
+      pe.setData(latin1(`q ${w} 0 0 ${h} 0 0 cm\n/${name} Do\nQ\n`));
+      m.doc.commit();
+      const band = Math.max(1, Math.floor(8e6 / w));
+      for (let y = 0; y < h; y += band) use(this.draw(m, 0, { scale: 1, x: 0, y, w, h: Math.min(band, h - y) }, { annots: false }).data, y * w);
+    } finally { this.dispose(m); }
+  }
+  /** The picture in fewer bytes, or null if there is no gain in it. */
+  private async shrunk(doc: Doc, f: Stream, { w, h, less, lossy }: { w: number; h: number; less: boolean; lossy: boolean }, quality: number): Promise<Stream | null> {
+    if (w * h > MAXPIX) return null;
+    const rgb = new Uint8Array(w * h * 3);
+    let gray = true, blank = true;
+    this.pixels(doc, f, w, h, (data, at) => {
+      for (let i = 0, p = at * 3; i < data.length; i += 4, p += 3) {
+        rgb[p] = data[i]; rgb[p + 1] = data[i + 1]; rgb[p + 2] = data[i + 2];
+        if (data[i] !== data[i + 1] || data[i] !== data[i + 2]) gray = false;
+        if (data[i] !== 255 || data[i + 1] !== 255 || data[i + 2] !== 255) blank = false;
+      }
+    });
+    // All white is also what a picture that can't be read looks like.
+    if (blank) return null;
+    const d: Dict = new Map(f.dict);
+    for (const x of ['Filter', 'DecodeParms', 'Decode', 'Metadata', 'Alternates', 'OPI', 'Intent']) d.delete(x);
+    d.set('Width', w); d.set('Height', h); d.set('BitsPerComponent', 8);
+    const jpeg = await this.jpeg?.(rgb, w, h, quality).catch(() => null) ?? null, max = f.raw.length * (less ? 0.95 : 0.8);
+    // Flat colors, as in screenshots, can stay exact without taking much more.
+    if (!lossy || !jpeg) {
+      const flat = zlibSync(gray ? rgb.filter((_, i) => i % 3 === 0) : rgb, { level: 6 });
+      if (flat.length < max && (!jpeg || flat.length < jpeg.length * 1.3)) { d.set('ColorSpace', N(gray ? 'DeviceGray' : 'DeviceRGB')); d.set('Filter', N('FlateDecode')); return new Stream(d, flat); }
+    }
+    if (!jpeg || jpeg.length >= max) return null;
+    d.set('ColorSpace', N('DeviceRGB')); d.set('Filter', N('DCTDecode'));
+    return new Stream(d, jpeg);
+  }
+  private shrunkMask(doc: Doc, f: Stream, { w, h }: { w: number; h: number }): Obj {
+    const a = new Uint8Array(w * h);
+    this.pixels(doc, f, w, h, (data, at) => { for (let i = 0, p = at; i < data.length; i += 4, p++) a[p] = data[i]; });
+    return new Stream(dict({ Type: N('XObject'), Subtype: N('Image'), Width: w, Height: h, BitsPerComponent: 8, ColorSpace: N('DeviceGray') }), a);
+  }
+  /** `other` has objects to write in place of the document's own. */
+  save(id: number, only?: number[], other?: Map<number, Obj>): Uint8Array {
     const s = this.ds(id), { doc } = s, refs = only ? only.map((i) => s.pages[i]) : s.pages;
     try {
       if (only) setPages(doc, refs);
       const rep = only || doc.vi ? trimPages(doc, refs) : new Map<number, Obj>();
       for (const e of s.embeds.values()) if (doc.has(e.font.num)) for (const [r, o] of subsetObjects(e)) rep.set(r.num, o);
+      if (other) for (const [n, o] of other) if (!rep.has(n)) rep.set(n, o);
       return doc.save(new Set(refs.map((r) => r.num)), rep);
     } finally { if (only) doc.rollback(); }
   }
