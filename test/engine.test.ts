@@ -1149,3 +1149,21 @@ test('redaction gets at pictures in patterns, inline colors and annotations, and
   await expect(e.redact(id)).rejects.toThrow(/Page 1 has text in a font/);
   expect(e.info(id).marks).toBe(1);
 });
+
+test('a recovery copy has the text still being typed and leaves everything as it was', async () => {
+  const e = await makeEngine(), { id } = e.open(pdf({ content: 'BT /F 20 Tf 100 700 Td (Hello) Tj ET 1 0 0 rg 100 100 50 50 re f', res: '/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>' }));
+  expect(e.draft(id)).toBeNull();
+  e.remove(id, 0, [1]); e.undo(id);
+  await e.textBegin(id, 0, 0, 1);
+  await e.textOp({ t: 'ins', a: 5, b: 5, s: ' there' });
+  const v = e.version(id), read = (b: Uint8Array) => e.content(e.open(b).id, 0).items.map((i) => i.label).join();
+  expect(read(e.draft(id)!)).toContain('Hello there');
+  expect(e.version(id)).toBe(v);
+  expect(e.info(id)).toMatchObject({ canRedo: true, dirty: false });
+  expect(read(e.save(id))).not.toContain('there');
+  await e.textOp({ t: 'ins', a: 11, b: 11, s: '!' });
+  e.textCommit();
+  expect(read(e.draft(id)!)).toContain('Hello there!');
+  const n = e.open(e.draft(id)!).id;
+  expect(e.markSaved(n, -1).dirty).toBe(true);
+});

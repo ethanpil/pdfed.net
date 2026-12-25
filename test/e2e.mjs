@@ -513,6 +513,34 @@ await page.keyboard.press('x'); await idle(300); await page.mouse.dblclick(...(a
 await page.locator('[data-m=Page]').click(); await menu('as new PDF'); ok('extracting pages warns about marks too', await page.getByText('Redaction isn’t finished').waitFor({ timeout: 3000 }).then(() => true, () => false)); await page.getByRole('button', { name: 'Cancel' }).click();
 clean('redacting', errs); await page.context().close();
 };
-const parts = { redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY?.split(',');
+const keeping = async () => {
+const { page, ctx, base, errs, idle, spot, open, listed, menu, snap } = await start();
+const kept = (p) => p.locator('#welcome .kept'), label = (p, n) => p.getByRole('button', { name: n });
+await open(words('First words', 700)); await idle(2500);
+await page.mouse.dblclick(...(await spot(130, 85))); await idle(600); await page.keyboard.press('End'); await page.keyboard.type(' typed'); await idle(3500);
+// Another window doesn't offer what is still open here.
+const p2 = await ctx.newPage(); await p2.goto(base); await p2.waitForTimeout(700);
+ok('work open in another window is left alone', !(await kept(p2).innerText()).includes('Recover'), await kept(p2).innerText());
+await page.close();
+await p2.reload(); await p2.getByText('Recover unsaved work').waitFor({ timeout: 5000 }).catch(() => {});
+ok('unsaved work is offered after a crash', (await kept(p2).innerText()).includes('t.pdf'), await kept(p2).innerText());
+if (shots) await p2.screenshot({ path: path.join(shots, '26-recover.png') });
+await kept(p2).locator('.kf button').first().click(); await p2.waitForSelector('.page canvas.base'); await p2.waitForTimeout(700);
+await p2.getByRole('tab', { name: 'Objects' }).click(); await p2.waitForTimeout(400);
+ok('with the text that was being typed', (await p2.locator('#panel .ob').allInnerTexts()).join().includes('First words typed'), await p2.locator('#panel .ob').allInnerTexts());
+ok('and it still counts as unsaved', (await p2.title()).length > 0 && (await p2.locator('.tab').innerText()).includes('•'), await p2.locator('.tab').innerText());
+const dl = p2.waitForEvent('download', { timeout: 8000 }).catch(() => null); await p2.evaluate(() => { delete window.showSaveFilePicker; }); await p2.keyboard.press('Control+s'); await dl; await p2.waitForTimeout(800);
+await p2.locator('.tab button').last().click(); await p2.waitForTimeout(800);
+const after = await kept(p2).innerText();
+ok('saving clears it and lists the file as recent', !after.includes('Recover') && after.includes('Recent files') && after.includes('t.pdf'), after);
+await kept(p2).locator('.kf button').first().click(); const again = await p2.waitForSelector('.page canvas.base', { timeout: 5000 }).then(() => true, () => false); await p2.waitForTimeout(500);
+ok('a recent file opens again as it was saved', again && (await p2.locator('#panel .ob').allInnerTexts()).join().includes('First words typed'));
+await p2.locator('.tab button').last().click(); await p2.waitForTimeout(500);
+await p2.locator('[data-m="File"]').click(); await p2.getByRole('menuitem', { name: 'Remember files' }).click(); await p2.waitForTimeout(700);
+const counts = await p2.evaluate(() => new Promise((ok) => { const r = indexedDB.open('pdfed'); r.onsuccess = () => { const s = ['drafts', 'recent', 'files'], x = r.result.transaction(s), q = s.map((n) => x.objectStore(n).count()); x.oncomplete = () => { r.result.close(); ok(q.map((y) => y.result).join()); }; }; }));
+ok('turning it off forgets everything', counts === '0,0,0' && (await kept(p2).innerText()) === '', counts);
+clean('keeping', errs);
+};
+const parts = { keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY?.split(',');
 await Promise.all(Object.entries(parts).filter(([n]) => !only || only.includes(n)).map(async ([n, f]) => { const t = Date.now(); await f().catch((e) => ok('ran to the end', false, e.stack)); if (process.env.TIMES) console.log(`ok ${n} took ${Math.round((Date.now() - t) / 1000)}s`); }));
 await browser.close(); console.log(bad ? `${bad} failed` : 'all passed'); process.exit(bad ? 1 : 0);

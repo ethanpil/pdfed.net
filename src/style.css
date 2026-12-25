@@ -131,6 +131,16 @@ textarea{resize:vertical;min-height:62px;line-height:1.45}
 .wel .zone:hover{border-color:var(--acc)}
 .wel .zone .ic{width:36px;height:36px;color:var(--acc)}
 .wel .alt{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}
+#welcome .kept:not(:empty){margin-top:26px}
+.kept h2{font-size:13px;margin:18px 0 6px}
+.kept .hint{margin:4px 0 8px;font-size:12px}
+.kf{display:flex;align-items:center;gap:4px}
+.kf>button:first-child{flex:1;min-width:0;display:flex;align-items:center;gap:9px;padding:7px 8px;text-align:left}
+.kf>button:first-child:hover{background:var(--raise)}
+.kf span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kf small{color:var(--dim);white-space:nowrap}
+.kf .ic{width:15px;height:15px;color:var(--dim)}
+.link{color:var(--acc);text-decoration:underline;padding:0}
 .menu{position:fixed;z-index:60;min-width:200px;max-height:calc(100vh - 8px);overflow-y:auto;background:var(--panel);border:1px solid var(--soft);border-radius:7px;box-shadow:var(--shadow);padding:4px}
 .menu button{display:flex;width:100%;justify-content:space-between;gap:28px;padding:5px 10px 5px 22px;position:relative}
 .menu button:hover:not(:disabled),.menu button:focus{background:var(--acc);color:var(--accfg);outline:0}

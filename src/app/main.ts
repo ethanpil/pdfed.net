@@ -1,5 +1,5 @@
 import '../style.css';
-import type { EditResult, TextOp } from '../core/engine';
+import type { DocInfo, EditResult, TextOp } from '../core/engine';
 import { allFaces } from '../core/families';
 import type { Mat } from '../core/geom';
 import { app, busy, cached, edit, emit, getContent, noSel, on, pageNo, settle, settled, store, type Tab, type Tool } from './app';
@@ -7,6 +7,7 @@ import { cmd, register } from './commands';
 import { $, btn, closeMenu, dialog, field, h, icon, menuOpen, redraw, showMenu, toast, type MenuItem } from './dom';
 import { firstField } from './fields';
 import { readImage } from './images';
+import { keeping, letGo, recentDialog, recoverDialog, remember, setKeeping, startKeep, wasSaved } from './keep';
 import { pickedPages, toolKeys } from './panels';
 import { markPicked, pickAll, picked, pickedWords, unpickText } from './pick';
 import { checkMarks } from './redact';
@@ -33,6 +34,7 @@ const withPassword = async <T>(name: string, f: (pw: string) => Promise<T>): Pro
     }
   }
 };
+const newTab = (info: DocInfo, name: string, handle?: FileSystemFileHandle): Tab => ({ info, name, handle, zoom: 1, sx: 0, sy: 0, page: 0, content: new Map(), sel: noSel(), psel: new Set() });
 const show = (t: Tab | null) => { endCrop(); app.cur = t; showTab(); emit('tabs', 'doc', 'sel', 'page', 'zoom', 'tool'); };
 const addTab = async (t: Tab) => {
   if (app.singleLines) t.info = await api.setSingleLines(t.info.id, true);
@@ -45,15 +47,17 @@ const addTab = async (t: Tab) => {
   if (t.zoom > 1.5) setZoom(1.5);
   goPage(0);
 };
-export const openFile = async (f: File, handle?: FileSystemFileHandle) => {
+export const openFile = async (f: File, handle?: FileSystemFileHandle, recent = true): Promise<boolean> => {
   await endText();
   toast(`Opening ${f.name}…`);
   try {
     const info = await withPassword(f.name, async (pw) => api.open(new Uint8Array(await f.arrayBuffer()), pw));
-    if (!info) { toast('Not opened.'); return; }
-    await addTab({ info, name: f.name, handle, zoom: 1, sx: 0, sy: 0, page: 0, content: new Map(), sel: noSel(), psel: new Set() });
+    if (!info) { toast('Not opened.'); return false; }
+    await addTab(newTab(info, f.name, handle));
+    if (recent) void remember(f.name, async () => new Uint8Array(await f.arrayBuffer()), f.size, handle);
     toast(info.signed ? 'This PDF is digitally signed. Saving changes will invalidate the signature.' : info.wasEncrypted ? 'Unlocked. The copy you save won’t be password protected.' : info.form ? 'This PDF is a form. Click a field to fill it in.' : `Opened ${f.name}`);
-  } catch (e) { toast((e as Error).message, 'error'); }
+    return true;
+  } catch (e) { toast((e as Error).message, 'error'); return false; }
 };
 const isPdf = (f: File) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
 const pick = (accept: string, multiple = false): Promise<File[]> => new Promise((res) => {
@@ -85,6 +89,7 @@ const save = async (as = false) => {
       try { const o = await hd.createWritable(); await o.write(blob); await o.close(); t.handle = hd; t.name = hd.name; } catch (e) { if ((e as Error).name === 'NotAllowedError') { toast('Not saved. Your browser needs permission to write to this file.', 'error'); return; } throw e; }
     } else download(blob, t.name);
     t.info = await api.markSaved(t.info.id, vi);
+    wasSaved(t, blob);
     emit('tabs', 'doc'); toast(hd ? `Saved ${t.name}` : `Downloaded ${t.name}`);
   } catch (e) { toast(`Couldn’t save: ${(e as Error).message}`, 'error'); }
 };
@@ -104,6 +109,7 @@ const finishClose = async (t: Tab) => {
     if (r.action === 'ok') { show(t); await save(); if (t.info.dirty) return; }
   }
   void api.close(t.info.id);
+  void letGo(t).catch(() => {});
   const i = app.tabs.indexOf(t);
   app.tabs.splice(i, 1);
   if (app.cur === t) show(app.tabs[Math.min(i, app.tabs.length - 1)] ?? null); else emit('tabs');
@@ -111,7 +117,7 @@ const finishClose = async (t: Tab) => {
 const SIZES: Record<string, [string, number, number]> = { letter: ['Letter (8.5 × 11 in)', 612, 792], a4: ['A4 (210 × 297 mm)', 595.28, 841.89], legal: ['Legal (8.5 × 14 in)', 612, 1008], a3: ['A3 (297 × 420 mm)', 841.89, 1190.55], a5: ['A5 (148 × 210 mm)', 419.53, 595.28] };
 const sizeFields = () => { const us = /^en-(US|CA)|^es-MX/.test(navigator.language); return [field('Size', h('select', { name: 'size' }, ...Object.entries(SIZES).map(([k, v]) => h('option', { value: k, selected: k === (us ? 'letter' : 'a4') }, v[0])))), field('Orientation', h('select', { name: 'o' }, h('option', { value: 'p' }, 'Portrait'), h('option', { value: 'l' }, 'Landscape')))]; };
 const sizeOf = (d: Record<string, string>): [number, number] => { const [, w, q] = SIZES[d.size]; return d.o === 'l' ? [q, w] : [w, q]; };
-const newDoc = async () => { const r = await dialog('New document', sizeFields(), 'Create'); if (r) await addTab({ info: await api.create(...sizeOf(r.data)), name: 'Untitled.pdf', zoom: 1, sx: 0, sy: 0, page: 0, content: new Map(), sel: noSel(), psel: new Set() }); };
+const newDoc = async () => { const r = await dialog('New document', sizeFields(), 'Create'); if (r) await addTab(newTab(await api.create(...sizeOf(r.data)), 'Untitled.pdf')); };
 
 // ---- images
 const IMG = 'image/png,image/jpeg,image/webp,image/gif,image/bmp,image/svg+xml,image/avif';
@@ -364,7 +370,7 @@ if (store('fields') === '0') markFields(false);
 const toolbar = (hide: boolean) => { $('#actions').hidden = hide; store('toolbar', hide ? '0' : '1'); };
 const theme = (v?: string) => { const l = v ? v === 'light' : !document.documentElement.classList.contains('light'); document.documentElement.classList.toggle('light', l); store('theme', l ? 'light' : 'dark'); drawActions(); };
 const MENUS: Record<string, () => MenuItem[]> = {
-  File: () => { const off = !app.cur; return [{ label: 'New…', run: newDoc }, { label: 'Open…', key: `${C}O`, run: open }, '-', { label: 'Save', key: `${C}S`, run: () => save(), off }, { label: 'Save as…', key: `${C}${S}S`, run: () => save(true), off }, { label: 'Export page as image', run: exportPng, off }, { label: 'Print…', key: `${C}P`, run: print, off }, '-', { label: 'Document properties…', run: properties, off }, { label: 'Close', run: () => closeTab(app.cur!), off }]; },
+  File: () => { const off = !app.cur; return [{ label: 'New…', run: newDoc }, { label: 'Open…', key: `${C}O`, run: open }, { label: 'Open recent…', run: recentDialog }, { label: 'Recover unsaved work…', run: recoverDialog }, '-', { label: 'Save', key: `${C}S`, run: () => save(), off }, { label: 'Save as…', key: `${C}${S}S`, run: () => save(true), off }, { label: 'Export page as image', run: exportPng, off }, { label: 'Print…', key: `${C}P`, run: print, off }, '-', { label: 'Document properties…', run: properties, off }, { label: 'Remember files in this browser', on: keeping(), run: () => setKeeping(!keeping()) }, { label: 'Close', run: () => closeTab(app.cur!), off }]; },
   Edit: () => { const t = app.cur, off = !t; return [{ label: 'Undo', key: `${C}Z`, run: () => history('undo'), off: !t?.info.canUndo && !text }, { label: 'Redo', key: `${C}${S}Z`, run: () => history('redo'), off: !t?.info.canRedo && !text }, '-', ...objectMenu().slice(-5), '-', { label: 'Select all', key: `${C}A`, run: selectAll, off }, { label: 'Find…', key: `${C}F`, run: find, off }, '-', { label: 'Comment author name…', run: async () => { const r = await dialog('Comment author name', [h('p', null, 'Shown on comments you add. It’s stored only in this browser and in PDFs you save.'), field('Name', h('input', { name: 'n', value: app.author }))], 'Save'); if (r) { app.author = r.data.n.trim(); store('author', app.author); } } }]; },
   Object: () => [{ label: 'Add image…', key: 'I', run: () => cmd('addImage'), off: !app.cur }, '-', ...objectMenu().slice(0, -6)],
   Page: () => [...insertItems().map((x) => (x === '-' ? x : { ...x, label: `Insert ${x.label.toLowerCase().replace('pdf', 'PDF')}` })), { label: 'Add page numbers…', run: numbers, off: !app.cur }, '-', ...pageItems()],
@@ -416,7 +422,15 @@ const HINT: Record<Tool, string> = { redact: 'Drag across what should be removed
 on(['page', 'zoom', 'tabs', 'tool', 'doc'], drawStatus);
 
 $('#welcome').append(h('div', { class: 'wel' }, h('h1', null, 'Edit any PDF, right here in your browser'), h('p', null, 'Change text, move objects, swap images, draw, comment and rearrange pages. Files are opened on this computer and never uploaded.'),
-  h('button', { type: 'button', class: 'zone', onclick: open }, icon('open'), h('b', null, 'Open a PDF'), h('span', null, 'or drop one anywhere on this window')), h('div', { class: 'alt' }, h('button', { type: 'button', class: 'b', onclick: newDoc }, 'New blank document'), h('button', { type: 'button', class: 'b', onclick: async () => { try { const r = await fetch('./sample.pdf'); if (!r.ok) throw new Error(); await openFile(new File([await r.blob()], 'Sample.pdf', { type: 'application/pdf' })); } catch { toast('The sample couldn’t be loaded.', 'error'); } } }, 'Try the sample'))));
+  h('button', { type: 'button', class: 'zone', onclick: open }, icon('open'), h('b', null, 'Open a PDF'), h('span', null, 'or drop one anywhere on this window')), h('div', { class: 'alt' }, h('button', { type: 'button', class: 'b', onclick: newDoc }, 'New blank document'), h('button', { type: 'button', class: 'b', onclick: async () => { try { const r = await fetch('./sample.pdf'); if (!r.ok) throw new Error(); await openFile(new File([await r.blob()], 'Sample.pdf', { type: 'application/pdf' }), undefined, false); } catch { toast('The sample couldn’t be loaded.', 'error'); } } }, 'Try the sample')),
+  startKeep({ file: openFile, draft: async (b, d) => {
+    await endText();
+    const { id } = await api.open(b);
+    // Counts as changed until it is saved.
+    await addTab(newTab(await api.markSaved(id, -1), d.name, d.handle));
+    toast(`Recovered ${d.name}. Save it to keep the changes.`);
+    return true;
+  } })));
 
 // ---- keyboard, clipboard and drag and drop
 window.addEventListener('keydown', (e) => {

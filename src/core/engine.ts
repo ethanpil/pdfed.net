@@ -58,6 +58,7 @@ class DocState {
   signed = false; wasEncrypted = false;
   constructor(readonly id: number, public doc: Doc) { this.pages = pageRefs(doc); }
 }
+type Change = (pe: PageEdit, q: Parsed) => { data: Uint8Array; sel: number[]; said?: Set<number>; left?: Set<number> };
 type Session = { ds: DocState; page: number; ref: Ref; item: Item | null; b: Block; limit: number; pending: number | null; dirty: boolean; hist: Snap[]; hi: number; mini: DocState; scale: number };
 type Snap = { chars: Ch[]; m: Mat; width: number; align: Align; leading: number; leads: Block['leads']; limit: number };
 /** Copied objects. `doc` and `res` are what `ops` refers to, `from` the document they were copied in at version `vi`. */
@@ -318,7 +319,7 @@ export class Engine {
     this.parse(s, page).items.forEach((it, i) => { if (it.objs.some((o) => want.has(o))) r.push(i); });
     return { page, items: r };
   }
-  private editPage(id: number, page: number, f: (pe: PageEdit, q: Parsed) => { data: Uint8Array; sel: number[]; said?: Set<number>; left?: Set<number> }): EditResult {
+  private editPage(id: number, page: number, f: Change): EditResult {
     const s = this.ds(id), q = this.parse(s, page), ref = s.pages[page];
     let sel: number[] = [];
     const r = this.tx(s, [ref.num], () => {
@@ -675,12 +676,17 @@ export class Engine {
   textCommit(): EditResult | null {
     const x = this.session;
     if (!x) return null;
-    const { b, ds } = x, empty = !b.chars.some((c) => c.u.trim());
     this.textCancel();
+    const w = this.textWriter(x);
+    return w && this.editPage(x.ds.id, w.page, w.f);
+  }
+  /** Writes the text being edited into its page. */
+  private textWriter(x: Session): { page: number; f: Change } | null {
+    const { b, ds } = x, empty = !b.chars.some((c) => c.u.trim());
     // Pages may have been added, moved or deleted while the text was open.
     const page = ds.pages.findIndex((r) => r.num === x.ref.num);
     if (page < 0 || !x.dirty || (empty && !x.item)) return null;
-    return this.editPage(ds.id, page, (pe, q) => {
+    return { page, f: (pe, q) => {
       const ops = empty ? '' : writeBlock(b, (st, g) => pe.font(st, (k) => this.faces.get(k), g));
       const n = (ops.match(/\]TJ\n/g) ?? []).length + (ops.match(/ l f\n/g) ?? []).length;
       if (!x.item) return this.append(q, ops, n);
@@ -689,7 +695,7 @@ export class Engine {
       const now = q.items.find((i) => i.objs[0] === was.objs[0] && same(i)) ?? q.items.find(same);
       if (!now) throw new Error('This text was changed or removed while it was being edited, so the edit wasn’t applied.');
       return rewrite(q.c, [now], empty ? null : () => ops, 'same', () => n, true);
-    });
+    } };
   }
   /** Format whole blocks without opening an editor. */
   async formatBlocks(id: number, page: number, items: number[], ops: TextOp[]): Promise<EditResult> {
@@ -1072,6 +1078,20 @@ export class Engine {
       for (const e of s.embeds.values()) if (doc.has(e.font.num)) for (const [r, o] of subsetObjects(e)) rep.set(r.num, o);
       return doc.save(new Set(refs.map((r) => r.num)), rep);
     } finally { if (only) doc.rollback(); }
+  }
+  /** A copy to recover unsaved work from, with the text still being typed, or null if there is none. Changes nothing. */
+  draft(id: number): Uint8Array | null {
+    const s = this.ds(id), x = this.session, w = x?.ds === s ? this.textWriter(x) : null;
+    if (!w) return s.doc.vi === s.savedVi ? null : this.save(id);
+    const fonts = [...s.embeds], ref = s.pages[w.page], q = this.parse(s, w.page);
+    try {
+      for (const [k, e] of fonts) if (!s.doc.has(e.font.num)) s.embeds.delete(k);
+      const pe = new PageEdit(s.doc, ref, s.embeds), o = w.f(pe, q);
+      pe.setData(o.data);
+      if (o.said) dropWording(s.doc, ref, o.said, o.left!);
+      return this.save(id);
+    } catch { s.doc.rollback(); return this.save(id); // better without that text than not at all
+    } finally { s.doc.rollback(); s.embeds.clear(); for (const [k, v] of fonts) s.embeds.set(k, v); }
   }
   version(id: number) { return this.ds(id).doc.vi; }
   /** `vi` is the version that was written, which may no longer be the current one. */
