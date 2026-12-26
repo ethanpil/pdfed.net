@@ -149,7 +149,7 @@ toolDown.sign = (ev) => {
   busy = true;
   void place(t, a.e.id, cur, [v[0], v[1]], room).finally(() => { busy = false; });
 };
-document.querySelector('#scroll')!.addEventListener('pointermove', (ev) => { if (app.tool !== 'sign' || !cur) return; const a = pageAt(ev as PointerEvent, true); hover = a && { pid: a.e.id, p: a.p }; overlay(); });
+document.querySelector('#scroll')!.addEventListener('pointermove', (ev) => { if (app.tool !== 'sign' || !cur || (ev as PointerEvent).pointerType === 'touch') return; const a = pageAt(ev as PointerEvent, true); hover = a && { pid: a.e.id, p: a.p }; overlay(); });
 extras.push((t, e) => {
   if (app.tool !== 'sign' || !cur || hover?.pid !== e.id) return [];
   const [w, q] = cur.k === 'type' ? [cur.t.length * 40, 100] : [cur.w, cur.h], k = Math.min(room[0] / w, room[1] / q), r = t.info.pages[e.i].rot % 180, W = (r ? q : w) * k, H = (r ? w : q) * k;

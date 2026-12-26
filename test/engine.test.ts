@@ -1647,10 +1647,19 @@ test('photos keep the colors that the file gives them, and damaged images are no
   const f = await e.pictureFile(id, 0, 0), b = Buffer.from(f.bytes), a = b.indexOf('ICC_PROFILE'), z = b.indexOf('ICC_PROFILE', a + 1);
   expect([f.type, a, b[a + 12], b[a + 13], b[z + 12], b[z + 13]]).toEqual(['jpg', 24, 1, 2, 2, 2]);
   expect(Buffer.compare(Buffer.concat([b.subarray(a + 14, z - 4), b.subarray(z + 14, z + 14 + 70000 - 65519)]), icc)).toBe(0);
+  // In the four inks of a printer, other apps would show it in other colors.
+  expect(e.pictureType(img('/ColorSpace[/ICCBased 6 0 R]/Filter[/ASCIIHexDecode/DCTDecode]', 'ffd8ffc00014080008000804011100021100031100041100ffd9', ['<</N 4/Length 1>>\nstream\n0\nendstream']), 0, 0)).toBe('png');
   // It can still be read as a picture.
   const plain = (h: string) => e.render(img('/ColorSpace/DeviceRGB/Filter[/ASCIIHexDecode/DCTDecode]', h), 0, REG).data;
   expect(diff(plain(b.toString('hex')), plain(jpg))).toBe(0);
   await expect(e.pictureFile(img('/ColorSpace/DeviceRGB/Filter[/ASCIIHexDecode/JPXDecode]', '00112233'), 0, 0)).rejects.toThrow('damaged');
+});
+test('a very long text can be put in at once', async () => {
+  const e = await makeEngine(), { id } = e.create(612, 792), long = 'word '.repeat(26000);
+  await e.textBegin(id, 0, null, 1, { m: [1, 0, 0, 1, 72, 700], width: 400, style: { family: 'arimo', bold: false, italic: false, under: false, size: 14, rgb: [0, 0, 0], label: '' } });
+  await e.textOp({ t: 'ins', at: 0, del: 0, text: 'ab' });
+  const { chars } = await e.textOp({ t: 'ins', at: 1, del: 0, text: long });
+  expect([chars.length, chars[0], chars.at(-1)]).toEqual([long.length + 2, 'a', 'b']);
 });
 test('whole words include their accents', () => {
   const at = (s: string, text: string) => matches([...s], { text, whole: true }).map((m) => m.a);

@@ -64,7 +64,7 @@ export const openFile = async (f: File, handle?: FileSystemFileHandle, recent = 
     if (!info) { toast('Not opened.'); return false; }
     await addTab(newTab(info, f.name, handle, used, f.size));
     if (recent) void remember(f.name, async () => new Uint8Array(await f.arrayBuffer()), f.size, handle);
-    toast(info.signed ? 'This PDF is digitally signed. Saving changes will invalidate the signature.' : info.wasEncrypted ? 'Unlocked. The copy you save won’t be password protected.' : info.form ? 'This PDF is a form. Click a field to fill it in.' : `Opened ${f.name}`);
+    toast(info.signed ? 'This PDF is digitally signed. Saving changes will invalidate the signature.' : info.wasEncrypted ? 'Unlocked. The copy you save won’t be password protected.' : info.form ? forFingers('This PDF is a form. Click a field to fill it in.') : `Opened ${f.name}`);
     return true;
   } catch (e) { toast((e as Error).message, 'error'); return false; }
 };
@@ -240,7 +240,7 @@ let told = false;
 const setShown = (show: boolean) => {
   if (!show) showSel();
   void edit(async (d) => { const { page, items } = d.sel; return items.length ? api.setHidden(d.info.id, page, items, !show, show ? items : []) : null; }).then((r) => {
-    if (r && !show && !told) { told = true; toast('Hidden, but still in the file when you save. Click the eye in the Objects list to show it again.'); }
+    if (r && !show && !told) { told = true; toast(forFingers('Hidden, but still in the file when you save. Click the eye in the Objects list to show it again.')); }
   });
 };
 const showAll = async () => { await endText(); void edit(async (d) => {
@@ -463,6 +463,8 @@ const find = (swap = false) => {
   show(swap);
   findBar = { of, inp, close, again: () => start(true), swap: () => show(true) };
   $('#float').append(el); inp.focus();
+  // On small screens, what was found at the top of a page would be behind the bar, so the view begins below it there.
+  new ResizeObserver(() => requestAnimationFrame(() => { const s = $('#stage'); s.classList.toggle('finding', !!findBar); if (el.offsetHeight) s.style.setProperty('--bar', `${$('#float').offsetTop + el.offsetHeight + 10}px`); })).observe(el);
 };
 on(['tabs'], () => { if (findBar && findBar.of !== app.cur) findBar.close(); });
 on(['doc'], () => findBar?.again());
@@ -502,7 +504,7 @@ const bar = $('.menubar');
 bar.append(h('span', { class: 'logo' }, h('img', { src: './icon.svg', alt: '' }), h('span', null, 'PDFed')));
 const names = Object.keys(MENUS);
 const openMenu = (n: string) => { const b = bar.querySelector<HTMLElement>(`[data-m="${n}"]`)!, r = b.getBoundingClientRect(); showMenu(MENUS[n](), r.left, r.bottom + 2, (d) => openMenu(names[(names.indexOf(n) + d + names.length) % names.length])); b.classList.add('open'); };
-for (const n of names) bar.append(h('button', { type: 'button', 'data-m': n, 'aria-haspopup': 'menu', onclick: (e: MouseEvent) => { if ((e.currentTarget as Element).classList.contains('open')) closeMenu(); else openMenu(n); }, onpointerenter: () => { if (menuOpen()) openMenu(n); } }, n));
+for (const n of names) bar.append(h('button', { type: 'button', 'data-m': n, 'aria-haspopup': 'menu', onclick: (e: MouseEvent) => { if ((e.currentTarget as Element).classList.contains('open')) closeMenu(); else openMenu(n); }, onpointerenter: (e: PointerEvent) => { if (e.pointerType !== 'touch' && menuOpen()) openMenu(n); } }, n)); // a finger that gets there taps as well, and the tap would close it again
 
 const zoomItems = (): MenuItem[] => { const z = app.cur!.zoom; return [...[0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4].map((v) => ({ label: `${v * 100}%`, on: Math.abs(z - v) < 0.005, run: () => setZoom(v) })), '-', { label: 'Fit width', key: `${C}2`, run: () => fit('width') }, { label: 'Fit page', key: `${C}0`, run: () => fit('page') }]; };
 const drawActions = () => {

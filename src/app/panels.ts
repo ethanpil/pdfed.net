@@ -298,6 +298,9 @@ const drawPanel = () => {
 };
 on(['sel', 'doc', 'content', 'page', 'tabs'], drawPanel);
 drawTabs();
+// Only the rows in sight are drawn, and there are none while the panel is away.
+let high = 0;
+new ResizeObserver(() => { const was = high; high = panel.clientHeight; if (high && !was) drawPanel(); else if (high > was) panel.onscroll?.(new Event('scroll')); }).observe(panel);
 
 // ---- page thumbnails
 const list = h('div', { class: 'plist', role: 'listbox', 'aria-label': 'Pages', 'aria-multiselectable': 'true', tabindex: '0' });

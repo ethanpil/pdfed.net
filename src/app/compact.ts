@@ -6,6 +6,7 @@ import { app, busy, cached, emit, noSel, on, type Tab, type Tool } from './app';
 import { $, btn, h, hex, icon, redraw, showMenu, toast, unhex, type MenuItem } from './dom';
 import { cmd } from './commands';
 import { organize, organizing } from './files';
+import { toBox } from './notes';
 import { markPicked, pickAll, picked, unpickText } from './pick';
 import { panelTab } from './panels';
 import { statsText } from './stats';
@@ -19,17 +20,20 @@ export const phone = () => body.classList.contains('phone');
 // ---- sheets
 let sheet: 'props' | 'panel' | null = null;
 const dock = $('#dock'), title = h('b');
-const setSheet = (n: typeof sheet, full = false) => {
+/** Opens a sheet or closes the one that is open. After that the keyboard comes back for whoever was typing, unless `over` says that this is done. */
+const setSheet = (n: typeof sheet, full = false, over = false) => {
   const was = sheet;
   sheet = n;
   body.classList.toggle('sheet', !!n); body.classList.toggle('sh-props', n === 'props'); body.classList.toggle('sh-panel', n === 'panel'); body.classList.toggle('sh-full', !!n && full);
   dock.style.height = '';
   // The keyboard and a sheet leave no room for the page.
   keyboard.away = !!n;
-  if (n && (text || document.querySelector('.boxed'))) (document.activeElement as HTMLElement | null)?.blur(); else if (!n && was && text) toText();
+  if (n && (text || document.querySelector('.boxed'))) (document.activeElement as HTMLElement | null)?.blur(); else if (!n && was && !over && !toBox()) toText();
   draw();
   if (n) requestAnimationFrame(() => { const t = app.cur, c = t && cached(t, t.sel.page), b = t && c && selBox(t, c); if (b) reveal(t.sel.page, b); });
 };
+// Touching the words being edited brings the keyboard back as well.
+document.addEventListener('focusin', (e) => { if (sheet && (e.target as Element).matches('#ta,.boxed')) setSheet(null); });
 export const openSheet = (n: 'props' | 'panel') => { if (phone()) setSheet(n); else setSide('dock', true); };
 const grab = h('div', { class: 'shead' }, h('i', { 'aria-hidden': 'true' }), title, btn('close', 'Close', () => setSheet(null)));
 dock.prepend(grab);
@@ -79,7 +83,7 @@ const placeSides = () => { for (const n of ['pages', 'dock'] as const) $(`#${n}`
 export const setSide = (n: 'pages' | 'dock', show = !sideOpen(n)) => {
   if (phone() || show === sideOpen(n)) return;
   if (wide.matches) { both[n] = show; try { localStorage.setItem(KEY, JSON.stringify(both)); } catch { /* only for now, then */ } } else single = show ? n : null;
-  placeSides(); emit('tool');
+  placeSides(); emit('tool', 'page');
 };
 type Act = { ic?: string; label: string; run: (e: MouseEvent) => unknown; on?: boolean; off?: boolean; el?: Node };
 const act = (a: Act) => h('button', { type: 'button', class: a.on ? 'pb on' : 'pb', disabled: !!a.off, 'aria-pressed': a.on === undefined ? undefined : String(a.on), onclick: a.run }, a.el ?? icon(a.ic!), h('span', null, a.label));
@@ -121,7 +125,7 @@ const forText = (): Node[] => {
   const st = textStyleNow(), al = text!.st.align, plain = (s: string, css: string) => h('i', { class: 'pg1', style: css, 'aria-hidden': 'true' }, s);
   if (!st) return [];
   const c = h('input', { type: 'color', value: hex(st.rgb), 'aria-label': 'Text color', onchange: () => formatText({ rgb: unhex(c.value) }) }), size = (by: number) => () => formatText({ size: Math.max(1, Math.round(st.size + by)) });
-  return context({ ic: 'check', label: 'Done', run: () => { setSheet(null); void finishText(); } }, options('Font') && { ...options('Font')!, ic: 'text' },
+  return context({ ic: 'check', label: 'Done', run: () => { setSheet(null, false, true); void finishText(); } }, options('Font') && { ...options('Font')!, ic: 'text' },
     { el: plain('A−', 'font-size:13px'), label: 'Smaller', run: size(st.size > 24 ? -2 : -1) }, { el: plain('A+', 'font-size:17px'), label: `${Math.round(st.size * 10) / 10} pt`, run: size(st.size > 24 ? 2 : 1) },
     { el: plain('B', 'font-weight:800'), label: 'Bold', on: st.bold, run: () => formatText({ bold: !st.bold }) }, { el: plain('I', 'font-style:italic;font-family:Georgia,serif'), label: 'Italic', on: st.italic, run: () => formatText({ italic: !st.italic }) }, { el: plain('U', 'text-decoration:underline'), label: 'Underline', on: st.under, run: () => formatText({ under: !st.under }) },
     h('label', { class: 'pb' }, c, h('span', null, 'Color')), { ic: ['left', 'center', 'right', 'justify'][al], label: 'Align', run: () => void textSend({ t: 'para', align: ((al + 1) % 4) as Align }) },
@@ -140,18 +144,19 @@ const forObjects = (t: Tab): Node[] => {
 let was = '';
 const draw = () => {
   // Fingers get the bar for what is selected in larger windows too, on top of the page.
-  if (!phone() && !fingers()) { app.more = false; foot.replaceChildren(); return; }
+  if (!phone() && !fingers()) { app.more = false; foot.replaceChildren(); $('#stage').classList.remove('barred'); return; }
   title.textContent = sheet === 'panel' ? 'On this page' : $('#props h3')?.textContent || 'Options';
   const t = app.cur, any = !!t && !!(t.sel.items.length || t.sel.annots.length);
   if (!any && app.more) app.more = false;
   if (phone()) drawTop();
   const n = t?.info.pages.length ?? 0, say = `${(t?.page ?? 0) + 1} / ${n}`;
-  pill.hidden = n < 2 || organizing(); if (pill.textContent !== say) pill.textContent = say;
+  pill.hidden = n < 2 || organizing() || !!crop; if (pill.textContent !== say) pill.textContent = say;
   pill.setAttribute('aria-label', `Page ${(t?.page ?? 0) + 1} of ${n}, show all pages`);
   const boxed = document.querySelector('.boxed'), kind = !t || organizing() || crop ? '' : text ? 'text' : boxed ? 'box' : any ? 'sel' : picked ? 'picked' : 'tools', row = foot.querySelector('.pbar .prow'), x = kind === was ? row?.scrollLeft ?? 0 : 0;
   was = kind;
-  const main = kind === 'text' ? forText() : kind === 'box' ? context({ ic: 'check', label: 'Done', run: () => { setSheet(null); void endText().then(() => setTool('select')); } }, options()) : kind === 'sel' ? forObjects(t!) : kind === 'picked' ? context({ ic: 'close', label: 'Done', run: () => { unpickText(); draw(); } }, { ic: 'copy', label: 'Copy', run: d.copyText }, ...(['highlight', 'underline', 'strike', 'redact'] as const).map((m) => ({ ic: m, label: { highlight: 'Highlight', underline: 'Underline', strike: 'Strike out', redact: 'Redact' }[m], run: () => markPicked(m) })), { ic: 'read', label: 'Select all', run: () => void pickAll() }) : kind === 'tools' && phone() ? tools() : [];
+  const main = kind === 'text' ? forText() : kind === 'box' ? context({ ic: 'check', label: 'Done', run: () => { setSheet(null, false, true); void endText().then(() => setTool('select')); } }, options()) : kind === 'sel' ? forObjects(t!) : kind === 'picked' ? context({ ic: 'close', label: 'Done', run: () => { unpickText(); draw(); } }, { ic: 'copy', label: 'Copy', run: d.copyText }, ...(['highlight', 'underline', 'strike', 'redact'] as const).map((m) => ({ ic: m, label: { highlight: 'Highlight', underline: 'Underline', strike: 'Strike out', redact: 'Redact' }[m], run: () => markPicked(m) })), { ic: 'read', label: 'Select all', run: () => void pickAll() }) : kind === 'tools' && phone() ? tools() : [];
   redraw(foot, ...(kind === 'tools' && phone() ? [tray()].filter((v): v is HTMLElement => !!v) : []), ...(main.length ? [h('div', { class: `pbar k-${kind}` }, ...main)] : []));
+  $('#stage').classList.toggle('barred', !!crop || (!phone() && !!main.length));
   const now = foot.querySelector('.pbar .prow');
   if (now && x) now.scrollLeft = x;
 };
@@ -164,7 +169,7 @@ export const startPhone = (deps: Deps) => {
     if (v) $('main').after(foot); else $('#stage').append(foot);
     placeSides(); draw();
   };
-  small.addEventListener('change', set); wide.addEventListener('change', () => { placeSides(); emit('tool'); }); set();
+  small.addEventListener('change', set); wide.addEventListener('change', () => { placeSides(); emit('tool', 'page'); }); set();
   // Turned on its side, a page that filled the window still does.
   const scroll = $('#scroll');
   new ResizeObserver(() => {

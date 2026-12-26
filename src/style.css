@@ -53,7 +53,8 @@ main{flex:1;display:flex;min-height:0}
 .org main{position:relative}
 .phone .pages,.dock[hidden]{display:none}
 .org .pages{display:flex;position:absolute;inset:0;width:auto;z-index:6;border:0}
-.org .phead{display:none}
+/* The bars over the page are for that, and would cover the button to get back to it on a phone. */
+.org .phead,.org #float{display:none}
 .org .otool{display:flex;gap:6px;padding:8px 12px;border-bottom:1px solid var(--line);align-items:center;overflow-x:auto;flex:none}
 .org .plist{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));align-content:start;gap:12px 0;padding:16px}
 .org .pg{justify-content:flex-end;padding:8px 0}
@@ -150,7 +151,7 @@ textarea{resize:vertical;min-height:62px;line-height:1.45}
 .status{display:flex;align-items:center;height:28px;background:var(--chrome);border-top:1px solid var(--line);padding:0 8px;gap:4px;color:var(--dim)}
 .status{container-type:inline-size}
 .status .side{display:flex;align-items:center;gap:4px;flex:1 1 0;min-width:max-content}
-.status .side:has(.hint){min-width:0}
+.status .side:first-child{min-width:0}
 .status .side.end{justify-content:flex-end}
 .status .side>*{flex:none}
 .status .side .hint{margin:0;flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 12px}
@@ -175,7 +176,7 @@ textarea{resize:vertical;min-height:62px;line-height:1.45}
 .wel .src{display:inline-flex;align-items:center;gap:7px;color:var(--fg);font-size:13px;margin:0 0 20px;text-decoration:none}
 .wel .src:hover{text-decoration:underline}
 .wel .src .ic{fill:currentColor;stroke:none;width:18px;height:18px}
-.wel p:has(+.src){margin-bottom:12px}
+.wel h1+p{margin-bottom:12px}
 .wel .zone{display:flex;flex-direction:column;align-items:center;gap:12px;width:100%;border:2px dashed var(--soft);border-radius:10px;padding:40px 20px;font-size:14px}
 .wel .zone:hover{border-color:var(--acc)}
 .wel .zone .ic{width:36px;height:36px;color:var(--acc)}
@@ -196,7 +197,7 @@ textarea{resize:vertical;min-height:62px;line-height:1.45}
 .menu .on::before{content:"✓";position:absolute;left:8px}
 .menu kbd{font:inherit;opacity:.7}
 .menu hr{border:0;border-top:1px solid var(--soft);margin:4px 6px}
-dialog{border:1px solid var(--soft);border-radius:10px;background:var(--panel);color:var(--fg);box-shadow:var(--shadow);padding:18px 20px;width:min(380px,calc(100vw - 24px));max-height:calc(var(--vh) - 24px)}
+dialog{top:var(--vt,0px);bottom:calc(100% - var(--vh) - var(--vt,0px));border:1px solid var(--soft);border-radius:10px;background:var(--panel);color:var(--fg);box-shadow:var(--shadow);padding:18px 20px;width:min(380px,calc(100vw - 24px));max-height:calc(var(--vh) - 24px)}
 dialog.wide{width:min(620px,calc(100vw - 24px))}
 dialog::backdrop{background:#0008}
 dialog h2{margin:0 0 12px;font-size:16px}
@@ -225,7 +226,7 @@ dialog footer{display:flex;gap:8px;margin-top:16px}.grow{flex:1}
 .bar .tx{font-size:12px;font-weight:600}
 .bar .tx[aria-pressed=true]{background:var(--acc);color:var(--accfg)}
 .bar .up .ic{transform:rotate(180deg)}
-#toast{position:fixed;left:50%;bottom:44px;transform:translate(-50%,12px);background:#111;color:#fff;padding:9px 16px;border-radius:8px;opacity:0;pointer-events:none;transition:.18s;max-width:min(560px,90vw);z-index:80;font-size:13px;box-shadow:var(--shadow)}
+#toast{--up:44px;position:fixed;left:50%;bottom:calc(100% - var(--vh) - var(--vt,0px) + var(--up));transform:translate(-50%,12px);background:#111;color:#fff;padding:9px 16px;border-radius:8px;opacity:0;pointer-events:none;transition:.18s;max-width:min(560px,90vw);z-index:80;font-size:13px;box-shadow:var(--shadow)}
 #toast.show{opacity:1;transform:translate(-50%,0)}#toast.error{background:#a3261f}
 #drop{position:fixed;inset:0;background:#000a;display:none;place-items:center;z-index:90;font-size:22px;color:#fff;pointer-events:none}
 #drop.show{display:grid}
@@ -290,7 +291,7 @@ input.ff::selection,textarea.ff::selection{background:#2f8cff55}
 .ptrow .prow{flex:1}
 .pout.side{display:none}
 .pbar{height:58px}
-.k-tools>.pb{flex:1;padding:0 2px}
+.k-tools>.pb{flex:1;min-width:0;padding:0 2px}
 .pbar .prow{flex:1}
 .prow{overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}
 .pout{flex:none;display:flex;border-right:1px solid var(--soft)}
@@ -324,7 +325,7 @@ input.ff::selection,textarea.ff::selection{background:#2f8cff55}
 .menu.low kbd{display:none}
 .menu.low .on::before{left:auto;right:16px}
 .mt{margin:0;padding:10px 16px 8px;color:var(--dim);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.phone #toast{bottom:calc(76px + env(safe-area-inset-bottom))}
+.phone #toast{--up:calc(76px + env(safe-area-inset-bottom))}
 .touch .zone>span{display:none}
 @media (max-height:480px){
 .phone .ptop{height:42px;padding-top:0}.phone .ptop .ib,.pname{height:42px}
@@ -369,6 +370,7 @@ input.ff::selection,textarea.ff::selection{background:#2f8cff55}
 .touch dialog .seg button{height:40px;min-width:44px}
 .touch .phead .ib{width:38px;height:40px}
 .touch .phead{height:42px}
+.touch:not(.phone) .top{height:43px}
 .touch:not(.phone) .menubar{height:42px}
 .touch:not(.phone) .menubar button{height:40px;padding:0 12px;font-size:14px}
 .touch:not(.phone) .actions{height:48px}
@@ -381,14 +383,21 @@ input.ff::selection,textarea.ff::selection{background:#2f8cff55}
 .touch:not(.phone) .tools .ib{width:43px;height:42px;flex:none}
 .touch:not(.phone) .status{height:38px}
 .touch:not(.phone) .status .ib{width:40px;height:36px}
-.touch:not(.phone) .status input:not([type=range]){height:30px;font-size:16px}
+.touch:not(.phone) .status input:not([type=range]){width:64px;height:30px;font-size:16px}
 .touch:not(.phone) .menu:not(.low) button{min-height:42px;font-size:15px;padding:4px 16px;align-items:center}
 .touch:not(.phone) .menu:not(.low){max-height:calc(var(--vh) - 16px);overflow-y:auto}
 .touch:not(.phone) .pfoot:not(:empty){display:block;position:absolute;left:50%;bottom:14px;transform:translateX(-50%);z-index:7;max-width:calc(100% - 20px);background:var(--panel);border:1px solid var(--soft);border-radius:12px;box-shadow:var(--shadow);overflow:hidden}
 /* So that the end of the last page can be scrolled out from behind it. */
-.touch:not(.phone) .stage:has(>.pfoot:not(:empty)) .content{margin-bottom:74px}
-.touch:not(.phone) #toast{bottom:120px}
-@media (max-height:980px){
+.barred .content{margin-bottom:74px}
+:is(.touch,.phone) .finding .scroll{top:min(var(--bar),60%)}
+/* The bar for cropping goes there too. At the top it would lie on the handles, and those can't be scrolled out from behind it. */
+:is(.touch,.phone) #float{left:10px;bottom:calc(10px + env(safe-area-inset-bottom))}
+:is(.touch,.phone) .cropbar{flex-wrap:wrap;justify-content:flex-end;margin-top:auto;align-self:center;max-width:100%}
+:is(.touch,.phone) .cropbar span{flex:1 1 100px}
+@media (max-width:640px){.phone .cropbar span{flex-basis:100%}}
+.phone .barred .content{margin-bottom:calc(110px + env(safe-area-inset-bottom))}
+.touch:not(.phone) #toast{--up:120px}
+@media (max-height:1003px){
 .touch:not(.phone) .tools{display:grid;grid-template-columns:43px 43px;width:95px;align-content:start}
 .touch:not(.phone) .tools hr{grid-column:1/-1}
 }

@@ -44,11 +44,11 @@ export const icon = (n: string) => s('svg', { viewBox: n === 'github' ? '0 0 16 
 export const btn = (ic: string, label: string, on: (e: MouseEvent) => void, p: Props = {}) => h('button', { type: 'button', class: 'ib', title: label, 'aria-label': label, onclick: on, ...p }, icon(ic));
 
 let toastTimer = 0;
-/** There is nothing to click with a finger. */
+/** There is nothing to click with a finger. Only for words of the app, as names of files can have these in them too. */
 export const forFingers = (s: string) => (document.body.classList.contains('touch') ? s.replace(/Press Esc or click/g, 'Tap').replace(/Double-click/g, 'Double-tap').replace(/double-click/g, 'double-tap').replace(/\bClick\b/g, 'Tap').replace(/\bclick\b/g, 'tap').replace('triple-click', 'triple-tap').replace(' on the left', ' below').replace(/, and press Tab for the next one/, '') : s);
 export const toast = (msg: string, kind: 'info' | 'error' = 'info') => {
   const t = $('#toast');
-  t.textContent = forFingers(msg); t.className = `show ${kind}`;
+  t.textContent = msg; t.className = `show ${kind}`;
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => (t.className = ''), Math.max(3200, msg.length * 55));
 };

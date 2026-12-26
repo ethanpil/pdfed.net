@@ -17,6 +17,7 @@ const srv = serve(), base = `http://localhost:${srv.address().port}/pdfed.net/`;
 const ctx = await (own ? await pw[kind].launch() : browser).newContext({ viewport: { width: 1360, height: 860 }, deviceScaleFactor: 1, acceptDownloads: true, ...device });
 const page = await ctx.newPage(), errs = [];
 ctx.setDefaultTimeout(10000);
+page.on('filechooser', () => {}); // without anyone who listens all the time, the browser can drop the request for a file before a test asks for it
 page.on('pageerror', (e) => errs.push('pageerror ' + e.message));
 page.on('console', (m) => m.type() === 'error' && errs.push('console ' + m.text()));
 page.on('request', (r) => { if (!r.url().startsWith(base) && !/^(blob|data):/.test(r.url())) errs.push('outside request ' + r.url()); });
@@ -87,6 +88,17 @@ await open(words('Some words', 700)); await page.mouse.move(...(await spot(102, 
 for (const clickCount of [1, 2]) { await page.mouse.down({ clickCount }); await idle(60); await page.mouse.up({ clickCount }); await idle(100); }
 await idle(600);
 ok('a double-click on the first letter opens the text too', (await heading()) === 'Editing text', await heading());
+
+// The menu for the text being edited, on a word and away from it
+const caret = () => page.evaluate(() => { const t = document.querySelector('#ta'); return [t.selectionStart, t.selectionEnd].join(); }), menuAt = async (x, y) => { await page.mouse.click(...(await spot(x, y)), { button: 'right' }); await idle(300); const c = await caret(); await page.keyboard.press('Escape'); await idle(200); return c; };
+await page.keyboard.press('ArrowRight'); const c0 = await caret(), c1 = await menuAt(300, 500), c2 = await menuAt(200, 84);
+ok('the menu picks a word only where there is one', c1 === c0 && c2 === '5,10', [c0, c1, c2].join(' | '));
+await page.keyboard.press('End'); await page.evaluate(() => document.querySelector('#ta').setSelectionRange(2, 2)); await idle(300); const shown = await page.evaluate(() => { const c = document.querySelector('.caret').getBoundingClientRect(), p = document.querySelector('.page').getBoundingClientRect(); return (c.x - p.x) / p.width * 612; }), typed = () => page.evaluate(() => document.querySelector('#ta').value);
+await page.keyboard.type('X'); await idle(400); ok('the caret that is shown follows keys that only fields know', Math.abs(shown - 129) < 4 && (await typed()) === 'SoXme words', [shown, await typed()].join());
+await page.keyboard.press('Escape'); await idle(500); await page.keyboard.press('t'); await page.mouse.click(...(await spot(100, 400))); await page.keyboard.type('arrow'); await idle(700); ok('what is typed before the text is there goes into it', (await typed()) === 'arrow', await typed());
+await page.keyboard.press('Escape'); await idle(500); await page.keyboard.press('v'); await page.mouse.dblclick(...(await spot(112, 400))); await page.keyboard.press('End'); await page.keyboard.type('s fly'); await idle(700); ok('and keys that move the caret count then, too', (await typed()) === 'arrows fly', await typed());
+await page.evaluate(() => { const d = new DataTransfer(); d.setData('text/plain', 'word '.repeat(26000)); document.querySelector('#ta').dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); }); await idle(4000);
+ok('a very long text can be pasted', (await typed()).length > 130000, (await typed()).length);
 
 clean('text', errs);
 };
@@ -363,6 +375,11 @@ await page.locator('#props [aria-label="Align center"]').click(); await idle(); 
 await set('Line spacing', '30'); await page.keyboard.press('Enter'); await idle(); await page.keyboard.type('x'); await page.getByRole('button', { name: 'Fit width' }).click(); await idle(400); await page.keyboard.type('t'); await idle();
 await page.keyboard.press('Control+a'); await set('Size', '20'); await page.keyboard.press('Enter'); await idle(400); await page.keyboard.press('End'); await page.keyboard.type('!'); await idle(300); await page.keyboard.press('Escape'); await idle(600);
 ok('typing goes on in the text after using other controls', (await listed()).join() === 'Some wordsnext!', await listed());
+
+// The list of objects is long enough for the panel again after that was away
+await open(Array.from({ length: 60 }, (_, i) => `${40 + (i % 6) * 90} ${700 - Math.floor(i / 6) * 60} 60 30 re f`).join('\n')); const side = () => page.locator('#actions').getByRole('button', { name: 'Properties panel' }).click(), rows = await page.locator('#panel .ob').count();
+await side(); await page.mouse.click(...(await spot(300, 760))); await idle(400); await page.keyboard.press('Escape'); await idle(300); await side(); await idle(500);
+ok('the list of objects fills its panel after that was hidden', rows > 15 && (await page.locator('#panel .ob').count()) >= rows, [rows, await page.locator('#panel .ob').count()].join());
 clean('side panel', errs);
 };
 const late = async () => {
@@ -673,8 +690,7 @@ const { page, errs, idle, open, spot } = await start();
 ok('the welcome screen links to the source', await page.locator('.wel a.src').getAttribute('href') === 'https://github.com/ethanpil/pdfed.net' && (await page.locator('.wel p').first().textContent()).startsWith('Nothing is ever sent to a remote server.'));
 await open(words('Picture', 700)); await idle(500);
 const px = Buffer.from(await page.evaluate(async () => { const c = document.createElement('canvas'); c.width = 60; c.height = 40; const g = c.getContext('2d'); g.fillStyle = '#c03020'; g.fillRect(0, 0, 60, 40); g.fillStyle = '#2040c0'; g.fillRect(10, 10, 20, 20); return c.toDataURL('image/png').split(',')[1]; }), 'base64');
-// The test browser sometimes loses the first request for the dialog.
-const ask = () => { const p = page.waitForEvent('filechooser', { timeout: 4000 }); void page.keyboard.press('i'); return p; }, pick = ask().catch(ask); await (await pick).setFiles({ name: 'x.png', mimeType: 'image/png', buffer: px }); await idle(900);
+const pick = page.waitForEvent('filechooser'); await page.keyboard.press('i'); await (await pick).setFiles({ name: 'x.png', mimeType: 'image/png', buffer: px }); await idle(900);
 await page.keyboard.press('Escape'); const at = await spot(306, 396); await page.mouse.click(...at, { button: 'right' }); await idle(300);
 const got = page.waitForEvent('download'); await page.getByRole('menuitem', { name: 'Export this image…' }).click(); const d = await got, b = fs.readFileSync(await d.path());
 ok('an image can be exported from its menu', /^.+ image\.png$/.test(d.suggestedFilename()) && b.readUInt32BE(16) === 60 && b.readUInt32BE(20) === 40, d.suggestedFilename());
@@ -688,7 +704,8 @@ clean('exporting', errs);
 const phoneTyping = async () => {
 const { page, errs, idle, open, spot } = await start(null, false, { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
 const cdp = await page.context().newCDPSession(page), T = (type, ...pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
-const tap = async (p, n = 1) => { for (; n; n--) { await T('touchStart', p); await idle(30); await T('touchEnd'); await idle(90); } await idle(700); };
+// Nobody waits for the answers to touches that belong together: a busy machine can take so long for them that a tap or a swipe counts as holding still.
+const tap = async (p, n = 1) => { for (; n; n--) { void T('touchStart', p); await idle(30); void T('touchEnd'); await idle(90); } await idle(700); };
 const field = () => page.evaluate(() => { const t = document.querySelector('#ta'); return t && [t.value, t.selectionStart, t.selectionEnd, document.activeElement === t].join('|'); });
 const compose = (text) => cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length }), put = (text) => cdp.send('Input.insertText', { text });
 await open(words('Hello wrld', 700)); await idle(500);
@@ -752,6 +769,8 @@ const carry = async (a, b) => { await T('touchStart', a); await idle(550); for (
 const act = async (n) => { await page.locator('#actions').getByRole('button', { name: n }).tap(); await idle(400); };
 ok('a tablet keeps the desktop, with one panel', (await see('.menubar')) && (await see('#dock')) && !(await see('#pages')) && !(await see('.ptop')) && !(await see('.pfoot')));
 await act('Pages panel'); ok('pages take the place of the other', (await see('#pages')) && !(await see('#dock'))); await act('Pages panel'); ok('or neither shows', !(await see('#pages')) && !(await see('#dock')));
+const top = (n) => page.locator('.menubar button').filter({ hasText: n }).tap(); await top('File'); await idle(300); await top('Edit'); await idle(300); ok('a tap goes on from one menu to the next', (await page.locator('.menubar .open').allInnerTexts()).join() === 'Edit' && (await page.getByRole('menuitem', { name: 'Undo' }).isVisible())); await page.keyboard.press('Escape'); await idle(200);
+ok('what is in the bars fits into them', await page.evaluate(() => { const b = document.querySelector('.menubar button').getBoundingClientRect(), z = document.querySelector('#status .z'), was = z.value; z.value = '1600%'; const fits = z.scrollWidth <= z.clientWidth; z.value = was; return fits && b.top >= 0 && b.bottom <= document.querySelector('#actions').getBoundingClientRect().top; }));
 await at(300, 200); ok('fingers get a bar for what is selected', (await has('Crop')) && (await has('Style'))); await snap('55-tablet'); await B('Style'); ok('which can bring the panel back', (await see('#dock')) && !(await has('Style')));
 await B('Select more'); await at(200, 400); ok('and select several', await has('Group')); await B('Deselect'); ok('then it is gone', !(await see('.pfoot')));
 const l0 = await listed(); await carry(await mid(page.locator('#panel .ob').nth(1)), await mid(page.locator('#panel .ob').nth(4))); const l1 = await listed(); ok('objects are put in order with a finger', l1.length === l0.length && l1[0] === l0[0] && l1[1] === l0[2] && l1.indexOf(l0[1]) === 3, l1.join(' | '));
@@ -768,9 +787,9 @@ const touching = async () => {
 const { page, errs, snap, idle, spot } = await start(null, false, { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
 const cdp = await page.context().newCDPSession(page), T = (type, ...pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
 const mid = (a, b, i, n) => [a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n];
-const swipe = async (a, b, n = 8) => { await T('touchStart', a); for (let i = 1; i <= n; i++) { await T('touchMove', mid(a, b, i, n)); await idle(16); } await idle(60); await T('touchEnd'); await idle(700); };
-const tap = async (p, n = 1) => { for (; n; n--) { await T('touchStart', p); await idle(30); await T('touchEnd'); await idle(90); } await idle(500); };
-const pinch = async (a, b, a2, b2, n = 8) => { await T('touchStart', a); await T('touchStart', a, b); for (let i = 1; i <= n; i++) { await T('touchMove', mid(a, a2, i, n), mid(b, b2, i, n)); await idle(16); } await T('touchEnd'); await idle(700); };
+const swipe = async (a, b, n = 8) => { void T('touchStart', a); for (let i = 1; i <= n; i++) { await T('touchMove', mid(a, b, i, n)); await idle(16); } await idle(60); await T('touchEnd'); await idle(700); };
+const tap = async (p, n = 1) => { for (; n; n--) { void T('touchStart', p); await idle(30); void T('touchEnd'); await idle(90); } await idle(500); };
+const pinch = async (a, b, a2, b2, n = 8) => { void T('touchStart', a); await T('touchStart', a, b); for (let i = 1; i <= n; i++) { await T('touchMove', mid(a, a2, i, n), mid(b, b2, i, n)); await idle(16); } await T('touchEnd'); await idle(700); };
 const top = () => page.evaluate(() => document.querySelector('#scroll').scrollTop), wide = () => page.locator('.page').first().evaluate((e) => e.getBoundingClientRect().width), box = () => page.evaluate(() => { const r = document.querySelector('.bx')?.getBoundingClientRect(); return r && [r.x, r.y, r.width, r.height]; });
 await swipe([200, 600], [200, 350]); ok('a finger scrolls the page', (await top()) > 150 && !(await box()), await top());
 await swipe([200, 300], [200, 700]); ok('and back', (await top()) < 5);
@@ -792,7 +811,58 @@ await swipe([200, 300], [200, 700]); await page.keyboard.press('r'); await swipe
 await page.keyboard.press('q'); await swipe([100, 500], [180, 420]); await page.keyboard.type('Look'); await page.keyboard.press('Escape'); await idle(700); const tipAt = () => page.locator('circle.hd[data-tip]').evaluate((e) => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }), t1 = await tipAt(); await T('touchStart', [t1[0] - 14, t1[1] + 8]); await T('touchMove', [t1[0] - 13, t1[1] + 8]); await T('touchEnd'); await idle(700); const t2 = await tipAt(); ok('touching near the tip of a callout leaves it there', Math.hypot(t2[0] - t1[0], t2[1] - t1[1]) < 2, [t1, t2].join());
 clean('touching', errs);
 };
-const parts = { tablet, phone, phoneTyping, exporting, status, touching, noting, filing, stamping, placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);
+/** Fingers next to other things: what is selected, words being typed, a sheet, the keyboard and a pen. */
+const hands = async () => {
+// Stands in for the keyboard on the screen, which this browser doesn't have.
+const { page, errs, idle, spot, open } = await start(() => { window.high = 0; const d = Object.getOwnPropertyDescriptor(VisualViewport.prototype, 'height'); Object.defineProperty(VisualViewport.prototype, 'height', { get() { return window.high || d.get.call(this); } }); }, false, { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true });
+const cdp = await page.context().newCDPSession(page), T = (type, ...pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) }), mid = (a, b, i, n) => [a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n];
+const tap = async (p, n = 1) => { for (; n; n--) { void T('touchStart', p); await idle(30); void T('touchEnd'); await idle(90); } await idle(700); }, swipe = async (a, b, n = 8) => { void T('touchStart', a); for (let i = 1; i <= n; i++) { await T('touchMove', mid(a, b, i, n)); await idle(16); } await idle(60); await T('touchEnd'); await idle(700); };
+const pinch = async (a, b, a2, b2, n = 8) => { void T('touchStart', a); await T('touchStart', a, b); for (let i = 1; i <= n; i++) { await T('touchMove', mid(a, a2, i, n), mid(b, b2, i, n)); await idle(16); } await T('touchEnd'); await idle(700); };
+const B = async (n) => { await page.locator('.pfoot').getByRole('button', { name: n, exact: true }).tap(); await idle(500); }, M = async (n) => { await page.getByRole('menuitem', { name: n }).tap(); await idle(500); }, see = (s) => page.locator(s).isVisible(), shut = async () => { await page.locator('.shead button').tap(); await idle(400); };
+const box = () => page.evaluate(() => { const r = document.querySelector('.bx')?.getBoundingClientRect(); return r && [r.x, r.y, r.width, r.height]; }), near = (a, b, dx = 0, dy = 0, d = 8) => !!a && !!b && Math.abs(b[0] - a[0] - dx) < d && Math.abs(b[1] - a[1] - dy) < d, wide = () => page.locator('.page').first().evaluate((e) => e.getBoundingClientRect().width), top = () => page.evaluate(() => document.querySelector('#scroll').scrollTop);
+const boxed = () => page.evaluate(() => { const t = document.querySelector('.boxed'); return t && [t.value, document.activeElement === t].join('|'); });
+await open(words('Hello world', 600), words('Two', 700)); const at = await spot(150, 184); await tap(at); const a = await box(); await tap(at); await tap(await spot(300, 500)); const none = await box(); await tap(at);
+ok('tapping what is selected again leaves it in its place', !!a && !none && near(a, await box(), 0, 0, 2), [a, none, await box()].join(' | '));
+await open('2 w 300 600 m 300 300 l S'); const l = await spot(300, 340); await tap(l); const l1 = await box(); await swipe([l[0] + 7, l[1]], [l[0] + 67, l[1] + 40]); ok('something narrow moves both ways with a finger next to it', near(l1, await box(), 60, 40), [l1, await box()].join(' | '));
+
+// A text box
+await open(words('Hello', 700), words('Two', 700)); await B('Comment'); await B('Text box'); await tap(await spot(150, 300)); await page.keyboard.type('Some words'); const w = await wide(), t0 = await top();
+await swipe([200, 600], [200, 450]); ok('a finger scrolls while words are typed into a box', (await boxed()) === 'Some words|true' && (await wide()) === w && (await top()) - t0 > 80, [await boxed(), w, await wide(), t0, await top()].join());
+await pinch([150, 420], [240, 420], [130, 420], [270, 420]); ok('and two zoom', (await boxed()) === 'Some words|true' && (await wide()) > w * 1.2, [await boxed(), w, await wide()].join());
+await B('Options'); await page.locator('#props').getByRole('button', { name: 'Bold' }).tap(); await idle(400); ok('the keyboard stays away while its options are up', (await boxed()) === 'Some words|false', await boxed()); await shut(); ok('and comes back after', (await boxed()) === 'Some words|true', await boxed());
+await tap([200, 620]); ok('a tap somewhere else ends it', (await boxed()) === null && (await page.locator('.boxed').count()) === 0);
+await open(words('Hello', 700), words('Two', 700)); await tap(await spot(130, 88), 2); await B('Font'); const c = await page.locator('.caret, .tsel').first().boundingBox(); await tap([c.x + 3, c.y + 5]); ok('touching the words puts the sheet away', !(await see('#dock')) && (await page.evaluate(() => document.activeElement?.id)) === 'ta');
+
+// What comes up while the keyboard takes its part of the window
+const keys = async (h) => { await page.evaluate((h) => { window.high = h; visualViewport.dispatchEvent(new Event('resize')); }, h); await idle(400); }, low = (s) => page.locator(s).evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 ? r.bottom : 9999; });
+await keys(440); await page.keyboard.insertText('日'); await idle(700); ok('messages stay above the keyboard', /show/.test(await page.locator('#toast').getAttribute('class')) && (await low('#toast')) <= 440, await low('#toast'));
+await page.keyboard.press('Escape'); await idle(500); await page.getByRole('button', { name: 'Menu' }).tap(); await M('File'); await M('Document properties…'); ok('and so do dialogs', (await low('dialog')) <= 440, await low('dialog')); await page.keyboard.press('Escape'); await keys(0);
+
+// Going on to another page before pressing Done
+const middle = () => page.evaluate(() => { const r = document.querySelector('#scroll').getBoundingClientRect(), y = r.top + r.height / 2; for (const p of document.querySelectorAll('.page')) { const q = p.getBoundingClientRect(), k = q.width / 612; if (q.top - 9 <= y && q.bottom >= y) return [Math.round(parseFloat(p.style.top) / q.height), Math.round((y - q.top) / k)]; } });
+await open(...Array.from({ length: 6 }, (_, i) => [700, 500, 300, 100].map((y) => `BT /F 10 Tf 60 ${y} Td (Page ${i + 1}) Tj ET`).join('\n'))); const w1 = await wide(); await tap(await spot(75, 88), 2); const w2 = await wide(); for (let i = 0; i < 4; i++) await swipe([200, 600], [200, 150]);
+const m1 = await middle(); await B('Done'); await idle(600); const m2 = await middle(); ok('done stays where one has scrolled to', w2 > w1 * 1.5 && Math.abs((await wide()) - w1) < 2 && m1[0] > 0 && m1[0] === m2[0] && Math.abs(m1[1] - m2[1]) < 12, [w1, w2, await wide(), m1, m2].join(' | '));
+
+await B('Comment'); await page.locator('.ptray').getByRole('button', { name: 'Stamp', exact: true }).tap(); await idle(500); await page.getByRole('button', { name: 'APPROVED' }).tap(); await idle(600); await swipe([200, 250], [200, 400]); ok('no outline of a stamp stays behind after scrolling', (await page.locator('.mq').count()) === 0); await page.keyboard.press('v');
+await page.evaluate(() => { const d = new DataTransfer(); d.items.add(new File(['x'], 'Click here.txt')); window.dispatchEvent(new DragEvent('drop', { dataTransfer: d, bubbles: true, cancelable: true })); }); await idle(300); ok('names of files stay as they are', (await page.locator('#toast').innerText()).startsWith('Click here.txt'), await page.locator('#toast').innerText());
+
+// The bars for finding and for cropping leave alone what they are for
+await open(words('Hello', 700), words('Two', 700)); await page.keyboard.press('Control+f'); await page.locator('.bar input[type=search]').fill('Hello'); await idle(900);
+const hit = await page.evaluate(() => { const [m, b] = ['.ov .find.cur', '.bar.find'].map((q) => document.querySelector(q)?.getBoundingClientRect()); return [m?.top, b?.bottom]; }); ok('what was found at the top of a page isn’t behind the bar', hit[0] >= hit[1], hit.join());
+await B('More'); await M('Pages'); ok('nor is the button that ends organizing pages', await page.evaluate(() => { const b = [...document.querySelectorAll('.otool button')].pop(), r = b.getBoundingClientRect(); return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b; }));
+await page.keyboard.press('Escape'); await idle(300); await page.getByRole('button', { name: 'Close find' }).tap(); await idle(300);
+await B('More'); await M('Crop page'); const up = () => page.evaluate(() => { const r = [...document.querySelectorAll('.ov [data-h="n"]')].pop().getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }), u = await up();
+await swipe([u[0], u[1] + 10], [u[0], u[1] + 130]); ok('the top of a page can be cropped with a finger', near(u, await up(), 0, 120), [u, await up()].join(' | ')); await page.getByRole('button', { name: 'Cancel' }).tap(); await idle(300);
+await page.setViewportSize({ width: 320, height: 568 }); await idle(400); const end = await page.locator('.k-tools .pb').last().evaluate((e) => e.getBoundingClientRect().right); ok('all tools fit on a narrow phone', end <= 320, end); await page.setViewportSize({ width: 390, height: 780 }); await idle(400);
+
+// A pen, and the hand that holds it
+await open(words('Hello', 700)); await page.keyboard.press('p'); let down = false; const pen = async (type, x, y) => { if (type === 'mousePressed') down = true; if (type === 'mouseReleased') down = false; await cdp.send('Input.dispatchMouseEvent', { type, x, y, button: down || type === 'mouseReleased' ? 'left' : 'none', buttons: down ? 1 : 0, clickCount: type === 'mouseMoved' ? 0 : 1, pointerType: 'pen', force: 0.5 }); await idle(16); };
+const stroke = async (y, half) => { await pen('mouseMoved', 100, y); await pen('mousePressed', 100, y); for (let i = 1; i <= 20; i++) { await pen('mouseMoved', 100 + i * 10, y + i); if (i === 10) await half?.(); } await pen('mouseReleased', 300, y + 20); await idle(700); };
+await stroke(300, async () => { await T('touchStart', [330, 500]); await idle(40); await T('touchEnd'); }); await T('touchStart', [330, 560]); await idle(50); await stroke(400); await T('touchEnd'); await idle(700); await page.keyboard.press('v'); const got = []; for (const y of [310, 410]) { await tap([200, y]); got.push(Math.round((await box())?.[2] ?? 0)); }
+ok('a hand next to the pen neither ends its strokes nor adds any', got.every((x) => Math.abs(x - 200) < 12) && (await page.locator('#panel .ob', { hasText: 'Shape' }).count()) === 2, [got, await page.locator('#panel .ob').allInnerTexts()].join(' | '));
+clean('hands', errs);
+};
+const parts = { tablet, phone, phoneTyping, hands, exporting, status, touching, noting, filing, stamping, placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);
 if (odd.length) { console.log(`There is no part called ${odd}`); process.exit(1); }
 await Promise.all(Object.entries(parts).filter(([n]) => only.includes(n)).map(async ([n, f]) => { const t = Date.now(); await f().catch((e) => ok('ran to the end', false, e.stack)); if (process.env.TIMES) console.log(`ok ${n} took ${Math.round((Date.now() - t) / 1000)}s`); }));
 await browser.close(); console.log(`${good} checks passed, ${bad} failed`); process.exit(bad ? 1 : 0);

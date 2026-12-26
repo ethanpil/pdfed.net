@@ -10,12 +10,12 @@ import { btn, dateText, h, hex, pickFiles, s, toast, unhex } from './dom';
 import { IMG, readImage } from './images';
 import { boxControls, color, h4, number, opacity, row } from './panels';
 import { api } from './rpc';
-import { closeUp, stepBack, fingers, drag, handleTo, enders, extras, k, live, overlay, pageAt, pageLayers, pageSize, ptIn, setDraft, setTool, toolDown, toolPanels, viewToPage, type PageEl } from './view';
+import { closeUp, stepBack, fingers, drag, handleTo, enders, extras, k, keyboard, live, overlay, pageAt, pageLayers, pageSize, ptIn, setDraft, setTool, toolDown, toolPanels, viewToPage, type PageEl } from './view';
 
 type Pt = [number, number];
 /** The box being typed in: a new one, or the comment `id`. */
 type Open = { t: Tab; pid: number; id: number | null; free: Free; was: string; ta: HTMLTextAreaElement; look: { color: RGB; fill: RGB | null; width: number; alpha: number } };
-let open: Open | null = null;
+export let open: Open | null = null;
 /** The end of a callout being dragged. */
 let tip: { id: number; at: Pt } | null = null;
 
@@ -77,16 +77,19 @@ const finish = () => {
   } else if (text !== o.was) void edit(async () => { const p = pageNo(t, pid); return p < 0 ? null : text ? api.updateAnnots(t.info.id, p, [id], { text }) : api.remove(t.info.id, p, [], [id]); }, !!text).then(again);
 };
 /** Gives the keyboard back to the box being typed in. False if there is none. */
-export const toBox = () => { open?.ta.focus({ preventScroll: true }); return !!open; };
+export const toBox = () => { if (!keyboard.away) open?.ta.focus({ preventScroll: true }); return !!open; };
 /** Whether something typed isn't on the page yet. */
 export const boxOpen = () => !!open && tidy(open.ta.value) !== open.was;
 /** What is being typed, for the copy that is kept in case the browser is closed. */
 export const boxDraft = (t: Tab) => (open?.t === t && boxOpen() && tidy(open.ta.value) ? { pid: open.pid, id: open.id, spec: { type: 'FreeText' as const, geo: [], ...open.look, free: open.free, text: tidy(open.ta.value), author: app.author } } : undefined);
 enders.push(finish);
+/** Ends the box being typed in, as something else is wanted now. False if there is none. */
+export const endBox = () => { if (!open) return false; finish(); if (/^(freetext|callout)$/.test(app.tool)) setTool('select'); return true; };
 document.addEventListener('pointerdown', (e) => {
-  if (!open || (e.target as Element).closest('.boxed,#props,.shead,.pfoot,dialog,.menu,.veil')) return;
-  finish();
-  if (/^(freetext|callout)$/.test(app.tool)) setTool('select');
+  const on = e.target as Element;
+  // A finger on the page can be about to scroll or zoom. It only ends the box if it turns out to be a tap.
+  if (on.closest('.boxed,#props,.shead,.pfoot,dialog,.menu,.veil') || (e.pointerType === 'touch' && e.isTrusted && on.closest('#scroll') && !on.closest('input,select,textarea,button'))) return;
+  endBox();
 }, true);
 pageLayers.push((_, e) => { if (open?.pid === e.id) place(); });
 /** What has changed about the comment meanwhile, such as its font, shows here too. */
@@ -127,7 +130,7 @@ const box = (callout: boolean) => (ev: PointerEvent) => {
 toolDown.freetext = box(false);
 toolDown.callout = box(true);
 const boxPanel = (title: string, hint: string) => () => {
-  const b = app.box, set = (x: Partial<typeof b>) => { Object.assign(b, x); if (open?.id === null) { const { color: c, fill, width, alpha, ...f } = b; open.look = { color: c, fill, width, alpha }; Object.assign(open.free, f); place(); overlay(); } emit('tool'); open?.ta.focus({ preventScroll: true }); };
+  const b = app.box, set = (x: Partial<typeof b>) => { Object.assign(b, x); if (open?.id === null) { const { color: c, fill, width, alpha, ...f } = b; open.look = { color: c, fill, width, alpha }; Object.assign(open.free, f); place(); overlay(); } emit('tool'); toBox(); };
   return [h('h3', null, title), ...boxControls(b, (x) => set(x as Partial<typeof b>)), h4('Frame'), row(color('Line', b.width ? b.color : null, (v) => set(v ? { color: v, width: b.width || 1 } : { width: 0 }), true), color('Fill', b.fill, (v) => set({ fill: v }), true)),
     row(number('Width', b.width, (n) => set({ width: n }), { min: 0, step: 0.5 }), opacity(b.alpha, (n) => set({ alpha: n }))), h('p', { class: 'hint' }, hint)];
 };
@@ -182,7 +185,7 @@ toolDown.stamp = (ev) => {
     return api.addStamp(t.info.id, n, { text: x.text, sub, color: x.color, at: a.p, ang: (t.info.pages[n].rot * Math.PI) / 180, height: x.image ? sizeOf(x)[1] : sub ? HIGH * 1.3 : HIGH }, app.author, x.image);
   }).finally(() => { stamping = false; }).then((r) => { if (r?.annot && app.cur === t && app.tool === 'stamp') { setTool('select'); t.sel = { page: n, items: [], annots: [r.annot] }; emit('sel'); overlay(); } });
 };
-document.querySelector('#scroll')!.addEventListener('pointermove', (ev) => { if (app.tool !== 'stamp') return; const a = pageAt(ev as PointerEvent, true); over = a && { pid: a.e.id, p: a.p }; overlay(); });
+document.querySelector('#scroll')!.addEventListener('pointermove', (ev) => { if (app.tool !== 'stamp' || (ev as PointerEvent).pointerType === 'touch') return; const a = pageAt(ev as PointerEvent, true); over = a && { pid: a.e.id, p: a.p }; overlay(); });
 extras.push((t, e) => {
   if (app.tool !== 'stamp' || over?.pid !== e.id) return [];
   const [w, q] = sizeOf(cur), side = t.info.pages[e.i].rot % 180, W = side ? q : w, H = side ? w : q;

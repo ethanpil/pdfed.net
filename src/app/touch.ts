@@ -3,6 +3,7 @@
 // the view, whatever the tool. A pen works like a mouse.
 import { app, emit } from './app';
 import { $ } from './dom';
+import { endBox, open as box } from './notes';
 import { crop, fingers, grab, keepCaret, keysUp, openAt, overlay, setZoom, text, twice } from './view';
 
 const scroll = $('#scroll'), content = $('#content');
@@ -24,10 +25,16 @@ const down = new Set<number>();
 
 /** Fields and buttons over the page take care of themselves. */
 const control = (t: Element) => !!t.closest('input,select,textarea,button');
-const forTool = (t: Element) => !!crop || t.hasAttribute('data-g') || t.hasAttribute('data-tip') || t.hasAttribute('data-tc') || (DRAGGED.test(app.tool) && !text);
+const forTool = (t: Element) => !box && (!!crop || t.hasAttribute('data-g') || t.hasAttribute('data-tip') || t.hasAttribute('data-tc') || (DRAGGED.test(app.tool) && !text));
+/** What is selected, or a handle of it. While words are typed into a box, a finger only moves the page or ends that. */
+const held = (t: Element) => !box && (t.hasAttribute('data-mv') || t.hasAttribute('data-h'));
 const drop = () => { if (one) clearTimeout(one.timer); one = null; };
 const fire = (type: string, id: number, on: Element, t: At) => on.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, composed: true, pointerId: id, pointerType: 'touch', isPrimary: true, button: type === 'pointercancel' ? -1 : 0, buttons: type === 'pointerdown' ? 1 : 0, clientX: t.clientX, clientY: t.clientY, shiftKey: type === 'pointerdown' && app.more }));
 const stop = (e: Event) => { if (e.cancelable) e.preventDefault(); };
+/** Whatever the finger had begun wasn't meant. */
+const callOff = (t: At) => { if (one && (one.is === 'tool' || one.is === 'move')) { dead.add(one.id); fire('pointercancel', one.id, scroll, t); } drop(); };
+/** Ends the box being typed in. True if that took the view back to how it was before, as something else is under the finger then. */
+const leave = () => { const z = app.cur?.zoom; return endBox() && app.cur?.zoom !== z; };
 
 // This comes before anything else hears of the finger, as handles are larger for one.
 window.addEventListener('pointerdown', (e) => { if (e.isTrusted) { dead.delete(e.pointerId); by = e.pointerType; } }, true);
@@ -41,7 +48,8 @@ window.addEventListener('pointerup', (e) => { if (e.pointerType === 'touch' && !
 window.addEventListener('click', () => { if (turn && !fingers()) { clearTimeout(turn); turn = window.setTimeout(() => kind(true)); } }, true);
 
 scroll.addEventListener('pointerdown', (e) => {
-  if (e.pointerType === 'pen' && !control(e.target as Element)) pen = true;
+  // The hand often comes down before the pen, and what it did until then doesn't count either.
+  if (e.pointerType === 'pen' && !control(e.target as Element)) { pen = true; if (two) pinched(); callOff(e); }
   if (e.pointerType !== 'touch' || !e.isTrusted) return;
   down.add(e.pointerId);
   if (down.size > 1 || pen) { e.stopPropagation(); return; }
@@ -56,6 +64,7 @@ scroll.addEventListener('pointerdown', (e) => {
     if (one !== me || me.is !== 'new') return;
     me.is = 'held';
     navigator.vibrate?.(12);
+    if (leave()) return;
     (t.isConnected ? t : scroll).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: me.x, clientY: me.y }));
   }, HOLD);
 }, true);
@@ -95,12 +104,10 @@ const start = (e: TouchEvent) => {
   if (t !== scroll) { t.addEventListener('touchmove', move, { passive: false }); t.addEventListener('touchend', end, { passive: false }); t.addEventListener('touchcancel', cancel); }
   const l = ours(e);
   if (!app.cur || pen) return;
-  if (l.length === 1) { if (one && (one.is === 'tool' || ['data-mv', 'data-h'].some((a) => one!.target.hasAttribute(a)))) stop(e); return; }
+  if (l.length === 1) { if (one && (one.is === 'tool' || held(one.target))) stop(e); return; }
   stop(e);
   if (l.length !== 2 || two) return;
-  // Whatever the first finger had begun wasn't meant.
-  if (one && (one.is === 'tool' || one.is === 'move')) { dead.add(one.id); fire('pointercancel', one.id, scroll, l[0]); }
-  drop();
+  callOff(l[0]);
   const { d, m } = spread(l), r = scroll.getBoundingClientRect();
   two = { d, m, at: [m[0] - r.left + scroll.scrollLeft, m[1] - r.top + scroll.scrollTop], s: 1 };
 };
@@ -123,8 +130,9 @@ const move = (e: TouchEvent) => {
   if (o.is !== 'new') { stop(e); return; }
   if (Math.hypot(t.clientX - o.x, t.clientY - o.y) < SLOP) return;
   clearTimeout(o.timer);
-  if (o.target.hasAttribute('data-mv') && app.tool === 'select') { o.is = 'move'; stop(e); grab(o.down); }
-  else if ((o.target.hasAttribute('data-h') || (o.target.hasAttribute('data-mv') && app.tool === 'hand')) && o.target.isConnected) { o.is = 'move'; stop(e); fire('pointerdown', o.id, o.target, { clientX: o.x, clientY: o.y }); } else drop();
+  if (!held(o.target)) drop();
+  else if (o.target.hasAttribute('data-mv') && app.tool === 'select') { o.is = 'move'; stop(e); grab(o.down); }
+  else if ((o.target.hasAttribute('data-h') || app.tool === 'hand') && o.target.isConnected) { o.is = 'move'; stop(e); fire('pointerdown', o.id, o.target, { clientX: o.x, clientY: o.y }); } else drop();
 };
 const end = (e: TouchEvent) => {
   if (seen.has(e)) return;
@@ -135,11 +143,12 @@ const end = (e: TouchEvent) => {
   if (!o) return;
   // Without this, the browser would send a click of its own as well, which takes the keyboard away or goes to the menu that just came up.
   stop(e);
-  if (o.is !== 'new') return;
+  if (o.is !== 'new' || leave()) return;
   const at = { clientX: o.x, clientY: o.y }, on = document.elementsFromPoint(o.x, o.y).find((x) => scroll.contains(x) && !x.hasAttribute('data-h')) ?? scroll; // the room around handles only counts for dragging them
   fire('pointerdown', o.id, on, at);
   const again = twice;
-  fire('pointerup', o.id, on, at);
+  // What was touched can have been drawn again by now, and nobody hears of what happens to the old one.
+  fire('pointerup', o.id, on.isConnected ? on : scroll, at);
   if (again && app.tool === 'select') void openAt(new MouseEvent('dblclick', { clientX: t.clientX, clientY: t.clientY }));
 };
 const cancel = () => { if (two) pinched(); drop(); };

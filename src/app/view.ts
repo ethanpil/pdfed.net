@@ -250,7 +250,7 @@ const drawHandles = (t: Tab, page: number, b: Box, names: readonly string[], F: 
       const [x, y] = p[n], d = Math.hypot(x - mx, y - my) || 1, o = n === 'rot' ? 0 : 9 / k();
       out.push(s('circle', { cx: x + ((x - mx) / d) * o, cy: y + ((y - my) / d) * o, r: 22 / k(), class: 'ht', 'data-h': n }));
     }
-    if (moves) { const w = b[2] - b[0], q = b[3] - b[1], ix = Math.min(12 / k(), w / 5), iy = q * k() < 24 ? (q - 24 / k()) / 2 : Math.min(12 / k(), q / 5); out.push(poly(boxPts([b[0] + ix, b[1] + iy, b[2] - ix, b[3] - iy], F), 'ht')); out[out.length - 1].setAttribute('data-mv', ''); }
+    if (moves) { const room = (n: number) => (n * k() < 24 ? (n - 24 / k()) / 2 : Math.min(12 / k(), n / 5)), ix = room(b[2] - b[0]), iy = room(b[3] - b[1]); out.push(poly(boxPts([b[0] + ix, b[1] + iy, b[2] - ix, b[3] - iy], F), 'ht')); out[out.length - 1].setAttribute('data-mv', ''); }
     // Without room outside, the handle for turning is inside the box, and has to be above what moves it.
     if (names.includes('rot') && inBox(b, apply(inv(F), ...p.rot), 0)) out.push(...out.filter((x) => x.getAttribute('data-h') === 'rot'));
   }
@@ -318,7 +318,7 @@ export const overlay = () => {
 
 // ---- pointer helpers
 export const pageAt = (ev: { clientX: number; clientY: number; target?: EventTarget | null }, strict = false): { e: PageEl; p: Pt } | null => {
-  const t = app.cur, hd = (ev.target as Element | null | undefined)?.closest?.('[data-h],[data-tc]');
+  const t = app.cur, hd = (ev.target as Element | null | undefined)?.closest?.('[data-h],[data-mv],[data-tc]');
   if (!t) return null;
   let best: PageEl | null = null, bd = Infinity;
   for (const e of live.values()) {
@@ -405,8 +405,15 @@ export const drag = (ev: PointerEvent, on: PageEl | null, move: (e: PointerEvent
   try { el.setPointerCapture(ev.pointerId); } catch { /* synthetic pointer */ }
   // Moves can have come before this was listening, so where it ends counts as one.
   const done = (e: PointerEvent, c: boolean) => { el.removeEventListener('pointermove', mv); el.removeEventListener('pointerup', u); el.removeEventListener('pointercancel', x); if (!c) to(e); up(e, c || over()); };
-  const mv = (e: PointerEvent) => { if (e.pointerId === ev.pointerId) to(e); }, u = (e: PointerEvent) => done(e, false), x = (e: PointerEvent) => done(e, true);
+  const mine = (f: (e: PointerEvent) => void) => (e: PointerEvent) => { if (e.pointerId === ev.pointerId) f(e); }, mv = mine(to), u = mine((e) => done(e, false)), x = mine((e) => done(e, true)); // a hand can rest next to a pen
   el.addEventListener('pointermove', mv); el.addEventListener('pointerup', u); el.addEventListener('pointercancel', x);
+};
+/** Listens for the end of what `ev` began while something else is waited for: where it was released, and whether it was called off. */
+const ending = (ev: PointerEvent) => {
+  const r = { up: null as PointerEvent | null, off: false, stop: () => { for (const n of ['pointerup', 'pointercancel'] as const) removeEventListener(n, on, true); return r; } };
+  const on = (e: PointerEvent) => { if (e.pointerId !== ev.pointerId) return; if (e.type === 'pointerup') r.up ??= e; else r.off = true; };
+  for (const n of ['pointerup', 'pointercancel'] as const) addEventListener(n, on, true);
+  return r;
 };
 /** Swap in a page without the dragged objects, plus those objects floating above it. */
 const startLift = (t: Tab, e: PageEl) => {
@@ -489,12 +496,8 @@ const moveSel = (ev: PointerEvent, t: Tab, e: PageEl, c: PageContent, p0: Pt, pa
 export const grab = async (ev: PointerEvent) => {
   const t = app.cur, a = pageAt(ev);
   if (!t || !a) return;
-  // The finger can be lifted, or called off, while an edit before this is still being stored.
-  let up: PointerEvent | null = null, off = false;
-  const early = (u: PointerEvent) => { up = u; }, stop = () => { off = true; };
-  addEventListener('pointerup', early, { once: true }); addEventListener('pointercancel', stop);
-  const c = (!busy() && cached(t, a.e.i)) || (await settled(t, () => pageNo(t, a.e.id)));
-  removeEventListener('pointerup', early); removeEventListener('pointercancel', stop);
+  // An edit before this can still be being stored.
+  const end = ending(ev), c = (!busy() && cached(t, a.e.i)) || (await settled(t, () => pageNo(t, a.e.id))), { up, off } = end.stop();
   if (!off && c && app.cur === t && !gone(a.e) && t.sel.page === a.e.i && selBox(t, c)) moveSel(ev, t, a.e, c, a.p, up);
 };
 const anchorOf: Record<string, string> = { nw: 'se', n: 's', ne: 'sw', e: 'w', se: 'nw', s: 'n', sw: 'ne', w: 'e' };
@@ -551,12 +554,7 @@ const selectDown = async (ev: PointerEvent) => {
   const at0 = pageAt(ev), t = app.cur!, again = twice;
   if (!at0) return;
   const { e, p } = at0, name = (ev.target as Element).getAttribute?.('data-h');
-  let up: PointerEvent | null = null;
-  let off = false;
-  const early = (u: PointerEvent) => { up = u; }, stop = () => { off = true; };
-  addEventListener('pointerup', early, { once: true }); addEventListener('pointercancel', stop);
-  const c = (!busy() && cached(t, e.i)) || (await settled(t, () => pageNo(t, e.id)));
-  removeEventListener('pointerup', early); removeEventListener('pointercancel', stop);
+  const end = ending(ev), c = (!busy() && cached(t, e.i)) || (await settled(t, () => pageNo(t, e.id))), { up, off } = end.stop();
   if (off || !c || app.cur !== t || gone(e)) return;
   if (name) { if (t.sel.page === e.i && selFrame(t, c)) resizeSel(ev, t, e, c, name, up, again); return; }
   if (c.error) toast(c.error, 'error');
@@ -780,7 +778,7 @@ export const insert = async (str: string): Promise<void> => {
 const enter = async (x: TextSess, str: string): Promise<void> => {
   const a = Math.min(x.a, x.b), z = Math.max(x.a, x.b), clean = str.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').normalize('NFC');
   const put = graphemes(clean), n = put.length;
-  x.mir.splice(a, z - a, ...put);
+  x.mir = [...x.mir.slice(0, a), ...put, ...x.mir.slice(z)]; // long texts are too much for one call
   x.a = x.b = a + n; x.len += n - (z - a);
   x.goal = null;
   // A letter with marks takes several characters if no font has it in one piece, and the caret goes behind them all.
@@ -792,7 +790,7 @@ const enter = async (x: TextSess, str: string): Promise<void> => {
   if (x.pend) {
     x.len += more;
     // The places of what is typed next are counted in these.
-    if (put.every((c, i) => x.mir[a + i] === c)) x.mir.splice(a, n, ...inField(st!).slice(a, a + n + more));
+    if (put.every((c, i) => x.mir[a + i] === c)) x.mir = [...x.mir.slice(0, a), ...inField(st!).slice(a, a + n + more), ...x.mir.slice(a + n)];
   }
   placeTa(); emit('text'); overlay();
 };
@@ -841,21 +839,27 @@ const move = (dir: 'l' | 'r' | 'u' | 'd' | 'home' | 'end' | 'top' | 'bot', shift
   placeTa(); emit('text'); overlay(); keepCaret();
 };
 export const selectAllText = () => { const x = text; if (x) { endWord(x); x.a = 0; x.b = x.pend ? x.len : x.st.chars.length; placeTa(); emit('text'); overlay(); } };
-/** On a phone, sliding along the space bar moves the caret. */
+/** On a phone, sliding along the space bar moves the caret. On a Mac, some keys that only fields know do. */
 const slid = () => {
   const x = text;
-  if (!x || x.comp || x.pend || !fingers() || document.activeElement !== x.ta || x.ta.value !== x.mir.join('')) return;
+  if (!x || x.comp || x.pend || document.activeElement !== x.ta || x.ta.value !== x.mir.join('')) return;
   const at = (o: number) => { let i = 0; for (let n = 0; i < x.mir.length && n < o; i++) n += x.mir[i].length; return i; }, a = at(x.ta.selectionStart), b = at(x.ta.selectionEnd);
   if (a === Math.min(x.a, x.b) && b === Math.max(x.a, x.b)) return;
   x.a = a; x.b = b; x.goal = null;
   placeTa(); emit('text'); overlay(); keepCaret();
 };
 document.addEventListener('selectionchange', slid);
-/** Phones only bring up the keyboard for a field that gets it right when the page is touched, but the one for the text comes a moment later. This one keeps it open until then. */
+/** Phones only bring up the keyboard for a field that gets it right when the page is touched, but the one for the text comes a moment later. This one keeps it open until then, and what is typed meanwhile, which would be shortcuts otherwise. */
 const kb = h('textarea', { id: 'kb', tabindex: '-1', 'aria-hidden': 'true' });
 document.body.append(kb);
-export const holdKeys = () => { if (fingers()) kb.focus({ preventScroll: true }); };
-const letKeys = () => { if (document.activeElement === kb) kb.blur(); };
+/** Keys pressed there that do something else than type, such as moving the caret, each with what was typed before it. */
+let early: [string, KeyboardEvent][] = [];
+kb.addEventListener('keydown', (e) => {
+  if (e.isComposing || !(/^(Arrow|Home|End|Backspace|Delete|Escape|Tab)/.test(e.key) || ((e.ctrlKey || e.metaKey) && !e.altKey && /^([abiu]|enter)$/i.test(e.key)))) return;
+  e.preventDefault(); early.push([kb.value, e]); kb.value = '';
+});
+export const holdKeys = () => { if (document.activeElement === kb) return; early = []; kb.value = ''; kb.focus({ preventScroll: true }); };
+const letKeys = () => { if (document.activeElement === kb) scroll.focus({ preventScroll: true }); };
 /** Whether the keyboard on the screen takes its part of the window. */
 export const keysUp = () => { const w = window.visualViewport; return !!w && w.scale < 1.05 && document.documentElement.clientHeight - w.height > 120; };
 /** Whatever changed in the field, by a key, a suggestion, a correction or by voice, changes in the text. */
@@ -929,11 +933,12 @@ export const closeUp = (high: number, at: () => [number, number]) => {
 export const stepBack = () => {
   const n = nearer; nearer = null;
   if (!n || app.cur !== n.t || n.t.zoom !== n.to) return;
-  const was = n.at();
+  const r = scroll.getBoundingClientRect(), seen = (y: number) => y > r.top && y < r.bottom - 20, was = n.at();
+  // Whoever has scrolled on to something else stays there.
+  if (!seen(was[1])) { setZoom(n.from); return; }
   setZoom(n.from, ...was);
-  const [, y] = n.at(), r = scroll.getBoundingClientRect(), dy = scroll.scrollTop - n.top;
   // Unless that would put what was typed out of sight.
-  if (y + dy > r.top && y + dy < r.bottom - 20) { scroll.scrollLeft = n.left; scroll.scrollTop = n.top; }
+  if (seen(n.at()[1] + scroll.scrollTop - n.top)) { scroll.scrollLeft = n.left; scroll.scrollTop = n.top; }
 };
 /** Puts what was typed on the page and is done with it. */
 export const finishText = () => endText().then(stepBack);
@@ -956,15 +961,25 @@ export const beginText = async (on: number, item: number | null, at1: Pt | null,
     const ta = makeTa();
     content.append(ta);
     const c = at1 && st.lines.length ? caretAt(st, at1) : st.chars.length;
-    text = { t, el, page, st, a: c, b: c, ta, pend: 0, len: st.chars.length, cv: h('canvas'), goal: null, isNew: item === null, mir: inField(st), comp: false };
+    const x = (text = { t, el, page, st, a: c, b: c, ta, pend: 0, len: st.chars.length, cv: h('canvas'), goal: null, isNew: item === null, mir: inField(st), comp: false });
     if (under) { el.hold = t.info.pages[page].rev; el.detail.style.display = 'none'; el.dshown = ''; paint(el.base, under.bg); }
     t.sel = noSel(page); hover = null;
     showText(st); emit('sel');
+    while (early.length && text === x) {
+      const [s, e] = early.shift()!;
+      if (s) void insert(s);
+      // To move along the lines, they have to be known with what was just typed.
+      await textSend({ t: 'none' });
+      if (text === x) ta.dispatchEvent(new KeyboardEvent('keydown', e));
+    }
+    if (text !== x) return;
     ta.focus({ preventScroll: true });
     const l = caretLine(st, c);
-    if (l) closeUp(Math.hypot(l[1][0] - l[0][0], l[1][1] - l[0][1]) * k(), () => { const r = el.div.getBoundingClientRect(), i = Math.max(0, pageNo(t, id)), p = t.info.pages[i], [x, y] = viewPt(p.box, p.rot, ...l[0]); return [r.left + x * k(), r.top + y * k()]; });
+    // Asked again in the end, the caret is somewhere else, and the page can be too far away to be there.
+    if (l) closeUp(Math.hypot(l[1][0] - l[0][0], l[1][1] - l[0][1]) * k(), () => { const r = scroll.getBoundingClientRect(), i = pageNo(t, id), p = t.info.pages[i], [u, v] = p ? viewPt(p.box, p.rot, ...(caretLine(x.st, x.b) ?? l)[0]) : [NaN, NaN]; return [r.left - scroll.scrollLeft + left(i) + u * k(), r.top - scroll.scrollTop + tops[i] + v * k()]; });
     keepCaret();
-  } catch (e) { toast((e as Error).message, 'error'); } finally { starting = false; letKeys(); }
+    if (kb.value) void insert(kb.value);
+  } catch (e) { toast((e as Error).message, 'error'); } finally { starting = false; early = []; kb.value = ''; letKeys(); }
 };
 /** Finish text editing and write the result to the page. */
 export const endText = async (cancel = false): Promise<void> => {
@@ -982,11 +997,11 @@ export const endText = async (cancel = false): Promise<void> => {
   emit('text', 'sel'); overlay();
 };
 const wordAt = (st: TextState, c: number): [number, number] => { const w = (i: number) => /[^\s.,;:!?()"“”]/.test(st.chars[i] ?? ' '); let i = c, j = c; while (i > 0 && w(i - 1)) i--; while (j < st.chars.length && w(j)) j++; return [i, j]; };
-/** Before a menu for the text being edited: picks the word there unless there is a selection. */
+/** Before a menu for the text being edited: picks the word there, if there is one, unless there is a selection. */
 export const pickWord = (ev: MouseEvent) => {
   const x = text, a = x && pageAt(ev);
   if (x) endWord(x);
-  if (!x || !a || a.e !== x.el || x.a !== x.b || x.pend) return;
+  if (!x || !a || a.e !== x.el || x.a !== x.b || x.pend || !inText(x, a.p)) return;
   [x.a, x.b] = wordAt(x.st, caretAt(x.st, a.p));
   placeTa(); emit('text'); overlay();
 };
@@ -1051,12 +1066,10 @@ const textDown = async (ev: PointerEvent) => {
   const was = !!text, now = cached(t, e.i);
   if (app.tool === 'text' || (now && hitText(now, p) >= 0)) holdKeys();
   // The button can be released while the previous edit is still being written.
-  let early: PointerEvent | null = null;
-  const onUp = (u: PointerEvent) => { early ??= u; };
-  addEventListener('pointerup', onUp, true);
+  const end = ending(ev);
   let c: PageContent | null;
-  try { await endText(); c = await settled(t, () => pageNo(t, e.id)); } finally { removeEventListener('pointerup', onUp, true); }
-  if (!c || app.cur !== t || gone(e)) { letKeys(); return; }
+  try { await endText(); c = await settled(t, () => pageNo(t, e.id)); } finally { end.stop(); }
+  if (!c || end.off || app.cur !== t || gone(e)) { letKeys(); return; }
   const i = hitText(c, p);
   if (i >= 0) { void beginText(e.i, i, p); return; }
   if (was && app.tool !== 'text') { letKeys(); stepBack(); return; }
@@ -1068,7 +1081,7 @@ const textDown = async (ev: PointerEvent) => {
     const o = fromView(t.info.pages[e.i].box, rot, v[0], v[1] + app.text.size * (area ? 0.9 : 0.35));
     void beginText(e.i, null, null, { m: [co, si, -si, co, o[0], o[1]], width: area ? v[2] - v[0] : 0 });
   };
-  if (early) { q = ptIn(e, early); place(); return; }
+  if (end.up) { q = ptIn(e, end.up); place(); return; }
   drag(ev, e, (m) => { q = ptIn(e, m); marquee = { page: e.i, a: p, b: q }; overlay(); }, (_, cancelled) => { if (cancelled) { marquee = null; overlay(); letKeys(); } else place(); });
 };
 /** Where text without a place of its own starts on a page: near the corner that is at the top left on screen, upright and as wide as the page allows. */

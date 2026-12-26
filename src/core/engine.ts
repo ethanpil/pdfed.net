@@ -113,9 +113,11 @@ const photo = (doc: Doc, f: Stream): Uint8Array | null => {
   if (!(kind instanceof Name) || !/^(DCTDecode|DCT)$/.test(kind.name) || ['SMask', 'Mask', 'Decode'].some((k) => doc.get(d.get(k)) !== null) || (isDict(how) && how.has('ColorTransform'))) return null;
   const cs = doc.get(d.get('ColorSpace')), [a, b] = Array.isArray(cs) ? cs.map((x) => doc.get(x)) : [cs], name = a instanceof Name ? a.name : '';
   const n = /^(DeviceRGB|RGB|CalRGB)$/.test(name) ? 3 : /^(DeviceGray|G|CalGray)$/.test(name) ? 1 : name === 'ICCBased' && b instanceof Stream ? doc.num(b.dict.get('N')) : 0;
+  // Those in the four inks of a printer come out in other colors in most apps, if they open at all.
+  if (n !== 1 && n !== 3) return null;
   const j = decodeStream(f, (o) => doc.get(o));
   if (j[0] !== 0xff || j[1] !== 0xd8) return null;
-  for (let i = 2; i + 9 < j.length && j[i] === 0xff;) { const m = j[i + 1]; if (m === 0xff) { i++; continue; } if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return n && j[i + 9] === n ? (name === 'ICCBased' ? colored(j, doc.data(b as Stream)) : j) : null; i += 2 + (j[i + 2] << 8) + j[i + 3]; }
+  for (let i = 2; i + 9 < j.length && j[i] === 0xff;) { const m = j[i + 1]; if (m === 0xff) { i++; continue; } if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return j[i + 9] === n ? (name === 'ICCBased' ? colored(j, doc.data(b as Stream)) : j) : null; i += 2 + (j[i + 2] << 8) + j[i + 3]; }
   return null;
 };
 /** An upright box as a rectangle, which is drawn with sharper edges than other shapes. */
@@ -722,7 +724,8 @@ export class Engine {
       const si = x.pending ?? (del ? b.chars[at].s : near?.s ?? 0), pi = near?.pi ?? { a: 0, b: 0 }, { dv, first } = b.chars[at] ?? {};
       const seg = graphemes(text);
       const ins = seg.flatMap((u) => ([...u].length > 1 && !b.styles[si].font?.encode(u) ? [...u] : [u])).map((u) => { const c = makeChar(b, u, si, faces, pi); if (c.sub) subs++; if (c.none) lost.add(u); delete c.sub; delete c.none; return c as Ch; });
-      b.chars.splice(at, del, ...ins);
+      const rest = b.chars.splice(at);
+      for (const c of [...ins, ...rest.slice(del)]) b.chars.push(c);
       added = ins.length;
       if (dv !== undefined && b.chars[at]) Object.assign(b.chars[at], { dv, first });
       if (ins.length) x.pending = null;
