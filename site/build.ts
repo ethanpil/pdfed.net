@@ -40,7 +40,7 @@ ${p.slug ? '' : `<a class="src" href="${REPO}" target="_blank" rel="noopener nor
 const fill = (html: string, p: Page) => {
   const put = (name: string, s: string) => { const all = html.replace(new RegExp(`<!--${name}-->[^]*<!--/${name}-->`), () => `<!--${name}-->${s}<!--/${name}-->`); if (all === html && !html.includes(s)) throw new Error(`No place for the ${name} in index.html`); html = all; };
   put('head', head(p)); put('words', words(p));
-  html = html.replace(/<div id="welcome"[^>]*>/, `<div id="welcome"${p.start ? ` data-start="${p.start}"` : ''}>`);
+  html = html.replace(/<div id="welcome"[^>]*>/, `<div id="welcome" tabindex="-1"${p.start ? ` data-start="${p.start}"` : ''}>`);
   return p.slug ? html.replace(/(href|src)="\.\//g, '$1="../') : html;
 };
 

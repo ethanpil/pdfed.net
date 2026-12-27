@@ -57,8 +57,10 @@ const addTab = async (t: Tab) => {
 };
 /** What a guide is about is ready to use on the first file opened there. */
 let starting = $('#welcome').dataset.start as keyof typeof starts | undefined;
-const starts = { text: () => setTool('text'), find: () => find(true), redact: () => setTool('redact'), sign: () => setTool('sign'), organize: () => organize() };
-export const openFile = async (f: File, handle?: FileSystemFileHandle, recent = true): Promise<boolean> => {
+const starts = { text: () => setTool('text'), find: () => find(true), redact: () => setTool('redact'), sign: () => setTool('sign'), organize: () => organize(true) };
+/** After everything that was opened together, as each file that is added goes back to the Select tool and closes the find bar. */
+const begin = () => { const s = starting; starting = undefined; if (s) void starts[s](); };
+const openOne = async (f: File, handle?: FileSystemFileHandle, recent = true): Promise<boolean> => {
   await endText();
   toast(`Opening ${f.name}…`);
   try {
@@ -66,23 +68,23 @@ export const openFile = async (f: File, handle?: FileSystemFileHandle, recent = 
     const info = await withPassword(f.name, async (pw) => { const r = await api.open(new Uint8Array(await f.arrayBuffer()), pw); used = pw; return r; });
     if (!info) { toast('Not opened.'); return false; }
     await addTab(newTab(info, f.name, handle, used, f.size));
-    const s = starting;
-    starting = undefined;
-    if (s) void starts[s]();
     if (recent) void remember(f.name, async () => new Uint8Array(await f.arrayBuffer()), f.size, handle);
     toast(info.signed ? 'This PDF is digitally signed. Saving changes will invalidate the signature.' : info.wasEncrypted ? 'Unlocked. The copy you save won’t be password protected.' : info.form ? forFingers('This PDF is a form. Click a field to fill it in.') : `Opened ${f.name}`);
     return true;
   } catch (e) { toast((e as Error).message, 'error'); return false; }
 };
+export const openFile = async (...a: Parameters<typeof openOne>): Promise<boolean> => { const ok = await openOne(...a); if (ok) begin(); return ok; };
 const isPdf = (f: File) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
 type Picker = { showOpenFilePicker?: (o: unknown) => Promise<FileSystemFileHandle[]>; showSaveFilePicker?: (o: unknown) => Promise<FileSystemFileHandle> };
 const TYPES = [{ description: 'PDF', accept: { 'application/pdf': ['.pdf'] } }];
 const open = async () => {
   const w = window as unknown as Picker;
+  let any = false;
   if (w.showOpenFilePicker) {
-    try { for (const x of await w.showOpenFilePicker({ types: TYPES, multiple: true })) await openFile(await x.getFile(), x); return; } catch (e) { if ((e as Error).name === 'AbortError') return; }
+    try { for (const x of await w.showOpenFilePicker({ types: TYPES, multiple: true })) any = await openOne(await x.getFile(), x) || any; if (any) begin(); return; } catch (e) { if ((e as Error).name === 'AbortError') return; }
   }
-  for (const f of await pickFiles('.pdf,application/pdf', true)) await openFile(f);
+  for (const f of await pickFiles('.pdf,application/pdf', true)) any = await openOne(f) || any;
+  if (any) begin();
 };
 /** Finishes what is still being typed. False if that didn't work, such as when a font can't be fetched: what was typed is still there then, and mustn't get lost. */
 const done = async () => { await finishText(); await busy(); return !boxOpen() && !typing(); };
@@ -531,7 +533,9 @@ const TITLE = document.title;
 const drawChrome = () => {
   const t = app.cur;
   drawActions();
-  $('#welcome').hidden = !!t;
+  const w = $('#welcome');
+  w.hidden = !!t;
+  if (!t && document.activeElement === document.body) w.focus({ preventScroll: true }); // so that the keyboard scrolls it
   document.title = t ? `${t.info.dirty ? '• ' : ''}${t.name} - PDFed` : TITLE;
   $('#title').textContent = t ? `${t.name}${t.info.dirty ? ' (edited)' : ''}` : '';
   $('#tabs').replaceChildren(...app.tabs.map((x) => h('div', { class: `tab${x === t ? ' on' : ''}` }, h('button', { type: 'button', role: 'tab', 'aria-selected': String(x === t), title: x.name, onclick: async () => { if (x !== app.cur) { await endText(); show(x); } } }, (x.info.dirty ? '• ' : '') + x.name), btn('close', `Close ${x.name}`, () => closeTab(x)))));
@@ -638,16 +642,18 @@ window.addEventListener('drop', async (e) => {
   const at = spot(e), hs = [...e.dataTransfer!.items].filter((i) => i.kind === 'file').map((i) => ({ f: i.getAsFile(), h: (i as unknown as { getAsFileSystemHandle?: () => Promise<FileSystemFileHandle> }).getAsFileSystemHandle?.() }));
   // Without a document to put them on, images become one.
   if (!app.cur && hs.length && hs.every(({ f }) => f?.type.startsWith('image/'))) { void fromImages(hs.map((x) => x.f!)); return; }
+  let any = false;
   for (const { f, h: hp } of hs) {
     if (!f) continue;
-    if (isPdf(f)) await openFile(f, await hp?.catch(() => undefined));
+    if (isPdf(f)) any = await openOne(f, await hp?.catch(() => undefined)) || any;
     else if (f.type.startsWith('image/') && app.cur) await placeImage(f, at);
     else toast(app.cur ? `${f.name} isn’t a PDF or an image.` : 'Drop a PDF to open it.', 'error');
   }
+  if (any) begin();
 });
 $('#scroll').addEventListener('contextmenu', (e) => { if (!app.cur) return; e.preventDefault(); if (text) { toText(); pickWord(e); showMenu(editMenu(), e.clientX, e.clientY); return; } if (app.tool === 'read') { showMenu(textMenu(), e.clientX, e.clientY); return; } void selectAt(e).then(() => setTimeout(() => cmd('context', e))); });
 window.addEventListener('beforeunload', (e) => { if (app.tabs.some((t) => t.info.dirty) || text || boxOpen() || typing()) { e.preventDefault(); e.returnValue = true; } });
-(window as unknown as { launchQueue?: { setConsumer: (f: (p: { files: FileSystemFileHandle[] }) => void) => void } }).launchQueue?.setConsumer(async (p) => { for (const f of p.files) await openFile(await f.getFile(), f); });
+(window as unknown as { launchQueue?: { setConsumer: (f: (p: { files: FileSystemFileHandle[] }) => void) => void } }).launchQueue?.setConsumer(async (p) => { let any = false; for (const f of p.files) any = await openOne(await f.getFile(), f) || any; if (any) begin(); });
 
 startPhone({ menus: MENUS, objectMenu, clip: (away) => void clip(away), paste: () => void pasteAny(), copyText: () => void copyText(), open: () => void open(), save: () => void save(), show, close: (t) => void closeTab(t), undo: () => void history('undo'), redo: () => void history('redo'), find: () => find() });
 startFiles(async (info, name) => addTab(newTab(info, name)));

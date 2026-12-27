@@ -7,7 +7,7 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const root = path.resolve('dist'), to = path.resolve('public'), MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.webp': 'image/webp' };
 const srv = http.createServer((q, r) => { const u = q.url.split('?')[0], f = path.join(root, u.endsWith('/') ? u + 'index.html' : u); fs.readFile(f, (e, d) => { r.writeHead(e ? 404 : 200, { 'content-type': MIME[path.extname(f)] ?? 'application/octet-stream' }); r.end(d); }); }).listen(0);
 const base = `http://localhost:${srv.address().port}/`, b = await chromium.launch();
-fs.mkdirSync(`${to}/shots`, { recursive: true });
+fs.mkdirSync(`${to}/shots`, { recursive: true }); fs.mkdirSync('test/out', { recursive: true });
 const tool = await (await b.newContext()).newPage();
 /** Playwright only writes PNG and JPEG, so the browser makes the smaller file. */
 const webp = async (png, name) => { const s = await tool.evaluate(async (d) => { const i = new Image(); i.src = `data:image/png;base64,${d}`; await i.decode(); const c = document.createElement('canvas'); c.width = i.width; c.height = i.height; c.getContext('2d').drawImage(i, 0, 0); return c.toDataURL('image/webp', 0.86).split(',')[1]; }, png.toString('base64')); fs.writeFileSync(`${to}/shots/${name}.webp`, Buffer.from(s, 'base64')); };

@@ -170,6 +170,7 @@ textarea{resize:vertical;min-height:62px;line-height:1.45}
 .status .ib{height:22px}
 #welcome{position:absolute;inset:0;overflow:auto;padding:0 24px;background:var(--bg);container-type:inline-size;-webkit-touch-callout:default}
 #welcome[hidden]{display:none}
+#welcome:focus-visible{outline:none}
 #welcome a{color:var(--acc);text-underline-offset:2px}
 .wel,.about{width:min(640px,100%);margin:0 auto}
 /* The next heading shows a little, so it's clear that there is more. */
@@ -218,6 +219,7 @@ textarea{resize:vertical;min-height:62px;line-height:1.45}
 .wel .zone:hover{border-color:var(--acc)}
 .wel .zone .ic{width:36px;height:36px;color:var(--acc)}
 .wel .alt{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}
+#welcome .kept{width:100%}
 #welcome .kept:not(:empty){margin-top:26px}
 .kept h2{font-size:13px;margin:18px 0 6px}
 .kept .hint{margin:4px 0 8px;font-size:12px}

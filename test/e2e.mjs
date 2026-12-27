@@ -887,6 +887,9 @@ ok('its words and title are back once the file is closed', await page.locator('h
 await page.goto(base + 'edit-pdf-text/'); await page.getByText('Try the sample').click(); await page.waitForSelector('.page canvas.base'); await page.mouse.click(600, 300); await idle(300);
 await page.keyboard.press('Escape'); await page.keyboard.press('Escape'); await page.locator('#tools [aria-label^="Signature"]').click(); await page.getByRole('button', { name: 'New signature…' }).click(); await page.locator('dialog').getByText('Type', { exact: true }).click(); await idle(600);
 ok('fonts are found from a guide too', await page.evaluate(() => [...document.fonts].some((f) => f.family.replace(/"/g, '').startsWith('sig-') && f.status === 'loaded')));
+await page.goto(base + 'redact-pdf/'); await idle(500); await page.keyboard.press('PageDown'); await idle(500); ok('keys scroll the words', await page.locator('#welcome').evaluate((e) => e.scrollTop > 100));
+const both = page.waitForEvent('filechooser'); await page.locator('.zone').click(); await (await both).setFiles(['One', 'Two'].map((s) => ({ name: `${s}.pdf`, mimeType: 'application/pdf', buffer: pdf(words(s, 700)) }))); await page.locator('.tab').nth(1).waitFor(); await idle(700);
+ok('several files at once are ready for what a guide is about', await page.locator('#props h3', { hasText: 'Redact' }).count() === 1);
 const phone = await (await browser.newContext({ viewport: { width: 390, height: 780 }, isMobile: true, hasTouch: true })).newPage();
 for (const u of ['', 'adobe-acrobat-alternative/']) {
   await phone.addInitScript(() => { window.moved = 0; try { new PerformanceObserver((l) => { for (const e of l.getEntries()) window.moved += e.value; }).observe({ type: 'layout-shift', buffered: true }); } catch { /* not in this browser */ } });
