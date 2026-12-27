@@ -5,7 +5,7 @@ import { matches } from '../core/read';
 import type { Mat } from '../core/geom';
 import { app, busy, cached, edit, emit, getContent, noSel, on, pageNo, settle, settled, store, type Tab, type Tool } from './app';
 import { cmd, register } from './commands';
-import { $, btn, closeMenu, dialog, field, forFingers, h, icon, menuOpen, pickFiles, redraw, showMenu, toast, type MenuItem } from './dom';
+import { $, btn, closeMenu, dialog, field, forFingers, h, icon, menuOpen, pickFiles, redraw, showMenu, site, toast, type MenuItem } from './dom';
 import { firstField, typing } from './fields';
 import './headers';
 import { boxOpen, toBox } from './notes';
@@ -55,6 +55,9 @@ const addTab = async (t: Tab) => {
   if (t.zoom > 1.5) setZoom(1.5);
   goPage(0);
 };
+/** What a guide is about is ready to use on the first file opened there. */
+let starting = $('#welcome').dataset.start as keyof typeof starts | undefined;
+const starts = { text: () => setTool('text'), find: () => find(true), redact: () => setTool('redact'), sign: () => setTool('sign'), organize: () => organize() };
 export const openFile = async (f: File, handle?: FileSystemFileHandle, recent = true): Promise<boolean> => {
   await endText();
   toast(`Opening ${f.name}…`);
@@ -63,6 +66,9 @@ export const openFile = async (f: File, handle?: FileSystemFileHandle, recent = 
     const info = await withPassword(f.name, async (pw) => { const r = await api.open(new Uint8Array(await f.arrayBuffer()), pw); used = pw; return r; });
     if (!info) { toast('Not opened.'); return false; }
     await addTab(newTab(info, f.name, handle, used, f.size));
+    const s = starting;
+    starting = undefined;
+    if (s) void starts[s]();
     if (recent) void remember(f.name, async () => new Uint8Array(await f.arrayBuffer()), f.size, handle);
     toast(info.signed ? 'This PDF is digitally signed. Saving changes will invalidate the signature.' : info.wasEncrypted ? 'Unlocked. The copy you save won’t be password protected.' : info.form ? forFingers('This PDF is a form. Click a field to fill it in.') : `Opened ${f.name}`);
     return true;
@@ -484,7 +490,7 @@ const getFonts = async () => {
   const all = allFaces();
   let n = 0;
   toast('Getting fonts…');
-  try { for (let i = 0; i < all.length; i += 6) { await Promise.all(all.slice(i, i + 6).map(async (k) => { const u = new URL(`./fonts/${k}.ttf`, location.href).href; if (await caches.match(u)) return; const r = await fetch(u); if (!r.ok) throw new Error(); await (await caches.open('pdfed-fonts')).put(u, r); })); n = Math.min(all.length, i + 6); toast(`Getting fonts… ${n} of ${all.length}`); } toast('All fonts are ready to use offline.'); } catch { toast(`Got ${n} of ${all.length} fonts. Check your connection, and that your browser may store data, then try again.`, 'error'); }
+  try { for (let i = 0; i < all.length; i += 6) { await Promise.all(all.slice(i, i + 6).map(async (k) => { const u = site(`fonts/${k}.ttf`); if (await caches.match(u)) return; const r = await fetch(u); if (!r.ok) throw new Error(); await (await caches.open('pdfed-fonts')).put(u, r); })); n = Math.min(all.length, i + 6); toast(`Getting fonts… ${n} of ${all.length}`); } toast('All fonts are ready to use offline.'); } catch { toast(`Got ${n} of ${all.length} fonts. Check your connection, and that your browser may store data, then try again.`, 'error'); }
 };
 const about = () => dialog('About PDFed', [h('p', null, 'PDFed edits PDFs entirely inside your browser. Files are never uploaded: there is no server, no account and no tracking, and it keeps working offline after your first visit.'), h('p', null, 'Built with PDFium, the PDF engine used in Chrome, and open fonts under the SIL Open Font License.')], 'Close', { only: true });
 const markFields = (v: boolean) => { document.body.classList.toggle('plain', !v); store('fields', v ? '1' : '0'); };
@@ -501,7 +507,7 @@ const MENUS: Record<string, () => MenuItem[]> = {
   Help: () => [{ label: 'Get all fonts for offline use', run: getFonts }, { label: 'Keyboard shortcuts', run: keysDialog }, { label: 'About PDFed', run: about }],
 };
 const bar = $('.menubar');
-bar.append(h('span', { class: 'logo' }, h('img', { src: './icon.svg', alt: '' }), h('span', null, 'PDFed')));
+bar.append(h('span', { class: 'logo' }, h('img', { src: site('icon.svg'), alt: '' }), h('span', null, 'PDFed')));
 const names = Object.keys(MENUS);
 const openMenu = (n: string) => { const b = bar.querySelector<HTMLElement>(`[data-m="${n}"]`)!, r = b.getBoundingClientRect(); showMenu(MENUS[n](), r.left, r.bottom + 2, (d) => openMenu(names[(names.indexOf(n) + d + names.length) % names.length])); b.classList.add('open'); };
 for (const n of names) bar.append(h('button', { type: 'button', 'data-m': n, 'aria-haspopup': 'menu', onclick: (e: MouseEvent) => { if ((e.currentTarget as Element).classList.contains('open')) closeMenu(); else openMenu(n); }, onpointerenter: (e: PointerEvent) => { if (e.pointerType !== 'touch' && menuOpen()) openMenu(n); } }, n)); // a finger that gets there taps as well, and the tap would close it again
@@ -521,11 +527,12 @@ const drawActions = () => {
     btn('search', `Find (${C}F)`, () => find(), off), h('span', { class: 'grow' }), btn('sidel', 'Pages panel', () => setSide('pages'), { 'aria-pressed': String(sideOpen('pages')) }), btn('sider', 'Properties panel', () => setSide('dock'), { 'aria-pressed': String(sideOpen('dock')) }), btn('sun', 'Switch light or dark theme', () => theme()));
   bar.scrollLeft = x;
 };
+const TITLE = document.title;
 const drawChrome = () => {
   const t = app.cur;
   drawActions();
   $('#welcome').hidden = !!t;
-  document.title = t ? `${t.info.dirty ? '• ' : ''}${t.name} - PDFed` : 'PDFed: edit PDFs in your browser';
+  document.title = t ? `${t.info.dirty ? '• ' : ''}${t.name} - PDFed` : TITLE;
   $('#title').textContent = t ? `${t.name}${t.info.dirty ? ' (edited)' : ''}` : '';
   $('#tabs').replaceChildren(...app.tabs.map((x) => h('div', { class: `tab${x === t ? ' on' : ''}` }, h('button', { type: 'button', role: 'tab', 'aria-selected': String(x === t), title: x.name, onclick: async () => { if (x !== app.cur) { await endText(); show(x); } } }, (x.info.dirty ? '• ' : '') + x.name), btn('close', `Close ${x.name}`, () => closeTab(x)))));
 };
@@ -544,10 +551,10 @@ const drawStatus = () => {
 const HINT: Record<Tool, string> = { freetext: 'Click or drag where the text box should go, then type.', callout: 'Press on what you want to point at, drag to where the text should be, then type.', stamp: 'Pick a stamp on the right, then click where it should go.', redact: 'Drag across what should be removed. Nothing is removed until you apply it.', sign: 'Pick a signature on the right, then click where it should go.', read: 'Drag across text to select it, then copy or mark it.', select: 'Click to select. Drag to move. Double-click text to edit it, or an image to crop it.', text: 'Click text to edit it, or click an empty spot to add text.', hand: 'Drag to move around the page.', rect: 'Drag to draw a box. Hold Shift for a square.', ellipse: 'Drag to draw. Hold Shift for a circle.', line: 'Drag to draw. Hold Shift for straight angles.', arrow: 'Drag from the tail to the tip.', ink: 'Drag to draw freehand.', highlight: 'Drag across text to highlight it.', underline: 'Drag across text to underline it.', strike: 'Drag across text to strike it out.', note: 'Click where the note should go.', crop: 'Drag the handles, then choose Crop.' };
 on(['page', 'zoom', 'tabs', 'tool', 'doc'], drawStatus);
 
-$('#welcome').append(h('div', { class: 'wel' }, h('h1', null, 'Edit any PDF, right here in your browser'), h('p', null, 'Nothing is ever sent to a remote server. Change text, move objects, swap images, draw, comment, rearrange pages and a lot more!'),
-  h('a', { class: 'src', href: 'https://github.com/ethanpil/pdfed.net', target: '_blank', rel: 'noopener noreferrer' }, icon('github'), 'PDFed on GitHub'),
-  h('button', { type: 'button', class: 'zone', onclick: open }, icon('open'), h('b', null, 'Open a PDF'), h('span', null, 'or drop one anywhere on this window')), h('div', { class: 'alt' }, h('button', { type: 'button', class: 'b', onclick: () => fromImages() }, 'PDF from images'), h('button', { type: 'button', class: 'b', onclick: newDoc }, 'New blank document'), h('button', { type: 'button', class: 'b', onclick: async () => { try { const r = await fetch('./sample.pdf'); if (!r.ok) throw new Error(); await openFile(new File([await r.blob()], 'Sample.pdf', { type: 'application/pdf' }), undefined, false); } catch { toast('The sample couldn’t be loaded.', 'error'); } } }, 'Try the sample')),
-  startKeep({ file: openFile, draft: async (b, d, pw) => {
+// The words are in the page already, for those who read it without running this. See site/.
+const DO: Record<string, () => unknown> = { open, images: () => fromImages(), blank: newDoc, sample: async () => { try { const r = await fetch(site('sample.pdf')); if (!r.ok) throw new Error(); await openFile(new File([await r.blob()], 'Sample.pdf', { type: 'application/pdf' }), undefined, false); } catch { toast('The sample couldn’t be loaded.', 'error'); } } };
+for (const b of $('#welcome').querySelectorAll<HTMLElement>('[data-do]')) b.onclick = () => void DO[b.dataset.do!]();
+$('#welcome .wel').append(startKeep({ file: openFile, draft: async (b, d, pw) => {
     await endText();
     const { id } = await api.open(b);
     // Counts as changed until it is saved.
@@ -555,7 +562,7 @@ $('#welcome').append(h('div', { class: 'wel' }, h('h1', null, 'Edit any PDF, rig
     await addTab(t);
     toast(`Recovered ${d.name}. Save it to keep the changes.`);
     return t;
-  } })));
+  } }));
 
 // ---- keyboard, clipboard and drag and drop
 window.addEventListener('keydown', (e) => {
@@ -647,4 +654,5 @@ startFiles(async (info, name) => addTab(newTab(info, name)));
 toolbar(store('toolbar') === '0');
 theme(store('theme') ?? 'dark');
 drawChrome(); drawStatus();
-if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+document.body.classList.add('up');
+if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register(site('sw.js')).catch(() => {});

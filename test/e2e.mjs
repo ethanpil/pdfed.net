@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 const pw = createRequire(import.meta.url)('playwright');
 const [shots, kind = 'chromium'] = process.argv.slice(2);
-const root = path.resolve('dist'), MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.ttf': 'font/ttf', '.webmanifest': 'application/manifest+json' };
+const root = path.resolve('dist'), MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.ttf': 'font/ttf', '.webmanifest': 'application/manifest+json', '.webp': 'image/webp', '.png': 'image/png', '.xml': 'application/xml' };
 // Served from a sub-folder, as GitHub Pages does.
 const serve = () => http.createServer((q, r) => { const u = decodeURIComponent(q.url.split('?')[0]).replace(/^\/pdfed\.net\//, '/'), f = path.join(root, u.endsWith('/') ? u + 'index.html' : u); fs.readFile(f, (e, d) => { r.writeHead(e ? 404 : 200, { 'content-type': MIME[path.extname(f)] ?? 'application/octet-stream' }); r.end(d); }); }).listen(0);
 const browser = await pw[kind].launch();
@@ -221,6 +221,8 @@ await page.evaluate(() => navigator.serviceWorker?.ready); await idle(1500); srv
 const p2 = await ctx.newPage(); await p2.goto(base).catch(() => {}); 
 await p2.getByText('Try the sample').click({ timeout: 4000 }).catch(() => {}); 
 ok('works offline', await p2.waitForSelector('.page canvas.base', { timeout: 8000 }).then(() => true, () => false));
+await p2.goto(base + 'redact-pdf/').catch(() => {}); ok('so do the guides', (await p2.locator('h1').textContent({ timeout: 4000 }).catch(() => '')).startsWith('Redact') && !!(await p2.locator('.menubar button').count()));
+await p2.goto(base + 'gone/').catch(() => {}); await p2.waitForTimeout(500); ok('an address that isn’t there leads home', p2.url() === base, p2.url());
 clean('saving', errs);
 };
 
@@ -862,7 +864,39 @@ await stroke(300, async () => { await T('touchStart', [330, 500]); await idle(40
 ok('a hand next to the pen neither ends its strokes nor adds any', got.every((x) => Math.abs(x - 200) < 12) && (await page.locator('#panel .ob', { hasText: 'Shape' }).count()) === 2, [got, await page.locator('#panel .ob').allInnerTexts()].join(' | '));
 clean('hands', errs);
 };
-const parts = { tablet, phone, phoneTyping, hands, exporting, status, touching, noting, filing, stamping, placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);
+// The start screen and the guides: words for people and search engines, on top of the same app
+const guides = async () => {
+const { base, ctx, page, errs, idle } = await start(), get = async (u) => (await ctx.request.get(base + u)), html = await (await get('')).text(), pick = (s, r) => s.match(r)?.[1] ?? '';
+const slugs = [...(await (await get('sitemap.xml')).text()).matchAll(/<loc>https:\/\/pdfed\.net\/(.*?)<\/loc>/g)].map((m) => m[1]), all = await Promise.all(slugs.map(async (u) => [u, await (await get(u)).text()]));
+ok('the words are there without running anything', html.replace(/<[^>]+>/g, ' ').split(/\s+/).length > 500 && /<h1>[^<]*free/.test(html), html.length);
+ok('the sitemap has the home page and the guides', slugs.length === 11 && slugs[0] === '', slugs.join());
+const titles = all.map(([, s]) => pick(s, /<title>(.*?)<\/title>/)), descs = all.map(([, s]) => pick(s, /name="description" content="(.*?)"/));
+ok('each has a title and a description of its own that fit', new Set(titles).size === 11 && new Set(descs).size === 11 && titles.every((s) => s.length > 20 && s.length <= 70) && descs.every((s) => s.length > 70 && s.length <= 170), [...titles, ...descs].map((s) => `${s.length} ${s}`).join('\n'));
+ok('each names its own address and has one heading', all.every(([u, s]) => pick(s, /rel="canonical" href="(.*?)"/) === `https://pdfed.net/${u}` && s.split('<h1>').length === 2));
+ok('what describes them to search engines can be read', all.every(([, s]) => JSON.parse(pick(s, /ld\+json">(.*?)<\/script>/))['@graph'].length === 2));
+const refs = [...new Set(all.flatMap(([u, s]) => [...s.matchAll(/(?:href|src)="([^"#]+)"/g)].map((m) => new URL(m[1], base + u).href)))].filter((u) => u.startsWith(base)), broken = (await Promise.all(refs.map(async (u) => [u, (await ctx.request.get(u)).status()]))).filter(([, c]) => c !== 200);
+ok('no link or picture leads nowhere', refs.length > 20 && !broken.length, [refs.length, ...broken].join(' '));
+ok('nothing leads out of the folder it is in', all.every(([, s]) => !/(href|src)="\/[^/]/.test(s)));
+const does = { 'edit-pdf-text/': () => page.locator('#tools [aria-pressed="true"][aria-label^="Text"], #tools .on[aria-label^="Text"]').count(), 'find-and-replace-in-pdf/': () => page.getByRole('button', { name: 'Replace all' }).isVisible(), 'redact-pdf/': () => page.locator('#props h3', { hasText: 'Redact' }).count(), 'sign-pdf/': () => page.getByRole('button', { name: 'New signature…' }).count(), 'organize-pdf-pages/': () => page.locator('.otool').getByText('Extract').isVisible(), 'offline-pdf-editor/': async () => !(await page.locator('.otool').isVisible()) };
+for (const [u, f] of Object.entries(does)) {
+  await page.goto(base + u); await page.getByText('Try the sample').click(); await page.waitForSelector('.page canvas.base', { state: 'attached' }); await idle(500);
+  ok(`${u} opens a file, ready for what it is about`, !!(await f()) && !(await page.locator('#welcome').isVisible()));
+}
+await page.locator('.tab [aria-label^="Close"]').click(); await idle(400);
+ok('its words and title are back once the file is closed', await page.locator('h1').isVisible() && /^Offline PDF Editor/.test(await page.title()), await page.title());
+await page.goto(base + 'edit-pdf-text/'); await page.getByText('Try the sample').click(); await page.waitForSelector('.page canvas.base'); await page.mouse.click(600, 300); await idle(300);
+await page.keyboard.press('Escape'); await page.keyboard.press('Escape'); await page.locator('#tools [aria-label^="Signature"]').click(); await page.getByRole('button', { name: 'New signature…' }).click(); await page.locator('dialog').getByText('Type', { exact: true }).click(); await idle(600);
+ok('fonts are found from a guide too', await page.evaluate(() => [...document.fonts].some((f) => f.family.replace(/"/g, '').startsWith('sig-') && f.status === 'loaded')));
+const phone = await (await browser.newContext({ viewport: { width: 390, height: 780 }, isMobile: true, hasTouch: true })).newPage();
+for (const u of ['', 'adobe-acrobat-alternative/']) {
+  await phone.addInitScript(() => { window.moved = 0; try { new PerformanceObserver((l) => { for (const e of l.getEntries()) window.moved += e.value; }).observe({ type: 'layout-shift', buffered: true }); } catch { /* not in this browser */ } });
+  await phone.goto(base + u); await phone.waitForTimeout(900);
+  const [moved, wide] = await phone.evaluate(() => { const w = document.querySelector('#welcome'); return [window.moved, w.scrollWidth - w.clientWidth]; });
+  ok(`${u || 'the start screen'} stays put while it loads on a phone, and fits`, moved < 0.05 && wide <= 0, [moved, wide].join());
+}
+clean('guides', errs);
+};
+const parts = { guides, tablet, phone, phoneTyping, hands, exporting, status, touching, noting, filing, stamping, placing, replacing, keeping, redacting, signing, reading, forms, toolbar, text, images, shapes, saving, pages, orders, across, panel, late }, only = process.env.ONLY ? process.env.ONLY.split(',') : Object.keys(parts), odd = only.filter((n) => !parts[n]);
 if (odd.length) { console.log(`There is no part called ${odd}`); process.exit(1); }
 await Promise.all(Object.entries(parts).filter(([n]) => only.includes(n)).map(async ([n, f]) => { const t = Date.now(); await f().catch((e) => ok('ran to the end', false, e.stack)); if (process.env.TIMES) console.log(`ok ${n} took ${Math.round((Date.now() - t) / 1000)}s`); }));
 await browser.close(); console.log(`${good} checks passed, ${bad} failed`); process.exit(bad ? 1 : 0);

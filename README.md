@@ -52,7 +52,14 @@ npm run e2e      # drive the built site in a browser (needs Playwright)
 | `src/core` | The editing engine: reads and writes PDF structure, page contents, text layout and fonts |
 | `src/worker.ts` | Runs the engine off the main thread so the page stays responsive |
 | `src/app` | The interface, in plain TypeScript with no framework |
-| `public` | Bundled fonts, icon and the sample document |
+| `site` | The words on the start screen and the guides, and what search engines get to see |
+| `public` | Bundled fonts, icons, screenshots and the sample document |
+
+## Start screen and guides
+
+`site/pages.ts` holds the text of the start screen and of each guide, such as `/edit-pdf-text/`. A guide is the same app with another start screen, and the build adds it to the links and the sitemap. To take the screenshots, icons and share image again after the interface has changed, run `npm run build && node site/shots.mjs`, then build once more.
+
+The address `https://pdfed.net/` is set in `site/build.ts`, `public/robots.txt` and `public/404.html`. Change it there if you host a copy somewhere else.
 
 ## Publishing
 

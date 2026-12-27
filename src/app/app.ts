@@ -1,6 +1,6 @@
 import type { Bitmap, DocInfo, EditResult, PageContent, TextStyle } from '../core/engine';
 import type { RGB } from '../core/content';
-import { toast } from './dom';
+import { site, toast } from './dom';
 import { api } from './rpc';
 
 export type Sel = { page: number; items: number[]; annots: number[] };
@@ -92,5 +92,5 @@ const tried = new Set<string>();
 /** Something was drawn before all of its fonts had come. Waits for them, not in the way of anything else, and has it drawn `again`. */
 export const whenFonts = (b: Bitmap, again: () => void) => {
   const ks = b.late?.filter((k) => !tried.has(k));
-  if (ks?.length) void Promise.all(ks.map(async (k) => { const r = await fetch(`./fonts/${k}.ttf`); if (!r.ok) throw new Error(); await r.arrayBuffer(); })).then(() => api.retryFonts(ks)).then(() => { again(); for (const k of ks) tried.add(k); }).catch(() => { /* no connection */ });
+  if (ks?.length) void Promise.all(ks.map(async (k) => { const r = await fetch(site(`fonts/${k}.ttf`)); if (!r.ok) throw new Error(); await r.arrayBuffer(); })).then(() => api.retryFonts(ks)).then(() => { again(); for (const k of ks) tried.add(k); }).catch(() => { /* no connection */ });
 };

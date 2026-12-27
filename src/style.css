@@ -168,15 +168,52 @@ textarea{resize:vertical;min-height:62px;line-height:1.45}
 .status input{width:46px;min-height:20px;padding:0 5px;text-align:center}
 .status input[type=range]{width:110px}
 .status .ib{height:22px}
-#welcome{position:absolute;inset:0;overflow:auto;display:grid;place-items:center;padding:24px;background:var(--bg)}
+#welcome{position:absolute;inset:0;overflow:auto;padding:0 24px;background:var(--bg);container-type:inline-size;-webkit-touch-callout:default}
 #welcome[hidden]{display:none}
-.wel{width:min(560px,100%)}
+#welcome a{color:var(--acc);text-underline-offset:2px}
+.wel,.about{width:min(640px,100%);margin:0 auto}
+/* The next heading shows a little, so it's clear that there is more. */
+.wel{min-height:calc(100% - 64px);display:flex;flex-direction:column;justify-content:center;align-items:flex-start;padding:28px 0}
+.wel.guide{min-height:0;padding:40px 0 12px}
+.wel h1,.wel p,.about :is(h2,h3,p,li,td,th){user-select:text;-webkit-user-select:text;cursor:auto}
 .wel h1{font-size:30px;line-height:1.15;margin:0 0 10px;letter-spacing:-.4px;text-wrap:balance}
 .wel p{font-size:14px;color:var(--dim);margin:0 0 20px;line-height:1.55;text-wrap:pretty}
-.wel .src{display:inline-flex;align-items:center;gap:7px;color:var(--fg);font-size:13px;margin:0 0 20px;text-decoration:none}
-.wel .src:hover{text-decoration:underline}
-.wel .src .ic{fill:currentColor;stroke:none;width:18px;height:18px}
 .wel h1+p{margin-bottom:12px}
+.wel.guide h1+p{font-size:16px;margin-bottom:22px}
+.wel .crumb{font-size:13px;margin:0 0 14px}
+#welcome .src{display:inline-flex;align-items:center;gap:7px;color:var(--fg);font-size:13px;margin:0 0 20px;text-decoration:none}
+#welcome .src:hover{text-decoration:underline}
+.wel .src .ic{fill:currentColor;stroke:none;width:18px;height:18px}
+.about{font-size:15px;line-height:1.6;padding-bottom:28px}
+.about h2{font-size:21px;line-height:1.25;letter-spacing:-.2px;margin:44px 0 8px;text-wrap:balance}
+.wel:not(.guide)+.about section:first-child h2{margin-top:14px}
+.about section+section{margin-top:56px}
+.about section h2{margin-top:0}
+.about .faq{margin-top:56px}
+.about h3{font-size:15px;margin:20px 0 2px}
+.about p{margin:0 0 12px;color:var(--dim);text-wrap:pretty}
+.about b{color:var(--fg)}
+.about :is(ol,ul){margin:0 0 14px;padding-left:22px;color:var(--dim)}
+.about li{margin:5px 0;padding-left:4px}
+.about kbd{font:inherit;font-size:13px;font-weight:600;color:var(--fg);background:var(--raise);border-radius:4px;padding:1px 6px}
+.about .pic{display:block;width:100%;height:auto;margin:20px 0 8px;border-radius:8px;border:1px solid var(--soft);background:var(--panel)}
+.about .fine{font-size:12px}
+.guides{display:grid;grid-template-columns:1fr 1fr;column-gap:28px;margin:14px 0 20px}
+#welcome .guides a{display:block;padding:11px 0;border-top:1px solid var(--soft);text-decoration:none;line-height:1.4}
+.guides b,.guides span{display:block}
+.guides a:hover b{color:var(--acc);text-decoration:underline}
+.guides span{color:var(--dim);font-size:13px}
+.tw{overflow-x:auto;margin:14px 0 8px}
+.about table{border-collapse:collapse;width:100%;font-size:14px;line-height:1.4}
+.about :is(td,th){text-align:left;vertical-align:top;padding:9px 14px 9px 0;border-bottom:1px solid var(--soft)}
+.about thead th{color:var(--dim);font-weight:400;font-size:13px}
+.about tbody th{font-weight:400}
+.about .us :is(th,td){font-weight:700}
+.about footer{margin-top:56px;padding-top:16px;border-top:1px solid var(--soft)}
+.about footer nav{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:13px}
+#welcome footer a{color:var(--dim);text-decoration:none}
+#welcome footer a:hover{color:var(--fg);text-decoration:underline}
+@container (max-width:460px){.guides{grid-template-columns:1fr}.about table{font-size:13px}.about :is(td,th){padding-right:10px}}
 .wel .zone{display:flex;flex-direction:column;align-items:center;gap:12px;width:100%;border:2px dashed var(--soft);border-radius:10px;padding:40px 20px;font-size:14px}
 .wel .zone:hover{border-color:var(--acc)}
 .wel .zone .ic{width:36px;height:36px;color:var(--acc)}
@@ -403,3 +440,17 @@ input.ff::selection,textarea.ff::selection{background:#2f8cff55}
 }
 @media (max-width:900px){.touch .actions .opt{display:none}}
 .pad{height:clamp(90px,calc(var(--vh) - 330px),190px)}
+/* ---- how the window is going to look, for the moment before it is drawn */
+@media (pointer:coarse){
+body:not(.up) .zone>span{display:none}
+body:not(.up) .wel .b{min-height:42px;padding:6px 14px;font-size:14px}
+body:not(.up) .top{height:43px}
+body:not(.up) .actions{height:48px}
+body:not(.up) .tools{width:52px}
+body:not(.up) .status{height:38px}
+}
+@media (max-width:900px){body:not(.up) .pages{display:none}}
+@media (max-width:640px),(max-height:480px) and (pointer:coarse){
+body:not(.up) :is(.actions,.tools,.tabs,.status,.dock){display:none}
+body:not(.up) .top{height:calc(48px + env(safe-area-inset-top))}
+}

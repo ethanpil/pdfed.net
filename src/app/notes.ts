@@ -6,7 +6,7 @@ import { apply, viewPt, type Mat } from '../core/geom';
 import type { ImageData2 } from '../core/engine';
 import { app, cached, edit, emit, noSel, on, pageNo, store, type Tab } from './app';
 import { register } from './commands';
-import { btn, dateText, h, hex, pickFiles, s, toast, unhex } from './dom';
+import { btn, dateText, h, hex, pickFiles, s, site, toast, unhex } from './dom';
 import { IMG, readImage } from './images';
 import { boxControls, color, h4, number, opacity, row } from './panels';
 import { api } from './rpc';
@@ -24,7 +24,7 @@ const loaded = new Map<string, Promise<unknown>>();
 const css = (f: Free) => {
   const key = faceKey(f.family, f.bold, f.italic);
   if (key.startsWith('user:')) return 'sans-serif';
-  if (!loaded.has(key)) { const x = new FontFace(`pe-${key}`, `url(./fonts/${key}.ttf)`); loaded.set(key, x.load().then(() => { document.fonts.add(x); place(); }, () => loaded.delete(key))); }
+  if (!loaded.has(key)) { const x = new FontFace(`pe-${key}`, `url(${site(`fonts/${key}.ttf`)})`); loaded.set(key, x.load().then(() => { document.fonts.add(x); place(); }, () => loaded.delete(key))); }
   return `"pe-${key}",Arial,sans-serif`;
 };
 const pageEl = (pid: number): PageEl | undefined => live.get(pid);

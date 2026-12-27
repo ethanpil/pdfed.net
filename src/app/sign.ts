@@ -6,7 +6,7 @@ import type { Box, Mat } from '../core/geom';
 import { toView } from '../core/geom';
 import type { PageContent } from '../core/engine';
 import { app, edit, emit, on, pageNo, settled, store, type Tab } from './app';
-import { btn, dateText, dialog, h, hex, s, toast } from './dom';
+import { btn, dateText, dialog, h, hex, s, site, toast } from './dom';
 import { readImage } from './images';
 import { api } from './rpc';
 import { endText, extras, overlay, pageAt, setTool, toolDown, toolPanels, viewToPage } from './view';
@@ -25,7 +25,7 @@ const COLORS: [string, RGB][] = [['Black', [0.05, 0.05, 0.08]], ['Blue', [0.07, 
 
 const faces = new Map<string, Promise<unknown>>();
 /** The browser has to load a font itself to show it outside of a page. */
-const face = (f: string) => { let p = faces.get(f); if (!p) { const x = new FontFace(`sig-${f}`, `url(./fonts/${f}-regular.ttf)`); p = x.load().then(() => document.fonts.add(x), () => faces.delete(f)); faces.set(f, p); } return p; };
+const face = (f: string) => { let p = faces.get(f); if (!p) { const x = new FontFace(`sig-${f}`, `url(${site(`fonts/${f}-regular.ttf`)})`); p = x.load().then(() => document.fonts.add(x), () => faces.delete(f)); faces.set(f, p); } return p; };
 /** Drawing operators of a PDF as an SVG path. */
 const svgPath = (ops: string) => ops.replace(/((?:-?[\d.]+ )+)([mlc])\s*/g, (_, n: string, o: string) => ({ m: 'M', l: 'L', c: 'C' })[o as 'm'] + n);
 const picture = (x: Sig): HTMLElement | SVGElement => {
