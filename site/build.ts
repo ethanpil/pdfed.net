@@ -22,13 +22,13 @@ const head = (p: Page) => {
 <meta name="description" content="${desc}">
 <link rel="canonical" href="${url}">
 <meta property="og:type" content="website"><meta property="og:site_name" content="PDFed"><meta property="og:url" content="${url}">
-<meta property="og:title" content="${attr(p.slug ? p.h1 : 'PDFed: edit any PDF for free, in your browser')}"><meta property="og:description" content="${desc}">
+<meta property="og:title" content="${attr(p.slug ? p.h1 : 'PDFed: edit PDF files in your browser, free and private')}"><meta property="og:description" content="${desc}">
 <meta property="og:image" content="${SITE}og.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="The PDFed editor with a paragraph being edited">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">${JSON.stringify(about(p)).replace(/</g, '\\u003c')}</script>`;
 };
 const button = (what: string, label: string) => `<button type="button" class="b" data-do="${what}">${label}</button>`;
-const words = (p: Page) => `<div class="wel${p.slug ? ' guide' : ''}">${p.slug ? '<p class="crumb"><a href="./">PDFed home</a></p>' : ''}<h1>${p.h1}</h1><p>${p.lead}</p>
+const words = (p: Page) => `<div class="wel${p.slug ? ' guide' : ''}">${p.slug ? '<p class="crumb"><a href="./">PDFed home</a></p>' : ''}<h1>${p.h1}</h1>${p.sub ? `<h2>${p.sub}</h2>` : ''}<p>${p.lead}</p>
 ${p.slug ? '' : `<a class="src" href="${REPO}" target="_blank" rel="noopener noreferrer">${icon(GITHUB, 16)}PDFed on GitHub</a>`}
 <noscript><p>PDFed runs in your browser and needs JavaScript. Turn it on for this page to open a file.</p></noscript>
 <button type="button" class="zone" data-do="open">${icon(OPEN)}<b>Open a PDF</b><span>or drop one anywhere on this window</span></button>

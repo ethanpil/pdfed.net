@@ -7,6 +7,8 @@ export interface Page {
   title: string;
   desc: string;
   h1: string;
+  /** A second line right below the heading. */
+  sub?: string;
   lead: string;
   /** What links to it say, and the line below that. */
   nav: string;
@@ -23,14 +25,14 @@ const list = (...l: string[]) => `<ul>${l.map((x) => `<li>${x}</li>`).join('')}<
 const out = (u: string, t: string) => `<a href="${u}" target="_blank" rel="noopener noreferrer">${t}</a>`;
 
 /** From what each of these says on its own page. Check them again before changing the date. */
-const COMPARE = `<div class="tw"><table><thead><tr><th scope="col">Free online version</th><th scope="col">Changes text that’s already there</th><th scope="col">Your file stays on your device</th></tr></thead><tbody>
+const COMPARE = `<div class="tw"><table><thead><tr><th scope="col">Free online version</th><th scope="col">Edit / Change Existing Text</th><th scope="col">File stays on your device</th></tr></thead><tbody>
 <tr class="us"><th scope="row">PDFed</th><td>Yes</td><td>Yes</td></tr>
 <tr><th scope="row">${out('https://www.adobe.com/acrobat/online/pdf-editor.html', 'Adobe Acrobat online')}</th><td>No, part of Acrobat Pro</td><td>No, uploaded</td></tr>
 <tr><th scope="row">${out('https://smallpdf.com/edit-pdf', 'Smallpdf')}</th><td>No, part of Pro</td><td>No, uploaded</td></tr>
 <tr><th scope="row">${out('https://www.sejda.com/pdf-editor', 'Sejda')}</th><td>Yes, 3 tasks an hour</td><td>No, uploaded</td></tr>
 <tr><th scope="row">${out('https://tools.pdf24.org/en/edit-pdf', 'PDF24')}</th><td>No, suggests converting to Word</td><td>No, uploaded</td></tr>
 <tr><th scope="row">${out('https://pdfgear.com/edit-pdf', 'PDFgear')}</th><td>No, only in its desktop app</td><td>Yes</td></tr>
-</tbody></table></div><p class="fine">From each company’s own page, December 2026. Things change, so follow the links to check.</p>`;
+</tbody></table></div><p class="fine">As of December 2026.</p>`;
 
 export const GUIDES: Page[] = [
   {
@@ -196,19 +198,20 @@ export const HOME: Page = {
   slug: '', nav: 'Home', blurb: '',
   title: 'Free PDF Editor in Your Browser: No Sign-Up, No Upload | PDFed',
   desc: 'Edit PDFs for free, right in your browser. Change text, swap images, sign, redact and rearrange pages. No sign-up, no watermark, and files never leave your computer.',
-  h1: 'Edit any PDF for free, right here in your browser',
-  lead: 'Nothing is ever sent to a remote server. Change text, move objects, swap images, draw, comment, rearrange pages and a lot more! No sign-up, no watermark.',
-  body: `<section><h2>Change what’s really on the page</h2><p>Many free PDF editors only let you put things on top of a page. PDFed opens it up. Click a paragraph and type, and the lines rewrap. Drag a picture somewhere else. Change the color of a line somebody drew years ago.</p>
-${shot('text', 'A paragraph being edited in PDFed, with its font, size and color in the panel on the right')}</section>
-<section><h2>What would you like to do?</h2><nav class="guides" aria-label="Guides">${GUIDES.map((g) => `<a href="./${g.slug}/"><b>${g.nav}</b><span>${g.blurb}</span></a>`).join('')}</nav>
+  h1: 'Edit PDF files in your browser',
+  sub: 'Completely Free &amp; Private',
+  lead: 'No sign-up, no watermark, and nothing is ever sent to a remote server. PDFed can change text, move objects, swap images, draw, comment, rearrange pages and a lot more!',
+  body: `<section><h2>What would you like to do?</h2><nav class="guides" aria-label="Guides">${GUIDES.map((g) => `<a href="./${g.slug}/"><b>${g.nav}</b><span>${g.blurb}</span></a>`).join('')}</nav>
 <p>It also fills in forms, adds comments, stamps and callouts, draws shapes, shows and hides PDF layers, turns pictures into a PDF, and adds page numbers, headers, watermarks and Bates numbers.</p></section>
-<section><h2>Your files stay with you</h2><p>When you open a PDF here, your browser reads it straight from your disk. The editing happens on your own device, and there is no server of ours that could keep a copy. No account, no cookies, no tracking.</p><p>You don’t have to take our word for it. Wait a few seconds after this page has loaded, turn off your Wi-Fi, and keep editing. <a href="./private-pdf-editor/">Here’s how it works</a>.</p></section>
-<section><h2>How it compares</h2>${COMPARE}</section>`,
+<section><h2>Your files stay with you</h2><p>When you open a PDF with PDFed, your browser reads it straight from your disk. The editing happens on your own device, and there is no server of ours that could keep a copy. No account, no cookies, no tracking.</p><p>You don’t have to take our word for it. Wait a few seconds after this page has loaded, turn off your Wi-Fi, and then select your PDF file and start editing. <a href="./private-pdf-editor/">Here’s how it works</a>.</p></section>
+<section><h2>Compare PDFed</h2>${COMPARE}</section>`,
   faq: [
-    ['Is it really free?', 'Yes. There is no paid version, no trial and no watermark. Your own computer does the work, so there are no servers to pay for.'],
+    ['Is it really free?', 'Yes. There is no paid version, no trial and no watermark. Your computer does all the work, so there are no servers to pay for. We never see the content or even the name of your file.'],
     ['Do I have to install something?', 'No, just open this page. It works in current versions of Chrome, Edge, Firefox and Safari on Windows, Mac, Linux, Chromebooks, tablets and phones. If you like, you can <a href="./offline-pdf-editor/">install it as an app and use it offline</a>.'],
     ['Does saving overwrite my original?', 'In Chrome and Edge on a computer, Save can write to the file you opened, and Save as… makes a new one. Other browsers download a new copy, and the original stays as it was.'],
     ['Can I edit a scanned PDF?', 'You can add text, draw, sign, redact and move pages around. The words in a scan can’t be retyped, because a scan is a picture and PDFed has no text recognition.'],
+    ['Does it work on mobile devices?', 'Yes, the interface adjusts to various screen sizes. It’s optimal on desktops because all of the tools are visible and match other common applications. On mobile it’s all there as well, but you will need to find the tools you need within the menus.'],
     ['What else can’t it do?', 'It doesn’t convert to Word, make new fillable forms, set passwords or sign with a digital certificate. <a href="./adobe-acrobat-alternative/">See when you still need Acrobat</a>.'],
+    ['I’m skeptical! Why is this free and too good to be true?', 'I had spare tokens on Claude and built the browser-based PDF editing tool that I always wanted. It’s hosted free on GitHub and Cloudflare. It cost me nothing to make or run, and I find it extremely useful for my PDF editing needs. I no longer have to run any PDF software on my computer and thought other people might benefit as well.'],
   ],
 };

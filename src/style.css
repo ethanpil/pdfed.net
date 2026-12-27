@@ -176,10 +176,11 @@ textarea{resize:vertical;min-height:62px;line-height:1.45}
 /* The next heading shows a little, so it's clear that there is more. */
 .wel{min-height:calc(100% - 64px);display:flex;flex-direction:column;justify-content:center;align-items:flex-start;padding:28px 0}
 .wel.guide{min-height:0;padding:40px 0 12px}
-.wel h1,.wel p,.about :is(h2,h3,p,li,td,th){user-select:text;-webkit-user-select:text;cursor:auto}
+.wel>:is(h1,h2,p),.about :is(h2,h3,p,li,td,th){user-select:text;-webkit-user-select:text;cursor:auto}
 .wel h1{font-size:30px;line-height:1.15;margin:0 0 10px;letter-spacing:-.4px;text-wrap:balance}
 .wel p{font-size:14px;color:var(--dim);margin:0 0 20px;line-height:1.55;text-wrap:pretty}
-.wel h1+p{margin-bottom:12px}
+.wel>h2{font-size:19px;line-height:1.25;font-weight:600;color:var(--acc);margin:-2px 0 12px}
+.wel :is(h1,h2)+p{margin-bottom:12px}
 .wel.guide h1+p{font-size:16px;margin-bottom:22px}
 .wel .crumb{font-size:13px;margin:0 0 14px}
 #welcome .src{display:inline-flex;align-items:center;gap:7px;color:var(--fg);font-size:13px;margin:0 0 20px;text-decoration:none}

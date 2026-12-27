@@ -33,7 +33,7 @@ await shot('sign', 'sign-pdf/', async (p) => {
 });
 await shot('organize', 'organize-pdf-pages/', async (p) => { for (let i = 0; i < 2; i++) { await p.locator('.otool').getByText('Select all').click(); await wait(p, 300); await p.locator('.otool').getByText('Duplicate').click(); await wait(p, 1200); } await p.locator('.pg').nth(1).click(); await wait(p); });
 
-if (!only || only.includes('text')) {
+if (!only || only === 'icons' || only.includes('text')) {
   const p = await (await b.newContext({ viewport: { width: 1200, height: 630 } })).newPage(), svg = fs.readFileSync(`${to}/icon.svg`, 'utf8'), pic = fs.readFileSync('test/out/text.png').toString('base64');
   const draw = async (w, h, html, file) => { await p.setViewportSize({ width: w, height: h }); await p.setContent(`<style>*{box-sizing:border-box}body{margin:0;width:${w}px;height:${h}px;overflow:hidden}svg{display:block;width:100%;height:100%}</style>${html}`); await wait(p, 200); await p.screenshot({ path: `${to}/${file}`, omitBackground: true }); };
   for (const n of [96, 192, 512]) await draw(n, n, svg, `icon-${n}.png`);
@@ -41,6 +41,6 @@ if (!only || only.includes('text')) {
   const full = svg.replace(' rx="13"', '');
   await draw(180, 180, full, 'icon-180.png');
   await draw(512, 512, `<div style="background:#ff9a3c;width:512px;height:512px;padding:52px">${full}</div>`, 'icon-512-mask.png');
-  await draw(1200, 630, `<div style="background:#1f1f21;color:#e6e5e2;width:1200px;height:630px;padding:52px 60px;font-family:Inter,system-ui,sans-serif"><div style="display:flex;align-items:center;gap:14px;font:700 30px Inter,system-ui,sans-serif"><i style="width:44px;height:44px">${svg}</i>PDFed</div><div style="font-size:60px;font-weight:700;letter-spacing:-1.5px;line-height:1.08;margin:22px 0 10px">Edit any PDF for free, in your browser</div><div style="font-size:27px;color:#a5a4a1">No sign-up, no watermark, and your files are never uploaded.</div><img src="data:image/png;base64,${pic}" style="display:block;width:1080px;margin-top:34px;border-radius:12px;border:1px solid #48484e"></div>`, 'og.png');
+  await draw(1200, 630, `<div style="background:#1f1f21;color:#e6e5e2;width:1200px;height:630px;padding:52px 60px;font-family:Inter,system-ui,sans-serif"><div style="display:flex;align-items:center;gap:14px;font:700 30px Inter,system-ui,sans-serif"><i style="width:44px;height:44px">${svg}</i>PDFed</div><div style="font-size:60px;font-weight:700;letter-spacing:-1.5px;line-height:1.08;margin:22px 0 10px">Edit PDF files in your browser</div><div style="font-size:27px;color:#a5a4a1">Completely free and private. No sign-up, no watermark, no upload.</div><img src="data:image/png;base64,${pic}" style="display:block;width:1080px;margin-top:34px;border-radius:12px;border:1px solid #48484e"></div>`, 'og.png');
 }
 await b.close(); srv.close();

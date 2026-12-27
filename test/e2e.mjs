@@ -689,7 +689,7 @@ clean('noting', errs);
 };
 const exporting = async () => {
 const { page, errs, idle, open, spot } = await start();
-ok('the welcome screen links to the source', await page.locator('.wel a.src').getAttribute('href') === 'https://github.com/ethanpil/pdfed.net' && (await page.locator('.wel p').first().textContent()).startsWith('Nothing is ever sent to a remote server.'));
+ok('the welcome screen links to the source', await page.locator('.wel a.src').getAttribute('href') === 'https://github.com/ethanpil/pdfed.net' && (await page.locator('.wel p').first().textContent()).includes('nothing is ever sent to a remote server.'));
 await open(words('Picture', 700)); await idle(500);
 const px = Buffer.from(await page.evaluate(async () => { const c = document.createElement('canvas'); c.width = 60; c.height = 40; const g = c.getContext('2d'); g.fillStyle = '#c03020'; g.fillRect(0, 0, 60, 40); g.fillStyle = '#2040c0'; g.fillRect(10, 10, 20, 20); return c.toDataURL('image/png').split(',')[1]; }), 'base64');
 const pick = page.waitForEvent('filechooser'); await page.keyboard.press('i'); await (await pick).setFiles({ name: 'x.png', mimeType: 'image/png', buffer: px }); await idle(900);
@@ -868,7 +868,7 @@ clean('hands', errs);
 const guides = async () => {
 const { base, ctx, page, errs, idle } = await start(), get = async (u) => (await ctx.request.get(base + u)), html = await (await get('')).text(), pick = (s, r) => s.match(r)?.[1] ?? '';
 const slugs = [...(await (await get('sitemap.xml')).text()).matchAll(/<loc>https:\/\/pdfed\.net\/(.*?)<\/loc>/g)].map((m) => m[1]), all = await Promise.all(slugs.map(async (u) => [u, await (await get(u)).text()]));
-ok('the words are there without running anything', html.replace(/<[^>]+>/g, ' ').split(/\s+/).length > 500 && /<h1>[^<]*free/.test(html), html.length);
+ok('the words are there without running anything', html.replace(/<[^>]+>/g, ' ').split(/\s+/).length > 500 && /<h1>[^<]*Edit PDF files/.test(html), html.length);
 ok('the sitemap has the home page and the guides', slugs.length === 11 && slugs[0] === '', slugs.join());
 const titles = all.map(([, s]) => pick(s, /<title>(.*?)<\/title>/)), descs = all.map(([, s]) => pick(s, /name="description" content="(.*?)"/));
 ok('each has a title and a description of its own that fit', new Set(titles).size === 11 && new Set(descs).size === 11 && titles.every((s) => s.length > 20 && s.length <= 70) && descs.every((s) => s.length > 70 && s.length <= 170), [...titles, ...descs].map((s) => `${s.length} ${s}`).join('\n'));
