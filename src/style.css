@@ -242,6 +242,8 @@ dialog{top:var(--vt,0px);bottom:calc(100% - var(--vh) - var(--vt,0px));border:1p
 dialog.wide{width:min(620px,calc(100vw - 24px))}
 dialog::backdrop{background:#0008}
 dialog h2{margin:0 0 12px;font-size:16px}
+dialog .links{display:flex;flex-wrap:wrap;gap:6px 18px}
+dialog a{color:var(--acc);text-underline-offset:2px}
 dialog p{margin:0 0 12px;line-height:1.55;color:var(--dim)}
 dialog h4{margin:12px 0 6px;font-size:12px}
 .pair{display:grid;grid-template-columns:1fr 1fr;gap:0 12px;align-items:center}

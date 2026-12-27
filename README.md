@@ -70,3 +70,7 @@ Every push to `main` tests, builds and publishes the site through `.github/workf
 - [PDFium](https://pdfium.googlesource.com/pdfium/) draws the pages, through the WebAssembly build from [EmbedPDF](https://github.com/embedpdf/embed-pdf-viewer).
 - [fflate](https://github.com/101arrowz/fflate) handles compression.
 - The bundled fonts are open licensed; see `public/fonts/OFL.txt`.
+
+## License
+
+[MIT](LICENSE). The bundled fonts, PDFium and fflate have licenses of their own. Found a bug? [Report it](https://github.com/ethanpil/pdfed.net/issues).

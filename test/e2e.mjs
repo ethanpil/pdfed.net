@@ -688,8 +688,10 @@ await page.keyboard.press('d'); await page.getByLabel('Words on the stamp').fill
 clean('noting', errs);
 };
 const exporting = async () => {
-const { page, errs, idle, open, spot } = await start();
+const { page, errs, snap, idle, open, spot } = await start();
 ok('the welcome screen links to the source', await page.locator('.wel a.src').getAttribute('href') === 'https://github.com/ethanpil/pdfed.net' && (await page.locator('.wel p').first().textContent()).includes('nothing is ever sent to a remote server.'));
+const [tab] = await Promise.all([page.context().waitForEvent('page'), (async () => { await page.context().route('https://github.com/**', (r) => r.fulfill({ body: 'GitHub' })); await page.locator('[data-m="Help"]').click(); await page.getByRole('menuitem', { name: 'Report a Bug' }).click(); })()]); await tab.waitForURL(/github/); ok('a bug can be reported from the Help menu', tab.url() === 'https://github.com/ethanpil/pdfed.net/issues', tab.url()); await tab.close();
+await page.locator('[data-m="Help"]').click(); await page.getByRole('menuitem', { name: 'About PDFed' }).click(); ok('the about window links to the source and the license', (await page.locator('dialog a').evaluateAll((l) => l.map((a) => a.href).join())) === 'https://github.com/ethanpil/pdfed.net,https://github.com/ethanpil/pdfed.net/blob/main/LICENSE'); await snap('about'); const tabs = page.context().pages().length; await page.keyboard.press('Enter'); await idle(300); ok('Enter closes it', !(await page.locator('dialog[open]').count()) && page.context().pages().length === tabs); await idle(200);
 await open(words('Picture', 700)); await idle(500);
 const px = Buffer.from(await page.evaluate(async () => { const c = document.createElement('canvas'); c.width = 60; c.height = 40; const g = c.getContext('2d'); g.fillStyle = '#c03020'; g.fillRect(0, 0, 60, 40); g.fillStyle = '#2040c0'; g.fillRect(10, 10, 20, 20); return c.toDataURL('image/png').split(',')[1]; }), 'base64');
 const pick = page.waitForEvent('filechooser'); await page.keyboard.press('i'); await (await pick).setFiles({ name: 'x.png', mimeType: 'image/png', buffer: px }); await idle(900);

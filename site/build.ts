@@ -1,9 +1,10 @@
 // Puts the words from pages.ts into the page while it is built, and writes the guides, sitemap and descriptions for search engines.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { Plugin } from 'vite';
+import { REPO } from '../src/repo';
 import { GUIDES, HOME, type Page } from './pages';
 
-const SITE = 'https://pdfed.net/', REPO = 'https://github.com/ethanpil/pdfed.net';
+const SITE = 'https://pdfed.net/';
 const attr = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 const OPEN = 'M2.500 16V4.500h5l1.500 2h7V9M2.500 16 5 9h13l-2.500 7z';
 const GITHUB = 'M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z';
@@ -11,7 +12,7 @@ const icon = (d: string, box = 20) => `<svg viewBox="0 0 ${box} ${box}" class="i
 
 const about = (p: Page) => {
   const url = SITE + (p.slug && `${p.slug}/`);
-  const app = { '@type': 'WebApplication', '@id': `${SITE}#app`, name: 'PDFed', url: SITE, description: HOME.desc, applicationCategory: 'BusinessApplication', operatingSystem: 'Any', browserRequirements: 'Needs JavaScript and WebAssembly', isAccessibleForFree: true, offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' }, image: `${SITE}og.png`, screenshot: `${SITE}shots/text.webp`, featureList: GUIDES.slice(0, 8).map((g) => g.nav), sameAs: [REPO] };
+  const app = { '@type': 'WebApplication', '@id': `${SITE}#app`, name: 'PDFed', url: SITE, description: HOME.desc, applicationCategory: 'BusinessApplication', operatingSystem: 'Any', browserRequirements: 'Needs JavaScript and WebAssembly', isAccessibleForFree: true, license: `${REPO}/blob/main/LICENSE`, offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' }, image: `${SITE}og.png`, screenshot: `${SITE}shots/text.webp`, featureList: GUIDES.slice(0, 8).map((g) => g.nav), sameAs: [REPO] };
   return { '@context': 'https://schema.org', '@graph': p.slug
     ? [{ '@type': 'WebPage', name: p.h1, url, description: p.desc, inLanguage: 'en', isPartOf: { '@id': `${SITE}#site` }, about: { '@id': `${SITE}#app` } }, { '@type': 'BreadcrumbList', itemListElement: [{ '@type': 'ListItem', position: 1, name: 'PDFed', item: SITE }, { '@type': 'ListItem', position: 2, name: p.nav, item: url }] }]
     : [{ '@type': 'WebSite', '@id': `${SITE}#site`, name: 'PDFed', alternateName: ['PDFed.net', 'pdfed.net'], url: SITE, inLanguage: 'en' }, app] };

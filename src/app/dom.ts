@@ -63,7 +63,8 @@ export const dialog = (title: string, body: (Node | string)[], ok = 'OK', opts: 
   const d = h('dialog', { class: opts.wide ? 'wide' : '', onclose: () => { const data = Object.fromEntries([...new FormData(form)].map(([k, v]) => [k, String(v)])); d.remove(); res(action ? { action, data } : null); } }, form);
   document.body.append(d);
   d.showModal();
-  form.querySelector<HTMLElement>('input,select')?.focus();
+  // The browser would pick the first link, and Enter would leave for another site.
+  form.querySelector<HTMLElement>(form.querySelector('.links') ? 'button[value=ok]' : 'input,select')?.focus();
 });
 /** Draw what an element holds anew. Whoever works with the keyboard stays on the same control. */
 export const redraw = (el: HTMLElement, ...kids: (Node | string)[]) => {

@@ -2,6 +2,7 @@
   "name": "pdfed",
   "private": true,
   "version": "1.0.0",
+  "license": "MIT",
   "type": "module",
   "description": "A full PDF editor that runs entirely in the browser",
   "scripts": {
