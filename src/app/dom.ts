@@ -114,7 +114,7 @@ export const showMenu = (items: MenuItem[], x: number, y: number, side?: (d: num
   };
   m.onkeydown = (e) => {
     const k = bs.indexOf(document.activeElement as HTMLButtonElement), lit = m.classList.contains('keys') || !!bs[k]?.matches(':hover'), by = lit ? 1 : 0;
-    if (/^(Arrow(Down|Up)|Enter| )$/.test(e.key)) m.classList.add('keys');
+    if (/^(Arrow(Down|Up)|Enter|Tab| )$/.test(e.key)) m.classList.add('keys');
     if (e.key === 'ArrowDown') bs[(k + by) % bs.length].focus();
     else if (e.key === 'ArrowUp') bs[(k - by + bs.length) % bs.length].focus();
     else if ((e.key === 'Enter' || e.key === ' ') && !lit) { /* Shows what it is on first. */ }
