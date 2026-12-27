@@ -193,6 +193,7 @@ textarea{resize:vertical;min-height:62px;line-height:1.45}
 .about section h2{margin-top:0}
 .about .faq{margin-top:56px}
 .about h3{font-size:15px;margin:20px 0 2px}
+.about .small{font-size:13px;color:var(--dim);margin:14px 0 -4px}
 .about p{margin:0 0 12px;color:var(--dim);text-wrap:pretty}
 .about b{color:var(--fg)}
 .about :is(ol,ul){margin:0 0 14px;padding-left:22px;color:var(--dim)}

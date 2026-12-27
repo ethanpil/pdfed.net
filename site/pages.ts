@@ -201,7 +201,7 @@ export const HOME: Page = {
   h1: 'Edit PDF files in your browser',
   sub: 'Completely Free &amp; Private',
   lead: 'No sign-up, no watermark, and nothing is ever sent to a remote server. PDFed can change text, move objects, swap images, draw, comment, rearrange pages and a lot more!',
-  body: `<section><h2>What would you like to do?</h2><nav class="guides" aria-label="Guides">${GUIDES.map((g) => `<a href="./${g.slug}/"><b>${g.nav}</b><span>${g.blurb}</span></a>`).join('')}</nav>
+  body: `<section><h2>What would you like to do?</h2><h3 class="small">Quick Guides</h3><nav class="guides" aria-label="Quick Guides">${GUIDES.map((g) => `<a href="./${g.slug}/"><b>${g.nav}</b><span>${g.blurb}</span></a>`).join('')}</nav>
 <p>It also fills in forms, adds comments, stamps and callouts, draws shapes, shows and hides PDF layers, turns pictures into a PDF, and adds page numbers, headers, watermarks and Bates numbers.</p></section>
 <section><h2>Your files stay with you</h2><p>When you open a PDF with PDFed, your browser reads it straight from your disk. The editing happens on your own device, and there is no server of ours that could keep a copy. No account, no cookies, no tracking.</p><p>You don’t have to take our word for it. Wait a few seconds after this page has loaded, turn off your Wi-Fi, and then select your PDF file and start editing. <a href="./private-pdf-editor/">Here’s how it works</a>.</p></section>
 <section><h2>Compare PDFed</h2>${COMPARE}</section>`,
