@@ -5,7 +5,7 @@ import { matches } from '../core/read';
 import type { Mat } from '../core/geom';
 import { app, busy, cached, edit, emit, getContent, noSel, on, pageNo, settle, settled, store, type Tab, type Tool } from './app';
 import { cmd, register } from './commands';
-import { $, btn, closeMenu, dialog, field, forFingers, h, icon, menuOpen, pickFiles, redraw, showMenu, site, toast, type MenuItem } from './dom';
+import { $, btn, closeMenu, dialog, field, forFingers, h, icon, menuOpen, pickFiles, redraw, s, showMenu, site, toast, type MenuItem } from './dom';
 import { firstField, typing } from './fields';
 import './headers';
 import { boxOpen, toBox } from './notes';
@@ -20,7 +20,7 @@ import { phone, setSide, sideOpen, startPhone } from './compact';
 import { drawStats, stats } from './stats';
 import { clearGuides, hasGuides, locked, lockGuides, rulers, setRulers } from './rulers';
 import './touch';
-import { REPO } from '../repo';
+import { GITHUB, REPO } from '../repo';
 import { applyT, beginText, confirmCrop, crop, cropSelected, endCrop, endText, finishText, fit, goPage, insert, overlay, pageSize, pickedText, pickWord, reveal, rotateBy, selBox, selectAllText, selectAt, setFinds, setTool, setZoom, showSel, showTab, spot, startCrop, text, textSpot, toText } from './view';
 
 const mac = /Mac|iP/.test(navigator.platform), C = mac ? '⌘' : 'Ctrl+', S = mac ? '⇧' : 'Shift+', A = mac ? '⌥' : 'Alt+';
@@ -495,8 +495,8 @@ const getFonts = async () => {
   toast('Getting fonts…');
   try { for (let i = 0; i < all.length; i += 6) { await Promise.all(all.slice(i, i + 6).map(async (k) => { const u = site(`fonts/${k}.ttf`); if (await caches.match(u)) return; const r = await fetch(u); if (!r.ok) throw new Error(); await (await caches.open('pdfed-fonts')).put(u, r); })); n = Math.min(all.length, i + 6); toast(`Getting fonts… ${n} of ${all.length}`); } toast('All fonts are ready to use offline.'); } catch { toast(`Got ${n} of ${all.length} fonts. Check your connection, and that your browser may store data, then try again.`, 'error'); }
 };
-const outside = (href: string, label: string) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, label);
-const about = () => dialog('About PDFed', [h('p', null, 'PDFed edits PDFs entirely inside your browser. Files are never uploaded: there is no server, no account and no tracking, and it keeps working offline after your first visit.'), h('p', null, 'Built with PDFium, the PDF engine used in Chrome, and open fonts under the SIL Open Font License.'), h('p', { class: 'links' }, outside(REPO, 'PDFed on GitHub'), outside(`${REPO}/blob/main/LICENSE`, 'MIT License'))], 'Close', { only: true });
+const outside = (href: string, ...label: (Node | string)[]) => h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, ...label);
+const about = () => dialog('About PDFed', [h('p', null, 'PDFed edits PDFs entirely inside your browser. Files are never uploaded: there is no server, no account and no tracking, and it keeps working offline after your first visit.'), h('p', null, 'Built with PDFium, the PDF engine used in Chrome, and open fonts under the SIL Open Font License.'), h('p', { class: 'links' }, outside(REPO, s('svg', { viewBox: '0 0 16 16', class: 'ic', 'aria-hidden': 'true' }, s('path', { d: GITHUB })), 'PDFed on GitHub'), outside(`${REPO}/blob/main/LICENSE`, 'MIT License'))], 'Close', { only: true });
 const markFields = (v: boolean) => { document.body.classList.toggle('plain', !v); store('fields', v ? '1' : '0'); };
 if (store('fields') === '0') markFields(false);
 const toolbar = (hide: boolean) => { $('#actions').hidden = hide; store('toolbar', hide ? '0' : '1'); };

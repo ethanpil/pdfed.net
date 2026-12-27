@@ -245,6 +245,8 @@ dialog.wide{width:min(620px,calc(100vw - 24px))}
 dialog::backdrop{background:#0008}
 dialog h2{margin:0 0 12px;font-size:16px}
 dialog .links{display:flex;flex-wrap:wrap;gap:6px 18px}
+dialog .links a{display:inline-flex;align-items:center;gap:6px}
+dialog .links .ic{width:16px;height:16px;fill:currentColor;stroke:none}
 dialog a{color:var(--acc);text-underline-offset:2px}
 dialog p{margin:0 0 12px;line-height:1.55;color:var(--dim)}
 dialog h4{margin:12px 0 6px;font-size:12px}
