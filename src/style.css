@@ -234,7 +234,9 @@ textarea{resize:vertical;min-height:62px;line-height:1.45}
 .link{color:var(--acc);text-decoration:underline;padding:0}
 .menu{position:fixed;z-index:60;min-width:200px;max-height:calc(var(--vh) - 8px);overflow-y:auto;background:var(--panel);border:1px solid var(--soft);border-radius:7px;box-shadow:var(--shadow);padding:4px}
 .menu button{display:flex;width:100%;justify-content:space-between;gap:28px;padding:5px 10px 5px 22px;position:relative}
-.menu button:hover:not(:disabled),.menu button:focus{background:var(--acc);color:var(--accfg);outline:0}
+/* One item is lit at a time: the one under the pointer, or with .keys the one the keyboard is on. */
+.menu button:focus{outline:0}
+.menu:not(.keys) button:hover:not(:disabled),.menu.keys button:focus{background:var(--acc);color:var(--accfg)}
 .menu .on::before{content:"✓";position:absolute;left:8px}
 .menu kbd{font:inherit;opacity:.7}
 .menu hr{border:0;border-top:1px solid var(--soft);margin:4px 6px}
@@ -364,7 +366,6 @@ input.ff::selection,textarea.ff::selection{background:#2f8cff55}
 .menu.low button{align-items:center;justify-content:flex-start;gap:14px;min-height:46px;padding:4px 14px 4px 16px;font-size:16px;text-align:left}
 .menu.low button span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .menu.low button .ic{color:var(--dim)}
-.menu.low button:focus:not(:focus-visible){background:none;color:inherit}
 .menu.low kbd{display:none}
 .menu.low .on::before{left:auto;right:16px}
 .mt{margin:0;padding:10px 16px 8px;color:var(--dim);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

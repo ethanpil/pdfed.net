@@ -102,10 +102,22 @@ export const showMenu = (items: MenuItem[], x: number, y: number, side?: (d: num
   const bs = [...m.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
   // On a phone the keyboard would go away.
   if (!writing || !document.body.classList.contains('touch')) bs[0]?.focus();
+  m.classList.toggle('keys', !!bs[0]?.matches(':focus-visible') && !writing);
+  // The keyboard goes on from where the pointer is. Scrolling under a pointer at rest isn't a move.
+  let at = '';
+  m.onpointermove = (e) => {
+    const was = at; at = `${e.clientX},${e.clientY}`;
+    if (e.pointerType === 'touch' || at === was) return;
+    m.classList.remove('keys');
+    const b = (e.target as Element).closest('button');
+    if (b && !b.disabled && b !== document.activeElement && m.contains(document.activeElement)) b.focus({ preventScroll: true });
+  };
   m.onkeydown = (e) => {
-    const k = bs.indexOf(document.activeElement as HTMLButtonElement);
-    if (e.key === 'ArrowDown') bs[(k + 1) % bs.length].focus();
-    else if (e.key === 'ArrowUp') bs[(k - 1 + bs.length) % bs.length].focus();
+    const k = bs.indexOf(document.activeElement as HTMLButtonElement), lit = m.classList.contains('keys') || !!bs[k]?.matches(':hover'), by = lit ? 1 : 0;
+    if (/^(Arrow(Down|Up)|Enter| )$/.test(e.key)) m.classList.add('keys');
+    if (e.key === 'ArrowDown') bs[(k + by) % bs.length].focus();
+    else if (e.key === 'ArrowUp') bs[(k - by + bs.length) % bs.length].focus();
+    else if ((e.key === 'Enter' || e.key === ' ') && !lit) { /* Shows what it is on first. */ }
     else if (e.key === 'Escape') closeMenu();
     else if (e.key === 'ArrowLeft') side?.(-1);
     else if (e.key === 'ArrowRight') side?.(1);
@@ -119,7 +131,7 @@ window.addEventListener('keydown', (e) => {
   e.preventDefault(); e.stopImmediatePropagation();
   if (e.key === 'Escape') { closeMenu(); return; }
   const bs = menuEl.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
-  bs[e.key === 'ArrowDown' ? 0 : bs.length - 1]?.focus();
+  menuEl.classList.add('keys'); bs[e.key === 'ArrowDown' ? 0 : bs.length - 1]?.focus();
 }, true);
 window.addEventListener('pointerdown', (e) => { if (menuEl && !menuEl.contains(e.target as Node) && !(e.target as Element).closest?.('.menubar')) closeMenu(); }, true);
 export const hex = (c: readonly number[]) => '#' + c.map((v) => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, '0')).join('');
